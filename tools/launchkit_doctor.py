@@ -259,8 +259,15 @@ def inspect(root):
                 '' if present else 'This path may be created by normal startup later; doctor never creates it.')
     except (OSError,ValueError):
         finding('workbench','missing','Use an unlinked workbench directory within this checkout.')
-    finding('node-feature-tooling','optional',
-            'Some project classes need host-pinned Node and vendor tools; this static check did not probe host tooling.')
+    try:
+        node_present=_exe(root,'.runtime/studio-tools/node.exe')
+        finding('node-feature-tooling','optional',
+                'The parser checks the exact pinned binary before use; doctor did not execute it.' if node_present else
+                'Some project types use a pinned Node; place the verified portable binary in .runtime/studio-tools/ if needed.',
+                copyLocalPresence=node_present,hostInstallationChecked=False)
+    except (OSError,ValueError):
+        finding('node-feature-tooling','optional','The portable Node path is unsafe or unreadable.',
+                copyLocalPresence=False,hostInstallationChecked=False)
     if not any(c['status']=='missing' for c in checks):
         result['status']='incomplete' if any(c['status']=='unknown' for c in checks) else 'ready-static'
     return result

@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import patch
 
 from tools import module_preflight as P
 
@@ -20,6 +21,15 @@ class StaticModuleTest(unittest.TestCase):
         self.assertEqual(r['receipt']['status'],'verified')
         self.assertEqual(seen,['src/start.mjs','shim.mjs','final.mjs'])
         self.assertEqual(r['receipt']['resolvedStaticEdges'],2)
+
+    def test_invalid_portable_parser_blocks_without_starting_any_binary(self):
+        from tools.pinned_node_runtime import PinnedNodeError
+        with patch.object(P,'_pinned_parser_node',side_effect=PinnedNodeError('pinned_node_sha256_mismatch')), \
+             patch.object(P.subprocess,'Popen',side_effect=AssertionError('must not launch')):
+            r,seen=run("<script type=module>export const x=1;</script>")
+        self.assertEqual(r['reason'],'pinned_static_parser_runtime_invalid')
+        self.assertEqual(r['receipt']['status'],'blocked')
+        self.assertEqual(seen,[])
 
     def test_required_external_and_escaped_literal(self):
         for ref in ('https://remote.invalid/private.js','//remote.invalid/private.js','data:text/javascript,void0','\\u0068ttps://remote.invalid/private.js','#forbidden'):

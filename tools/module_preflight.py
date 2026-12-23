@@ -1,7 +1,6 @@
 """Bounded required ESM closure from effective browser assets; never fetches."""
 from collections import deque
-from functools import lru_cache
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from html.parser import HTMLParser
 import json
 import os
@@ -13,10 +12,11 @@ import threading
 from queue import Queue, Empty
 from time import monotonic
 
+from tools.pinned_node_runtime import PinnedNodeError
+
 ROOT=Path(__file__).resolve().parents[1]
-NODE=Path('D:/nodejs/node.exe')
+_LEGACY_NODE=Path('D:/nodejs/node.exe')
 TOOL=ROOT/'tools'/'module_preflight_ast.cjs'
-NODE_SHA='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5'
 TOOL_SHA='3e0bc2be62320d32f3a3078d84ac35768706d4bbfaa440a54b4705f718eb64ae'
 MAX_HTML=1024*1024
 MAX_SOURCE=1024*1024
@@ -126,23 +126,24 @@ def _same_path(p):
     except OSError:return False
 
 
-@lru_cache(maxsize=1)
-def _pins():
-    if not _same_path(ROOT) or not _same_path(TOOL) or not _same_path(NODE):return False
+def _pinned_parser_node():
+    from tools.pinned_node_runtime import select
+    if not _same_path(ROOT) or not _same_path(TOOL):return None
     try:
-        with NODE.open('rb') as f: nd=file_digest(f,'sha256').hexdigest()
-        return nd==NODE_SHA and TOOL.stat().st_size==4347 and sha256(TOOL.read_bytes()).hexdigest()==TOOL_SHA
-    except OSError:return False
+        if TOOL.stat().st_size!=4347 or sha256(TOOL.read_bytes()).hexdigest()!=TOOL_SHA:return None
+    except OSError:return None
+    return select(ROOT,legacy=_LEGACY_NODE)
 
 
 class _Ast:
     def __init__(self):
-        if not _pins():raise _Problem()
+        node=_pinned_parser_node()
+        if node is None:raise _Problem()
         temp=ROOT/'workbench'/'tmp'
         if not _same_path(temp) or not temp.is_dir():raise _Problem()
         env={k:v for k,v in os.environ.items() if k.upper() in ('WINDIR','SYSTEMROOT','SYSTEMDRIVE')}
         env.update({k:str(temp) for k in ('TEMP','TMP','TMPDIR')})
-        self.p=subprocess.Popen([str(NODE),str(TOOL)],cwd=ROOT,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+        self.p=subprocess.Popen([str(node),str(TOOL)],cwd=ROOT,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         self.pending=Queue(maxsize=1); self.done=Queue(maxsize=1)
         self.worker=threading.Thread(target=self._run,daemon=True)
@@ -265,6 +266,8 @@ def preflight(html_bytes,read_asset,*,entry=None):
             try:
                 if ast is None:ast=_Ast()
                 q=ast.analyze(text,deadline)
+            except PinnedNodeError:
+                return result('pinned_static_parser_runtime_invalid')
             except (OSError,ValueError,TypeError,_Problem):
                 flags.add('trusted_static_parser_unavailable');break
             counts['parsedModuleSources']+=1

@@ -7,7 +7,6 @@ No server emulation, launch scripts, arbitrary dependencies or data synthesis.
 from __future__ import annotations
 
 import hashlib
-import functools
 from contextvars import ContextVar
 import json
 import os
@@ -450,25 +449,24 @@ def _legacy_imports(raw):
     return text,specifiers
 
 AST_READER_SHA256='b97cc434a7a2d5be434c521b2811a25a36790fad75df4a6d2cfe3a4387b66789'
-NODE_RUNTIME_SHA256='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5'
+_LEGACY_NODE=Path('D:/nodejs/node.exe')
 
 
-@functools.lru_cache(1)
 def _ast_tool():
-    node=Path('D:/nodejs/node.exe')
+    from tools.pinned_node_runtime import select, PinnedNodeError
     tool=ts.ROOT/'tools'/'react_module_map.cjs'
     try:
-        if not node.is_file():return None
-        if node.resolve(strict=True)!=node or tool.resolve(strict=True)!=tool or tool.is_symlink():
+        if tool.resolve(strict=True)!=tool or tool.is_symlink() or tool.is_junction():
             raise Unsupported('react_ast_reader_path_not_qualified')
-        with node.open('rb') as fp:
-            if hashlib.file_digest(fp,'sha256').hexdigest()!=NODE_RUNTIME_SHA256:
-                return None
         if _sha(tool.read_bytes())!=AST_READER_SHA256:
             raise Unsupported('react_ast_reader_hash_mismatch')
     except OSError:
         return None
-    return node,tool
+    try:
+        node=select(ts.ROOT,legacy=_LEGACY_NODE)
+    except PinnedNodeError as exc:
+        raise Unsupported(exc.code) from None
+    return (node,tool) if node is not None else None
 
 
 def _imports(raw,deadline):
@@ -517,7 +515,6 @@ EXPORT_TOOL_SHA256='fe40d57ad439d04b5c76d5fd63e05853305edcc336f0f253f2bd512efc8f
 LINK_SCOPE=ContextVar('studio_trusted_browser_link_scope',default=None)
 
 
-@functools.lru_cache(1)
 def _export_tools():
     shared=_ast_tool()
     if not shared:return None
@@ -528,7 +525,10 @@ def _export_tools():
 
 
 def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False,spans=None):
-    route=_export_tools()
+    scope=LINK_SCOPE.get()
+    # A framed process already running within this compilation was verified at
+    # launch. Reuse its pipes, never a cached path for any new launch.
+    route=scope.route[:2] if scope is not None and scope.process is not None and scope.route else _export_tools()
     if not route:return None
     node,script=route
     scratch=ts.ROOT/'workbench'/'tmp'
@@ -549,7 +549,6 @@ def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_bindi
     if time.monotonic()>=deadline:raise Unsupported('react_transform_deadline')
     from tools.react_link_worker import LinkWorkerError
     budget=max(.04,min(6. if mode=='star-select' else 4.,deadline-time.monotonic()))
-    scope=LINK_SCOPE.get()
     try:
         if scope is not None:
             status,out=scope.request(node,script,ts.ROOT,env,wire,budget)
