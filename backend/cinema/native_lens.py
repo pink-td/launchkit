@@ -109,7 +109,9 @@ class Director:
             if not self.single_ending:
                 raise ValueError('The completed workflow lacks a readable original ending')
         self.default_hook=None
-        if self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
+        if self.single_ending:
+            self.art["openingStyle"]="original-native-workspace-into-action"
+        elif self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
             from backend.cinema.default_native_hook import select as true_preview
             self.default_hook=true_preview(rows[0],clips[0])
             self.art["openingStyle"]="verified-native-result-preview" if self.default_hook else "original-native-baseline"
@@ -130,9 +132,21 @@ class Director:
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
-        if role=='end' and self.single_ending:
-            from backend.cinema.complete_workflow_lens import frame as completion
-            visual,self.map_overlay=completion(clip,r,self.single_ending,u,product=self.product)
+        if self.single_ending and role in ('hook','end'):
+            from backend.cinema.complete_workflow_lens import opening,frame as completion,signoff
+            if role=='hook':
+                visual,self.map_overlay=opening(clip,r,self.single_ending,u)
+                return visual
+            hold=int(s.get('nativeHoldFrames',s['frames']))
+            if k>=hold:
+                # A brief named close is separate from, and cannot replace,
+                # the three-and-a-half seconds of readable native result.
+                title=re.split(r'\s+[—–|]\s+',self.product,maxsplit=1)[0]
+                tail=signoff(self.single_ending,(k-hold)/max(1,s['frames']-hold),title)
+                if tail:
+                    visual,self.map_overlay=tail
+                    return visual
+            visual,self.map_overlay=completion(clip,r,self.single_ending,min(1.,k/max(1,hold-1)))
             return visual
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame
@@ -294,6 +308,6 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

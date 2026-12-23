@@ -29,6 +29,25 @@ def markers(row,segment,bpm,fps=30):
                     resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
                     realTimeStartFrame=lead,realTimeFrameCount=motion_frames,
                     role="original verified clock motion at recorded speed",fps=fps)
+    if segment.get('visibleStoryPacing')=='single-complete-native-workflow':
+        span=float(ref['recordedSeconds'])
+        if not math.isfinite(span) or not .6<=span<=30:raise ValueError('Invalid measured complete workflow time')
+        lead=int(clamp(round((.48+span*x*.88)*fps),round(.80*fps),round(frames*.38)))
+        reveal=int(clamp(lead+round(clamp((y-x)*span*1.20,.45,2.15)*fps),
+                         lead+6,frames*.61))
+        locked=int(clamp(reveal+round(clamp((1-y)*span*.92,.28,1.18)*fps),reveal+2,frames*.70))
+        clock=dict(actionFrame=lead,revealFrame=reveal,lockedFrame=locked,actionSource=x,firstStableSource=y,
+                   actionSec=round(start+lead/fps,6),resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
+                   role="complete workflow pacing follows real setup, action and native change",fps=fps)
+        cues=[]
+        for setup in ref.get('setup',[])[:3]:
+            fraction=setup['fraction']
+            if not 0<=fraction<x or not isinstance(setup.get('roi'),list):continue
+            k=min(range(lead),key=lambda f:(abs(position(clock,f)-fraction),f))
+            if lead-k>=3 and all(abs(q['frame']-k)>=4 for q in cues):
+                cues.append(dict(setup,frame=k,time=round(start+k/fps,6)))
+        if cues:clock['nativeSetupCues']=cues
+        return clock
     # A real multi-control setup or a detail-heavy surface needs more establishing time.
     base=.205+min(.068,.02*max(0,len(row.get('actions',[]))-1))
     if row.get('resultKind') in ('list','svg','canvas'):base+=.035

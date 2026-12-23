@@ -155,9 +155,10 @@ def edit(j,intent,rows):
     if n==1 and j.get('nativeProduction') and j.get('completeWorkflow'):
         raw=max(.75,min(12.,float(rows[0]['sourceClock']['recordedSeconds'])))
         settings=sum(q.get('setupOnly') is True for q in rows[0]['actions'])
-        sequential=max(9.2,min(17.6,raw*.82+3.+min(4,settings)*.72))
+        sequential=max(7.05,min(17.,raw*.85+3.+min(4,settings)*.6))
         chosen_timing=('single-complete-native-workflow',
-                       [round(1.8*FPS),round(sequential*FPS),round(4.65*FPS)])
+                       [round(3.23*FPS),round(sequential*FPS),round(5.05*FPS)])
+        seg[-1]['nativeHoldFrames']=round(3.62*FPS)
     if chosen_timing:
         rhythm,counts=chosen_timing
         for s,count in zip(seg,counts):s.update(frames=count,visibleStoryPacing=rhythm)
@@ -226,7 +227,9 @@ def render(work,folder,j,intent,rows,tool,min_free):
     director=Director(j,intent,clips,rows,primary,secondary)
     native_checks=[]
     segments[0]['text']=director.hook
-    if director.default_hook:
+    if director.single_ending:
+        segments[0].update(row=0,text='Original workspace before any recorded action')
+    elif director.default_hook:
         segments[0].update(row=0,text='Verified result preview, then original operation')
     elif director.native and not director.compare and not director.art.get('journey') and not director.art.get('ink'):
         segments[0].update(row=0,text='Original application before the recorded operation')
@@ -242,7 +245,20 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
-        if s['role']=='end' and j.get('completeWorkflow') and k in (round(s['frames']*.21),round(s['frames']*.84)):
+        if s['role']=='hook' and j.get('completeWorkflow') and k in (round(s['frames']*.22),round(s['frames']*.56)):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            roi=m.get('sourceNativeContextROI')
+            if (m.get('kind')!='native-complete-workflow-opening' or m.get('sourceRole')!='original-pre-action' or
+                    len(layers)!=1 or layers[0].get('row')!=0 or not roi or
+                    m.get('sourceFrame')!=rows[0]['sourceFrames'][0] or layers[0].get('sourceFrame')!=rows[0]['sourceFrames'][0]):
+                raise ValueError('The opening must establish the actual pre-action workspace')
+            ref=dict(rows[0],resultROI=roi,resultKind='native-pre-action-context',after='',resultIsLiteralText=False)
+            q=capture_layer(work,SimpleNamespace(get=lambda u:clips[0].get(0)),layers[0],ref,frame_count,num,0)
+            q['verificationRole']='single-complete-workflow-original-baseline';native_checks.append(q)
+        hold=s.get('nativeHoldFrames',s['frames'])
+        if s['role']=='end' and j.get('completeWorkflow') and k in (round(hold*.13),round(hold*.91)):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
             if m.get('kind')!='native-complete-workflow-ending' or not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:
@@ -378,4 +394,4 @@ def render(work,folder,j,intent,rows,tool,min_free):
     sheet=Image.new('RGB',(960,270*((len(contact)+1)//2)),(12,13,15))
     for i,f in enumerate(contact):sheet.paste(f,((i%2)*480,(i//2)*270))
     sheet.save(work/'contact.jpg',quality=88)
-    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='locally synthesized score, no borrowed sample audio',segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='locally synthesized score, no borrowed sample audio',segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])

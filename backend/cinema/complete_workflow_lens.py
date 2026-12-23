@@ -5,14 +5,17 @@ from functools import lru_cache
 import math
 import re
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageChops
 
-from backend.cinema.comparison_lens import _bbox_px, _crop, _record, _union_roi, _view
+from backend.cinema.comparison_lens import _bbox_px, _crop, _map, _record, _union_roi, _view
 from backend.cinema.default_native_hook import _binding, _meaningful_delta, _safe_roi
 from backend.cinema.launch_art import _font
 
 KIND = 'native-complete-workflow-ending'
-HOLD_SEC = 3.0
+HOLD_SEC = 3.3
+SIGNOFF_SEC = 1.4
+OPENING_KIND = 'native-complete-workflow-opening'
+SIGNOFF_KIND = 'native-palette-signoff'
 SIZE = (1920, 1080)
 
 
@@ -49,7 +52,7 @@ def _palette(image, roi):
     small=image.convert('RGB').resize((32,18),Image.Resampling.BOX)
     result=_bbox_px(roi,small.size)
     samples=[small.getpixel((x,y)) for y in range(0,18,2) for x in range(0,32,2)
-             if not(result[0]<=x+.5<=result[2] and result[1]<=y+.5<=result[3])]
+             if result is None or not(result[0]<=x+.5<=result[2] and result[1]<=y+.5<=result[3])]
     if not samples:
         samples=list(small.getdata())
     level=lambda c: (3*c[0]+6*c[1]+c[2])/10
@@ -77,6 +80,43 @@ def _ground(palette):
         return tuple(round(a*(1-fall)+b*(fall-weight)+c*weight) for a,b,c in zip(edge,middle,lit))
     low.putdata([dot(x,y) for y in range(36) for x in range(64)])
     return low.resize(SIZE,Image.Resampling.BICUBIC)
+
+
+@lru_cache(maxsize=12)
+def _opening_ground(palette):
+    base=_ground(palette).copy()
+    # Quiet paper grain. Its strength stays within the measured native palette.
+    shift=max(0,min(3,(max(palette[2])-min(palette[0]))//16))
+    if not shift:return base
+    grain=Image.new('L',(157,89))
+    grain.putdata([max(0,min(255,128+((x*37+y*73+x*y*11)%17-8)*shift//8))
+                   for y in range(89) for x in range(157)])
+    # The only textured pixels are the matte; native image is pasted on top.
+    return ImageChops.add(base,grain.resize(SIZE,Image.Resampling.BILINEAR).convert('RGB'),offset=-128)
+
+
+def _control_roi(row,clip):
+    control=_safe_roi(row.get('controlROI'))
+    return control if control and _safe_roi(clip.row.get('controlROI'))==control else None
+
+
+def _opening_placement(size, control, u):
+    sw,sh=size
+    factor=min(1810/sw,992/sh)
+    w,h=round(sw*factor),round(sh*factor)
+    rect=((SIZE[0]-w)//2,(SIZE[1]-h)//2,w,h)
+    if control is None or u<=.15:
+        return (0.,0.,float(sw),float(sh)),rect
+    l,t,r,b=_bbox_px(control,size)
+    if min(r-l,b-t)<4:
+        return (0.,0.,float(sw),float(sh)),rect
+    waist=max(.67,min(.88,max((r-l)/sw,(b-t)/sh)*1.33))
+    v=max(0.,min(1.,(u-.15)/.81))
+    ease=v*v*(3.-2.*v)
+    cx=sw*.5+((l+r)*.5-sw*.5)*ease
+    cy=sh*.5+((t+b)*.5-sh*.5)*ease
+    width=sw*(1.-(1.-waist)*ease)
+    return _crop(size,w/h,(cx,cy),width,(l,t,r,b)),rect
 
 
 def _identity(row):
@@ -118,8 +158,10 @@ def select(row, clip):
             else:
                 identity=None
         crop,rect=placement
+        control=_control_roi(row,clip)
         return dict(kind=KIND,sourceBinding=source,sourceSize=after.size,sourceResultROI=result,
-                    identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC)
+                    identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
+                    openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
     except (ArithmeticError,TypeError,ValueError,OSError,KeyError):
         return None
 
@@ -163,3 +205,64 @@ def frame(clip,row,plan,u,product=''):
         tone=tuple(round(.17*v+191) for v in plan['palette'][2])
         ImageDraw.Draw(base).text((x+w//2,y+h+29),title,font=_font(26),fill=tone,anchor='mt')
     return base,dict(kind=KIND,qualifiedForDecode=True,holdSec=HOLD_SEC,layers=[layer],identityLayer=identity_layer)
+
+
+def _context(image,crop,rect,control):
+    # Measure edges in the genuine pre-action source, not the final composite.
+    l,t,r,b=crop
+    iw,ih=image.size
+    source=image.convert('L').transform((64,40),Image.Transform.EXTENT,crop,resample=Image.Resampling.BILINEAR)
+    data=list(source.getdata())
+    sw,sh=30,18
+    points=[(x,y) for y in (0,10,22) for x in (0,17,34)]
+    if control:
+        cx,cy=control[:2]
+        x=round((cx*iw-l)*64/(r-l)-sw/2)
+        y=round((cy*ih-t)*40/(b-t)-sh/2)
+        points.insert(0,(max(0,min(64-sw,x)),max(0,min(40-sh,y))))
+    def energy(x,y):
+        ds=[max(abs(data[i]-data[i+1]),abs(data[i]-data[i+64]))
+            for j in range(y,y+sh-1) for i in range(j*64+x,j*64+x+sw-1)]
+        return sum(min(48,d) for d in ds) if sum(d>=8 for d in ds)>=5 else 0
+    best=max(points,key=lambda xy:energy(*xy))
+    if control and energy(*points[0])>=max(60,energy(*best)*.36):best=points[0]
+    if not energy(*best):return None,None
+    x,y=best
+    left=l+x*(r-l)/64;top=t+y*(b-t)/40
+    right=left+sw*(r-l)/64;bottom=top+sh*(b-t)/40
+    normalized=[(left+right)/2/iw,(top+bottom)/2/ih,(right-left)/iw,(bottom-top)/ih]
+    return normalized,_map((left,top,right,bottom),crop,rect)
+
+
+def opening(clip,row,plan,u,product=''):
+    """Wide authentic original pre-action frame; never use final pixels here."""
+    basis=_compatible(row,clip)
+    if (not basis or not isinstance(plan,dict) or plan.get('kind')!=KIND or plan.get('openingKind')!=OPENING_KIND
+            or plan.get('sourceBinding')!=basis[0] or plan.get('sourceResultROI')!=basis[1]
+            or plan.get('openingControlROI')!=_control_roi(row,clip)):
+        raise ValueError('unbound original native opening')
+    before,fr=clip.get(0)
+    if fr!=basis[0][2] or before.size!=plan.get('sourceSize'):
+        raise ValueError('native original opening frame changed')
+    control=plan.get('openingControlROI')
+    progress=min(1.,max(0.,float(u)))
+    crop,rect=_opening_placement(before.size,control,progress)
+    layer=_record(before,0,row,fr,crop,rect,1.,control=control)
+    sr,dr=_context(before,crop,rect,control)
+    layer.update(sourceNativeContextROI=sr,nativeContextROI=dr)
+    x,y,_,_=rect
+    base=_opening_ground(plan['openingPalette']).copy()
+    base.paste(_view(before,crop,rect),(x,y))
+    return base,dict(kind=OPENING_KIND,qualifiedForDecode=False,sourceRole='original-pre-action',
+                    sourceFrame=fr,sourceNativeContextROI=sr,nativeContextROI=dr,layers=[layer])
+
+
+def signoff(plan,u,product):
+    """Optional separately timed wordmark, never mapped as native outcome evidence."""
+    title=_title(product)
+    if not isinstance(plan,dict) or plan.get('kind')!=KIND or not title or not plan.get('palette'):
+        return None
+    base=_ground(plan['palette']).copy()
+    ink=tuple(round(.18*v+190) for v in plan['palette'][2])
+    ImageDraw.Draw(base).text((SIZE[0]//2,SIZE[1]//2),title,font=_font(64),fill=ink,anchor='mm')
+    return base,dict(kind=SIGNOFF_KIND,qualifiedForDecode=False,holdSec=SIGNOFF_SEC,layers=[])

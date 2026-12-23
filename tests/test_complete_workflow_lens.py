@@ -31,7 +31,7 @@ class Outcome(unittest.TestCase):
         layer,=record['layers']
         self.assertEqual(layer['sourceSha256'],row['hash'])
         self.assertEqual(layer['sourceFrame'],7)
-        self.assertEqual(record['holdSec'],3.0)
+        self.assertEqual(record['holdSec'],3.3)
         x,y,w,h=layer['targetRect']
         self.assertIsNone(ImageChops.difference(a.crop((x,y,x+w,y+h)),
                           _view(clip.after,plan['crop'],plan['rect'])).getbbox())
@@ -41,3 +41,32 @@ class Outcome(unittest.TestCase):
         other=Clip(dict(row,hash='b'*64))
         self.assertIsNone(lens.select(row,other))
         with self.assertRaises(ValueError):lens.frame(other,row,plan,.5)
+
+    def test_opening_uses_only_pre_action_clip_endpoint(self):
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='c'*64,
+                 sourceFrames=[2,7],resultROI=[.95,.5,.1,.14],controlROI=[.15,.3,.12,.12])
+        clip=Clip(row)
+        for y in (34,50,66,82):
+            ImageDraw.Draw(clip.before).rectangle((21,y,142,y+3),fill=(42,62,76))
+        plan=lens.select(row,clip)
+        for progress in (0.,.2,1.):
+            out,record=lens.opening(clip,row,plan,progress,product='Unrendered opening name')
+            layer,=record['layers']
+            x,y,w,h=layer['targetRect']
+            self.assertEqual(record['sourceFrame'],2)
+            self.assertEqual(record['sourceRole'],'original-pre-action')
+            self.assertFalse(record['qualifiedForDecode'])
+            self.assertIsNotNone(record['nativeContextROI'])
+            self.assertEqual(record['sourceNativeContextROI'],layer['sourceNativeContextROI'])
+            self.assertIsNone(layer['sourceResultROI'])
+            self.assertIsNone(ImageChops.difference(out.crop((x,y,x+w,y+h)),
+                _view(clip.before,layer['sourceCrop'],layer['targetRect'])).getbbox())
+        still,record=lens.opening(clip,row,plan,0)
+        self.assertEqual(record['layers'][0]['sourceCrop'],[0.,0.,320.,200.])
+        self.assertIsNone(ImageChops.difference(still,lens.opening(clip,row,plan,0,product='Distinct')[0]).getbbox())
+        with self.assertRaises(ValueError):
+            lens.opening(Clip(dict(row,hash='d'*64)),row,plan,0)
+        with self.assertRaises(ValueError):
+            lens.opening(clip,dict(row,controlROI=[.5,.5,.1,.1]),plan,0)
+        self.assertEqual(lens.signoff(plan,0,'Studio')[1]['layers'],[])
+        self.assertIsNone(lens.signoff(plan,0,'https://external.invalid'))

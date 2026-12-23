@@ -186,6 +186,10 @@ def build(did,operator_key=None):
         drawing=any(r.get('resultKind')=='ink-canvas' for r in rows)
         if drawing and sorted(c.get('verificationRole') for c in checks if str(c.get('verificationRole','')).startswith('same-final-canvas-mark-'))!=['same-final-canvas-mark-1']*2+['same-final-canvas-mark-2']*2:raise Blocked('screening','final_canvas_must_preserve_both_native_marks')
         if edit_spec['completeWorkflow']:
+            baseline=[c for c in checks if c.get('verificationRole')=='single-complete-workflow-original-baseline']
+            if (len(baseline)!=2 or len({c.get('frame') for c in baseline})!=2 or
+                    any(c.get('sourceIndex')!=rows[0]['sourceFrames'][0] or c.get('sourceSha256')!=rows[0]['hash'] for c in baseline)):
+                raise Blocked('screening','single_workflow_opening_must_use_original_pre_action_workspace')
             tails=[c for c in checks if c.get('verificationRole')=='single-complete-workflow-original-result']
             if (len(tails)!=2 or len({c.get('frame') for c in tails})!=2 or
                     any(c.get('sourceIndex')!=rows[0]['sourceFrames'][1] or c.get('sourceSha256')!=rows[0]['hash'] for c in tails)):
