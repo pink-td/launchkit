@@ -153,6 +153,7 @@ class Snapshot:
         self.reserved_collisions=set()
         self.build_receipts = {}
         self.build_failures = {}
+        self.module_preflights = {}
         self._entry_triage = None
         names = set()
         root = (repo.split("/")[1] + "-" + rev).casefold()
@@ -316,7 +317,13 @@ class Snapshot:
             rel = unquote(ref.path).lstrip("/").removeprefix("./")
             if self.asset(entry, rel) is None:
                 return "unbuilt_or_missing_script"
-        return None
+        from tools.module_preflight import preflight
+        def archive_module(rel):
+            p=self.asset(entry,rel)
+            return self.read(p,entry) if p else None
+        result=preflight(self.read(entry,entry),archive_module,entry=entry.rsplit("/",1)[-1])
+        self.module_preflights[entry]=result["receipt"]
+        return result["reason"]
 
 
 # Only trusted, fixed observation code; page-authored selectors/commands never reach Python.
@@ -1753,11 +1760,16 @@ def handle_browser(args, out, snapshot, report):
     for entry in entries:
         issue = snapshot.references(entry)
         if issue:
-            report["runs"].append({"entry": entry, "stage": "build", "reason": issue, "moduleLocation":snapshot.build_failures.get(entry)})
+            report["runs"].append({"entry": entry, "stage": "build", "reason": issue, "moduleLocation":snapshot.build_failures.get(entry),
+                                   "staticModulePreflight":snapshot.module_preflights.get(entry)})
         else:
             candidates.append(entry)
     if not candidates:
-        why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "no_entry_with_bundled_dependencies"
+        reasons={r.get("reason") for r in report["runs"] if r.get("stage")=="build"}
+        if len(reasons)==1 and all(snapshot.module_preflights.get(e,{}).get("status")=="blocked" for e in entries):
+            why=next(iter(reasons))
+        else:
+            why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "no_entry_with_bundled_dependencies"
         raise Rejection("build",why)
     takes = []
     seen = set()
@@ -1786,6 +1798,7 @@ def handle_browser(args, out, snapshot, report):
                 if time.monotonic() > deadline:
                     break
                 group = {"entry": entry, "entrySource":snapshot.entry_record(entry)["kind"], "stage": "startup", "attempts": [], "staticBuild": snapshot.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False}}
+                group["staticModulePreflight"]=snapshot.module_preflights.get(entry)
                 report["runs"].append(group)
                 save_progress(out, report)
                 try:
