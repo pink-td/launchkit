@@ -166,7 +166,8 @@ class Snapshot:
             if name.partition("/")[0].casefold() != root:
                 raise Rejection("input", "archive_root_not_revision_bound")
             p = name.partition("/")[2]
-            if any(part.casefold() in ("__studio_vendor__","__studio_cdn__") for part in p.split("/")):
+            if any(part.casefold() in ("__studio_vendor__","__studio_cdn__") or
+                   part.casefold().startswith("__studio_tailwind_classic_") for part in p.split("/")):
                 self.reserved_collisions.add(p.casefold())
             if not p or info.is_dir() or not path_ok(p):
                 continue
@@ -193,8 +194,11 @@ class Snapshot:
         return virtual[p] if p in virtual else self.z.read(self.files[p])
 
     def content_type(self,p,entry=None):
-        if p in self.generated.get(entry,{}) or p in self.virtual.get(entry,{}) and PurePosixPath(p).suffix.lower() in (".ts",".tsx",".jsx",".js",".mjs"):return "text/javascript"
-        return TYPES[PurePosixPath(p).suffix.lower()]
+        suffix=PurePosixPath(p).suffix.lower()
+        if suffix==".css":return TYPES[suffix]
+        if p in self.generated.get(entry,{}) or p in self.virtual.get(entry,{}) and suffix in (".ts",".tsx",".jsx",".js",".mjs"):
+            return "text/javascript"
+        return TYPES[suffix]
 
     def peek(self, path, limit):
         if path not in self.files or not 1<=limit<=200000:raise ValueError("Invalid bounded source peek")
@@ -252,6 +256,35 @@ class Snapshot:
         h=ScriptRefs()
         h.feed(page.decode("utf8",errors="replace"))
         if len(h.refs)>60:return "too_many_script_references"
+        if "https://cdn.tailwindcss.com" in h.refs:
+            from tools.classic_tailwind_projection import project as classic_css, ProjectionRefused
+            if entry not in self.build_receipts:
+                try:
+                    result=classic_css(entry,page,self.raw)
+                    name,b,css=result["cssPath"],result["html"],result["css"]
+                    profile=result["receipt"]
+                    if (not isinstance(name,str) or not path_ok(name) or
+                            name.rpartition("/")[0]!=entry.rpartition("/")[0] or
+                            not re.fullmatch(r"__studio_tailwind_classic_[a-f0-9]{20}\.css",name.rsplit("/",1)[-1]) or
+                            name.casefold() in self.reserved_collisions or
+                            not isinstance(b,bytes) or not isinstance(css,bytes) or not 0<len(css)<=1_048_576 or
+                            not isinstance(profile,dict) or profile.get("cssSha256")!=hashlib.sha256(css).hexdigest() or
+                            profile.get("originalTransportFetched") is not False or profile.get("appCodeExecuted") is not False or
+                            profile.get("projectConfigExecuted") is not False or profile.get("projectPluginsLoaded") is not False):
+                        return "tailwind_classic_projection_receipt_unverified"
+                    self.virtual[entry]={entry:b}
+                    self.generated[entry]={name:css}
+                    self.build_receipts[entry]={"mode":"browser-static-with-reconstructed-local-css",
+                        "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,
+                        "classicTailwindProjection":profile}
+                except ProjectionRefused as exc:
+                    self.build_failures[entry]={"requested":"bounded literal classic Tailwind styling"}
+                    return exc.code
+                except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+                    return "tailwind_classic_projection_unavailable"
+            page=self.virtual[entry][entry]
+            h=ScriptRefs()
+            h.feed(page.decode("utf8",errors="replace"))
         if any(isinstance(s,str) and s.startswith("https://cdnjs.cloudflare.com/ajax/libs/") for s in h.refs):
             from tools import locked_cdn_assets as C
             from tools import locked_cdn_fetch
