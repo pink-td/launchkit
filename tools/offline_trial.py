@@ -755,8 +755,11 @@ def verify_text(negative, one, two, plan):
         # are the user's own input, not a computed native business result.
         terms=re.findall(r'(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])',t)
         return len(terms)==1 and any(re.fullmatch(r'-?\d+(?:\.\d+)?',v) and float(terms[0])==float(v) for v in values)
+    # A bare reset reading alone does not establish a product action.
+    # Structured proofs can still establish genuine zero on a bound object.
+    zero_readout=re.compile(r"(?:[+-]?0+(?:[.,]0+)?\s*%?|0{1,2}:0{2}(?::0{2})?)")
     def fresh(p, i):
-        return {t for t, _ in p["visible"][i] if t not in previous and
+        return {t for t, _ in p["visible"][i] if t not in previous and not zero_readout.fullmatch(t.strip()) and
                 not SECRET.search(t) and not ERROR.search(t) and not EMPTY_FEEDBACK.search(t) and not BORING.fullmatch(t) and
                 t.casefold() not in values and not echo_number(t) and not any(
                     v and v in t.casefold() and not v.isdigit() for v in values)}
