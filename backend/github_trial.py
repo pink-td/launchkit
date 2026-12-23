@@ -1,0 +1,354 @@
+"""Only public GitHub -> immutable archive -> the unchanged offline evidence gate.
+Network acquisition never receives cookies, credentials, redirects or private hosts.
+Untrusted code is not installed, imported or executed as a host command."""
+from __future__ import annotations
+import hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+from urllib import error, request
+from urllib.parse import urlsplit
+from backend.core import ROOT,DATA,save,utc
+from backend.evidence_reel import secure,read,sha,MIN_FREE
+
+MAX_ZIP=12*1024*1024
+from tools.media_workspace import media_headroom,enough_for
+from tools.job_storage import archive_dir,archive_path,job_dir,is_separate
+class GateError(ValueError):
+    def __init__(self,stage,reason):super().__init__(reason);self.stage=stage;self.reason=reason
+class StopRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self,*args):raise GateError('download','redirect_refused')
+def endpoint(url):
+    v=urlsplit(url)
+    if v.scheme!='https' or v.netloc not in ('api.github.com','codeload.github.com') or v.username or v.password or v.fragment:raise GateError('input','unexpected_download_host')
+    # No ambient proxy credentials or persistent browser state.
+    opener=request.build_opener(request.ProxyHandler({}),StopRedirect())
+    return opener.open(request.Request(url,headers={'User-Agent':'StudioDot-ReadOnlySnapshot/1.0','Accept':'application/vnd.github+json' if v.netloc=='api.github.com' else 'application/zip','Accept-Encoding':'identity'}),timeout=18)
+def parse_input(raw):
+    if not isinstance(raw,str) or not 3<=len(raw.strip())<=230:raise GateError('input','expected_public_github_repository')
+    s=raw.strip()
+    if any(c in s for c in ('%','\\','?','#','@','\n','\r')):raise GateError('input','expected_canonical_public_github_url')
+    if s.startswith('https://'):
+        u=urlsplit(s)
+        if u.netloc!='github.com':raise GateError('input','only_github_com_is_accepted')
+        path=u.path[1:].rstrip('/')
+    else:path=s.rstrip('/')
+    parts=path.split('/')
+    if len(parts) not in (2,4):raise GateError('input','expected_repo_or_full_commit_link')
+    owner,repo=parts[:2];rev=None
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}',owner) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}',repo) or repo.endswith('.') or '..' in repo:raise GateError('input','invalid_repository_name')
+    if len(parts)==4:
+        if parts[2] not in ('commit','tree') or not re.fullmatch(r'[a-fA-F0-9]{40}',parts[3]):raise GateError('input','revision_must_be_full_40_hex')
+        rev=parts[3].lower()
+    return owner+'/'+repo,rev
+def latest(repo):
+    with endpoint('https://api.github.com/repos/'+repo+'/commits?per_page=1') as f:
+        data=f.read(180001)
+    if len(data)>180000:raise GateError('pin','commit_metadata_over_budget')
+    try:e=json.loads(data);ref=e[0]['sha']
+    except (IndexError,KeyError,TypeError,ValueError):raise GateError('pin','default_revision_unavailable') from None
+    if not isinstance(ref,str) or not re.fullmatch('[0-9a-f]{40}',ref):raise GateError('pin','invalid_commit_digest')
+    return ref
+def download(repo,rev):
+    try:enough_for(ROOT,media_headroom())
+    except (ValueError,OSError):raise GateError('download','disk_reserve_for_snapshot_and_browser') from None
+    folder=archive_dir(new=True);folder.mkdir(exist_ok=True,parents=True)
+    trial_limit=0 if is_separate(folder) else media_headroom()
+    def capacity(n):
+        try:enough_for(folder,trial_limit+n)
+        except (ValueError,OSError):raise GateError('download','disk_reserve_for_snapshot_and_browser') from None
+    capacity(65536)
+    zurl='https://codeload.github.com/'+repo+'/zip/'+rev
+    part=secure(folder,'incoming-'+secrets.token_hex(12)+'.part');digest=hashlib.sha256();size=0;t=time.monotonic()
+    try:
+        with endpoint(zurl) as response,part.open('xb') as out:
+            hint=response.headers.get('Content-Length')
+            if hint and (not hint.isdigit() or int(hint)>MAX_ZIP):raise GateError('download','archive_exceeds_12_mib_budget')
+            if hint:capacity(int(hint))
+            while True:
+                if time.monotonic()-t>42:raise GateError('download','snapshot_download_timed_out')
+                block=response.read(65536)
+                if not block:break
+                size+=len(block)
+                if size>MAX_ZIP:raise GateError('download','archive_exceeds_12_mib_budget')
+                if size%1048576<65536:capacity(len(block))
+                digest.update(block);out.write(block)
+        with part.open('rb') as f:
+            if f.read(4)!=b'PK\x03\x04':raise GateError('download','not_a_zip_archive')
+        h=digest.hexdigest();dest=archive_path(h+'.zip',new=True)
+        if not dest.is_file():
+            if not dest.is_relative_to(ROOT):raise GateError('download','read_only_snapshot_no_longer_available')
+            try:os.link(part,dest)
+            except FileExistsError:pass
+        if sha(dest)!=h:raise GateError('download','existing_snapshot_mismatch')
+        return dest,h,size,zurl
+    finally:
+        if part.exists():part.unlink()
+
+def reports_root():
+    f=secure(DATA,'diagnoses');f.mkdir(exist_ok=True);return f
+def module_status(d):
+    failed=d.get('status') in ('partial','failed');st=d.get('stage');candidate=bool(d.get('nativeCandidate') and d.get('filmSha256'))
+    gate=bool(d.get('singleActionVerified'));captures=int(d.get('capturedSteps') or 0)
+    research=d.get('understanding') or {};observed=bool(research.get('verifiedWorkflow') and research.get('sources'))
+    stages=(('source',('pin','download'),bool(d.get('archiveSha256')),d.get('archiveSha256')),
+            ('research',('research',),observed, research.get('confidence')),
+            ('demo_builder',('build','startup','action','result','capture'),bool(d.get('narrativeSha256') and captures>=2),{'singleAction':gate,'connectedSteps':captures,'trialReceipt':d.get('receiptSha256')}),
+            ('director',('director',),bool(d.get('narrativeSha256') and candidate),d.get('narrativeSha256')),
+            ('edit_and_sound',('edit',),candidate,{'duration':d.get('duration'),'codecCheckInMediaReceipt':candidate}),
+            ('screening_and_delivery',('screening','delivery'),candidate and int(d.get('nativeDecodedCount',0))>=4,{'decodedNativeSamples':d.get('nativeDecodedCount',0),'filmSha256':d.get('filmSha256')}))
+    return [{'module':k,'state':'verified' if ok else 'blocked' if failed and st in names else 'partial' if (k=='demo_builder' and gate) or (k=='research' and bool(research)) else 'working' if not failed and st in names and not candidate else 'not_verified','evidence':e} for k,names,ok,e in stages]
+def record(doc):
+    doc['moduleChecks']=module_status(doc)
+    save(secure(reports_root(),doc['id']+'.json'),doc)
+def history():
+    rows=[]
+    for f in sorted(reports_root().glob('diag-*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)[:220]:
+        if not re.fullmatch(r'diag-[0-9a-f]{18}\.json',f.name):continue
+        try:
+            d=read(secure(reports_root(),f.name),100000)
+            if d.get('id')==f.stem:
+                overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
+                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease')}})
+        except (ValueError,OSError):continue
+    return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
+def can_try_author_release(doc):
+    return (isinstance(doc,dict) and doc.get('schema')=='studio/public-github-diagnosis/v1' and
+            doc.get('status')=='failed' and doc.get('stage') in ('build','startup') and
+            doc.get('sourceClass')=='public-github' and not doc.get('authorRelease') and
+            doc.get('recoveryMode')!='author-browser-release' and not doc.get('singleActionVerified') and
+            bool(re.fullmatch(r'[0-9a-f]{64}',str(doc.get('archiveSha256') or ''))) and
+            bool(re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or ''))))
+
+
+def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False):
+    repo,rev=parse_input(url)
+    if not re.fullmatch('diag-[0-9a-f]{18}',id):raise ValueError('Invalid diagnostic ID')
+    doc=dict(schema='studio/public-github-diagnosis/v1',id=id,repo=repo,revision=rev,created=utc(),status='working',stage='pin',filmPass=False,reason='',proofCount=0)
+    def update(stage,status='working',reason='',**extra):
+        now=utc();past=doc.get('stageLog') or []
+        if not past or (past[-1]['stage'],past[-1]['status'],past[-1]['reason'])!=(stage,status,reason):doc['stageLog']=(past+[dict(at=now,stage=stage,status=status,reason=reason)])[-45:]
+        doc.update(stage=stage,status=status,reason=reason,updated=now,**extra);record(doc);announce(dict(doc))
+    # A new HTTP job is not necessarily this product's first encounter with a repository.
+    # Qualification is an independent frozen and preregistered ledger, never this flag.
+    seen=None;checked=0
+    for candidate in reports_root().glob('diag-*.json'):
+        if not re.fullmatch(r'diag-[0-9a-f]{18}\.json',candidate.name):continue
+        checked+=1
+        if checked>600:break
+        try:previous=read(secure(reports_root(),candidate.name),120000)
+        except (OSError,ValueError):continue
+        if previous.get('sourceClass')=='public-github' and str(previous.get('repo','')).casefold()==repo.casefold():
+            seen=previous.get('id');break
+    doc.update(firstPass=not(prior or seen or checked>600),blindQualification='separate_preregistered_ledger_only',runClass='known_repository_new_execution' if seen or prior else 'new_to_local_history' if checked<=600 else 'local_history_incomplete')
+    if seen:doc['priorLocalRun']=seen
+    if prior:doc.update(parent=prior.get('id'),firstPass=False)
+    if selected_entry:
+        if not prior or prior.get('sourceClass')!='public-github' or prior.get('recoveryMode')=='author-browser-release' or not prior.get('archiveSha256'):raise GateError('input','entry_override_requires_fixed_public_snapshot')
+        doc.update(recoveryMode='operator-selected-entry',selectedEntry=selected_entry,firstPass=False,runClass='operator-selected-entry')
+    if author_release:
+        if selected_entry or not can_try_author_release(prior):
+            raise GateError('input','author_release_requires_an_original_fixed_startup_failure')
+        doc.update(recoveryMode='author-browser-release',firstPass=False,runClass='author-browser-release')
+    stage='pin'
+    try:
+        update(stage)
+        if prior and prior.get('repo')==repo and prior.get('revision') and prior.get('archiveSha256'):
+            rev=prior['revision'];h=prior['archiveSha256'];zurl=prior.get('officialSource','')
+            name=prior.get('archiveName') or h+'.zip'
+            if not re.fullmatch(r'[a-zA-Z0-9_-]{1,90}\.zip',name):raise GateError('input','invalid_cached_source_reference')
+            archive=archive_path(name)
+            if not archive.is_file() or sha(archive)!=h:raise GateError('input','cached_snapshot_identity_mismatch')
+            n=archive.stat().st_size;update('download',revision=rev,reusedSnapshotFrom=prior['id'])
+        else:
+            def attempt(stage,fn):
+                for n in range(2):
+                    try:return fn()
+                    except (error.URLError,TimeoutError) as exc:
+                        if isinstance(exc,error.HTTPError) and exc.code not in (500,502,503,504):raise
+                        if n:raise
+                        update(stage,reason='retrying_transient_official_connection',acquisitionRetries=1);time.sleep(.65)
+            rev=rev or attempt('pin',lambda:latest(repo));stage='download';update(stage,revision=rev)
+            archive,h,n,zurl=attempt(stage,lambda:download(repo,rev))
+        source_archive=archive
+        lineage=None
+        if author_release:
+            if zurl!='https://codeload.github.com/'+repo+'/zip/'+rev:
+                raise GateError('release','author_release_requires_exact_public_source')
+            stage='release';update(stage,sourceClass='public-github',sourceArchiveSha256=h,officialSource=zurl,
+                                   reason='checking_exact_author_release')
+            from backend import release_preview
+            try:archive,h,lineage=release_preview.acquire(repo,rev)
+            except release_preview.P.Refuse as exc:raise GateError('release',exc.code) from None
+            n=archive.stat().st_size
+        stage='research';update(stage,archiveSha256=h,archiveName=archive.name,archiveBytes=n,officialSource=zurl,sourceClass='public-github' if zurl=='https://codeload.github.com/'+repo+'/zip/'+rev else 'synthetic-local-fixture')
+        if lineage:doc['authorRelease']=lineage
+        from backend.product_brief import brief
+        overview=brief(source_archive,repo,rev)
+        from backend.repo_shape import inspect as inspect_shape
+        overview['runtimeReadiness']=inspect_shape(source_archive,repo,rev)
+        if lineage:
+            overview['runtimeReadiness'].update(runtimeArtifact='exact-commit-author-browser-release',sourceBuildReproduced=False)
+        save(secure(reports_root(),id+'-brief.json'),overview)
+        prep=None
+        if not lineage and doc.get("sourceClass")=="public-github" and (
+            "react" in overview["runtimeReadiness"].get("declaredFrontend",[]) or overview["runtimeReadiness"].get("hasEligibleNpmLock") or
+            overview["runtimeReadiness"].get("possiblePinnedClassicCdn")) and archive.suffix==".zip":
+            stage='build';update(stage,reason='checking_pinned_browser_dependencies',understanding=overview)
+            prep=registry_preflight(archive,repo,rev,h,selected_entry)
+        stage='startup';update(stage,understanding=overview,researchScope=overview['confidence'],publicBrowserDependencyPreflight=prep)
+        cli=secure(ROOT,'tools','offline_trial.py')
+        cmd=[sys.executable,'-ISB',str(cli),'--archive',str(archive),'--repo',repo,'--revision',rev,'--archive-sha256',h,'--run-id',id]
+        if selected_entry:cmd+=['--entry',selected_entry]
+        # The snapshot and all product scripts stay inside the browser worker.
+        # Only a static repository name, path and hashes are passed to trusted code.
+        proc=subprocess.run(cmd,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=135,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        path=secure(job_dir(id),'trial.json')
+        if not path.is_file():raise GateError('startup','offline_trial_did_not_emit_receipt')
+        gate=read(path,1000000)
+        if gate.get('repo')!=repo or gate.get('revision')!=rev or gate.get('archiveSha256')!=h or gate.get('runId')!=id:raise GateError('result','trial_identity_mismatch')
+        if selected_entry and gate.get('selectedEntry')!=selected_entry:raise GateError('input','reviewed_entry_did_not_reach_browser_worker')
+        ok=proc.returncode==0 and gate.get('status')=='verified' and gate.get('filmPass') is False
+        st='result' if ok else str(gate.get('failureStage') or 'result')
+        inputs=dict(runnerSha256=sha(cli),proofCount=len(gate.get('evidence') or []) if ok else 0,receiptSha256=sha(path),filmPass=False,
+            attempts=[{k:g.get(k) for k in ('entry','stage','reason','eligiblePlans')} for g in gate.get('runs',[])[:3]],singleActionVerified=ok)
+        if not ok:
+            update(st,'failed',str(gate.get('reason',''))[:160],**inputs)
+            recovery(doc);record(doc);announce(dict(doc));return doc
+        update('capture',reason='single_action_verified_need_connected_workflow',**inputs)
+        finish_campaign(doc,archive,update)
+        if doc.get('status')=='partial' and doc.get('capturedSteps')==1 and doc.get('gapPlansRemaining',0)>0:
+            old={k:doc.get(k) for k in ('updated','stage','status','reason')};old['narrativeDir']=narrative_name(doc)
+            new='narrative-attempt-'+secrets.token_hex(6)
+            update('capture',reason='retrying_only_unverified_linked_result',narrativeDir=new,automaticGapRetries=1,captureRetries=1,reusedInitialGate=True,attemptHistory=[old])
+            finish_campaign(doc,archive,update)
+    except GateError as exc:update(exc.stage,'failed',exc.reason)
+    except error.HTTPError as exc:
+        reason='public_repository_not_found_or_private' if exc.code==404 else 'github_rate_or_permission_limit' if exc.code in (403,429) else 'github_http_'+str(exc.code)
+        update(stage,'failed',reason)
+    except (error.URLError,TimeoutError):update(stage,'failed','github_unreachable_or_timed_out')
+    except subprocess.TimeoutExpired:update('startup','failed','offline_trial_timeout')
+    except Exception as exc:update(stage,'failed','local_'+type(exc).__name__)
+    if doc['status'] not in ('candidate','author_candidate','fixture_candidate','fixture_capture_only'):recovery(doc);record(doc);announce(dict(doc))
+    return doc
+
+def registry_preflight(archive,repo,rev,sha256,selected=None):
+    cli=secure(ROOT,'tools','registry_prepare.py')
+    argv=[sys.executable,'-ISB',str(cli),'--archive',str(archive),'--repo',repo,'--revision',rev,'--archive-sha',sha256]
+    if selected:argv+=['--entry',selected]
+    try:
+        p=subprocess.run(argv,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),timeout=46,check=False)
+        if p.returncode or len(p.stdout)>250000:raise ValueError('invalid_registry_preflight')
+        data=json.loads(p.stdout)
+        if not isinstance(data,dict) or data.get('mode')!='locked-browser-dependency-preflight':raise ValueError('invalid_registry_receipt')
+        return data
+    except (OSError,subprocess.SubprocessError,ValueError):
+        return {'mode':'locked-browser-dependency-preflight','status':'blocked','reason':'bounded_dependency_preflight_not_completed'}
+
+def recovery(doc):
+    stage=doc.get('stage','input')
+    options={
+      'pin':('无法锁定公开提交。','可换为这个仓库的公开 40 位提交链接，或网络恢复后重试。'),
+      'download':('还缺可核验的固定归档。','恢复公开 GitHub 连接或释放副本剩余空间后重试；不会运行外部安装脚本。'),
+      'build':('ZIP 中没有无外部依赖的可运行网页入口。','已尝试最多三个安全入口；可提供预构建的公开版本或补充本地产品录屏。'),
+      'startup':('应用没有在隔离浏览器正常呈现。','保留固定版本与研究资料；可补充可运行版本或本机录屏。'),
+      'action':('没有找到可安全操作的控件。','不会代登录、支付、发信息；可补充显示所需动作的本机录屏。'),
+      'result':('还缺能与点击/输入对应并可复验的业务结果。','已保留现有镜头、阴性对照和尝试记录，可补交缺失结果过程。'),
+      'capture':('缺少同一次操作中连续出现的两个可核验结果或动态中间帧。','保留现有操作与首次取证，只恢复补拍阶段；可补充相关本地录屏。'),
+      'screening':('编码后的原生结果区域未完全通过清晰度/像素复核。','保留已完成的研究和原生镜头；只需重新审片或补妥问题镜头。'),
+      'edit':('剪辑或编码未完成。','保留全部验证素材；纠正资源限制后单独恢复后段。'),
+      'delivery':('成片已制作，但发布到副本目录未完成。','核对副本磁盘空间后重试；不重新获取源仓库。')}
+    missing,action=options.get(stage,('证据暂不完整。','检查本地判定记录，修复阻塞后继续。'))
+    if doc.get('capturedSteps')==1 and doc.get('singleActionVerified'):
+        missing='已保留第一段真实动作；还缺同一产品对象的第二个可复验状态，不把现有一镜当作整片。'
+        action='在同一任务补拍时复用归档与首个已验证动作，并保留上一轮录像。可补充本地录屏参与人工核对。'
+    shape=(doc.get('understanding') or {}).get('runtimeReadiness') or {}
+    if stage in ('build','startup') and shape.get('suggestedWhenBlocked'):action+=' '+shape['suggestedWhenBlocked']
+    if stage=='release':
+        missing='未找到或无法核验同一提交的作者浏览器发布包。'
+        action='保留原源码记录；可对可运行入口重试，或补充本机真实录屏。不会执行仓库安装脚本。'
+    doc['recovery']={'missing':missing,'action':action,'reusePinnedSnapshot':bool(doc.get('archiveSha256')),'retainPriorEvidence':True,'supplementIsUserSource':True}
+def narrative_name(doc):
+    name=doc.get('narrativeDir') or 'narrative'
+    if not isinstance(name,str) or not re.fullmatch(r'narrative(?:-attempt-[0-9a-f]{12})?',name):raise GateError('input','invalid_capture_reference')
+    return name
+
+def finish_campaign(doc,archive,update):
+    did=doc['id'];name=narrative_name(doc);nar=secure(job_dir(did),name,'narrative.json')
+    if not nar.is_file():
+        tool=secure(ROOT,'tools','narrative_capture.py')
+        if not tool.exists():raise GateError('capture','narrative_camera_unavailable')
+        subprocess.run([sys.executable,'-ISB',str(tool),'--diagnosis-id',did,'--archive',str(archive),'--capture-name',name],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    if not nar.is_file():raise GateError('capture','narrative_camera_did_not_emit_receipt')
+    proof=read(nar,1000000)
+    if proof.get('status')!='verified':
+        stage=proof.get('failureStage') or 'capture'
+        update(stage,'partial' if proof.get('steps') else 'failed',proof.get('reason') or 'continuous_proof_missing',capturedSteps=len(proof.get('steps',[])),narrativeStatus=proof.get('status'),gapPlansRemaining=min(5,int(proof.get('safeUntriedFollowups',0))),filmPass=False)
+        return
+    update('director',reason='continuous_raw_proof_verified',capturedSteps=len(proof.get('steps',[])),narrativeSha256=sha(nar))
+    update('edit',reason='cut_recorded_actions_and_results')
+    env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1'}
+    proc=subprocess.run([sys.executable,'-B','-S','-m','backend.product_campaign',did],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=600,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    try:result=json.loads(proc.stdout.decode('utf8','replace').splitlines()[-1])
+    except (ValueError,IndexError):raise GateError('edit','native_render_worker_returned_no_report') from None
+    if proc.returncode:
+        wait=result.get('stagedId')
+        if re.fullmatch('[0-9a-f]{16}',str(wait or '')):
+            from backend.staged_media import asset
+            try:media=read(asset(wait,'review.json'));okay=media.get('source')==did and media.get('archiveSha256')==doc.get('archiveSha256')
+            except (OSError,ValueError,KeyError):okay=False
+            if okay:
+                update('delivery','staged','temporary_master_verified_not_archived',stagedCandidate=wait,filmPass=False,commercialApproved=False);return
+        raise GateError(result.get('stage','edit'),str(result.get('error','native_render_failed'))[:180])
+    rid=result.get('id')
+    if not isinstance(rid,str) or not re.fullmatch('[0-9a-f]{16}',rid):raise GateError('delivery','invalid_media_receipt_id')
+    qa_d=(doc.get('sourceClass')=='synthetic-local-fixture')
+    package=read(secure(job_dir(did),'qa-screening',rid,'review.json')) if qa_d else read(secure(DATA,'reels',rid,'review.json'))
+    operator=doc.get('recoveryMode')=='operator-selected-entry'
+    author=doc.get('recoveryMode')=='author-browser-release'
+    provenance='author-browser-release' if author else 'operator-selected-entry' if operator else 'native-github-single-session' if doc.get('sourceClass')=='public-github' else 'synthetic-local-regression' 
+    if package.get('source')!=did or package.get('archiveSha256')!=doc.get('archiveSha256') or package.get('provenance')!=provenance or not package.get('cut',{}).get('nativeDecodedChecks'):raise GateError('screening','output_not_bound_to_this_github_run')
+    if author and (package.get('authorRelease')!=doc.get('authorRelease') or
+                   package.get('sourceArchiveSha256')!=doc.get('sourceArchiveSha256') or
+                   package.get('sourceBuildReproduced') is not False or package.get('automaticFirstPass') is not False):
+        raise GateError('screening','author_release_lineage_not_preserved')
+    if operator and (package.get('selectedEntry')!=doc.get('selectedEntry') or package.get('automaticFirstPass') is not False):raise GateError('screening','chosen_entry_lineage_not_preserved')
+    update('screening',reason='encoded_frames_matched_native_result_and_tracks_verified',nativeDecodedCount=len(package['cut']['nativeDecodedChecks']))
+    if qa_d:
+        update('delivery','fixture_candidate','synthetic_film_verified_on_working_volume',filmPass=False,commercialApproved=False,fixtureCandidate=rid,duration=result['duration'],filmSha256=result['sha256'],nativeDecodedCount=len(package['cut']['nativeDecodedChecks']),understanding=package['research']);return
+    if author:
+        update('delivery','author_candidate','verified_author_release_candidate_not_a_source_build',filmPass=False,
+               commercialApproved=False,nativeCandidate=rid,duration=result['duration'],filmSha256=result['sha256'],
+               nativeDecodedCount=len(package['cut']['nativeDecodedChecks']),understanding=package['research'])
+        return
+    update('delivery','candidate', 'native_candidate_passed_technical_checks',filmPass=True,commercialApproved=False,nativeCandidate=rid,duration=result['duration'],filmSha256=result['sha256'],nativeDecodedCount=len(package['cut']['nativeDecodedChecks']),understanding=package['research'])
+
+def resume(did,announce):
+    if not re.fullmatch('diag-[0-9a-f]{18}',did):raise GateError('input','invalid_job_id')
+    doc=read(secure(reports_root(),did+'.json'))
+    if doc.get('status') in ('candidate','author_candidate'):return doc
+    capture_repeat=doc.get('stage') in ('capture','result','action','startup') and doc.get('singleActionVerified') and doc.get('runnerSha256')==sha(secure(ROOT,'tools','offline_trial.py'))
+    if (capture_repeat or doc.get('stage') in ('director','edit','screening','delivery')) and doc.get('singleActionVerified') and doc.get('archiveSha256') and not is_separate(job_dir(did)):
+        name=doc.get('archiveName') or doc['archiveSha256']+'.zip'
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,90}\.zip',name):raise GateError('input','invalid_cached_source_reference')
+        archive=archive_path(name)
+        if sha(archive)!=doc['archiveSha256']:raise GateError('input','cached_snapshot_identity_mismatch')
+        old={k:doc.get(k) for k in ('updated','stage','status','reason')}
+        old['narrativeDir']=narrative_name(doc)
+        if capture_repeat:
+            if int(doc.get('captureRetries',0))>=2:raise GateError('capture','two_bounded_gap_retries_exhausted_please_supply_missing_shot')
+            doc['narrativeDir']='narrative-attempt-'+secrets.token_hex(6);doc['captureRetries']=int(doc.get('captureRetries',0))+1
+            doc['reusedInitialGate']=True
+        doc['attemptHistory']=(doc.get('attemptHistory',[])+[old])[-10:];doc['firstPass']=False
+        def update(stage,status='working',reason='',**kw):
+            doc.update(stage=stage,status=status,reason=reason,updated=utc(),**kw);record(doc);announce(dict(doc))
+        try:finish_campaign(doc,archive,update)
+        except (GateError,ValueError,OSError,subprocess.TimeoutExpired) as exc:
+            update(getattr(exc,'stage','edit'),'failed',getattr(exc,'reason','local_resume_failed'))
+        if doc.get('status') not in ('candidate','author_candidate'):recovery(doc);record(doc);announce(dict(doc))
+        return doc
+    if doc.get('recoveryMode')=='author-browser-release':
+        raise GateError('release','restart_from_the_parent_source_receipt')
+    child='diag-'+secrets.token_hex(9)
+    # Preserve old observations verbatim. A retry after the evidence gate is a
+    # new, linked attempt on the same immutable ZIP, not another "first run".
+    return diagnose(doc['repo'],child,announce,prior=doc,selected_entry=doc.get('selectedEntry') if doc.get('recoveryMode')=='operator-selected-entry' else None)

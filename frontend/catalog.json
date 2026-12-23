@@ -1,0 +1,198 @@
+{
+  "palettes": {
+    "paper": "留白纸艺",
+    "alloy": "钛金属",
+    "eclipse": "黑金剧场",
+    "lens": "液态玻璃",
+    "sorbet": "糖果光谱",
+    "carbon": "石墨机械",
+    "linen": "暖调工作室",
+    "laser": "极光粒子",
+    "plot": "工程制图",
+    "signal": "高反差丝印",
+    "silk": "绸缎流体",
+    "jade": "深海翡翠"
+  },
+  "scores": {
+    "Pivot": "极简电子 · bells + air · 114",
+    "Fader": "极简电子 · ep + sine · 102",
+    "Notch": "极简电子 · mute + keys · 126",
+    "Trace": "极简电子 · pluck + harp · 96",
+    "Breeze": "明亮流行 · pop + piano · 128",
+    "Citrus": "明亮流行 · trumpet + ep · 118",
+    "Leap": "明亮流行 · saw + pizz · 136",
+    "Daytrip": "明亮流行 · flute + keys · 108",
+    "Swerve": "切分律动 · clav + ep · 104",
+    "Pogo": "切分律动 · trumpet + clav · 112",
+    "Shuffle": "切分律动 · keys + mute · 93",
+    "Strut": "切分律动 · pizz + brass · 121",
+    "Vault": "电影弦乐 · strings + piano · 88",
+    "Summit": "电影弦乐 · horn + strings · 132",
+    "Parade": "电影弦乐 · cello + brass · 116",
+    "Vista": "电影弦乐 · flute + strings · 78",
+    "Birch": "原声轻快 · marimba + harp · 98",
+    "Meadow": "原声轻快 · harp + pizz · 107",
+    "Picnic": "原声轻快 · pizz + marimba · 123",
+    "Daisy": "原声轻快 · keys + flute · 90",
+    "Bitrate": "数字碎拍 · glitch + saw · 150",
+    "Switch": "数字碎拍 · square + mute · 140",
+    "Fold": "数字碎拍 · pluck + cello · 158",
+    "Offset": "数字碎拍 · fm + ep · 134",
+    "Etude": "新古典 · piano + strings · 72",
+    "Waltz": "新古典 · harp + piano · 100",
+    "Ivory": "新古典 · keys + cello · 86",
+    "Bloom": "新古典 · pizz + keys · 112",
+    "Dawn": "氛围空间 · bells + air · 66",
+    "Reef": "氛围空间 · flute + sine · 84",
+    "Nocturne": "氛围空间 · glass + strings · 74",
+    "Cloud": "氛围空间 · ep + harp · 96",
+    "Meter": "打击乐 · xylo + pizz · 122",
+    "Blocks": "打击乐 · bongo + marimba · 110",
+    "Relay": "打击乐 · cello + horn · 145",
+    "Spark": "打击乐 · marimba + clav · 128"
+  },
+  "visual": [
+    "wave",
+    "board",
+    "terminal",
+    "transform",
+    "trace",
+    "code",
+    "type",
+    "sequence",
+    "reply",
+    "channels",
+    "compare",
+    "result",
+    "capture"
+  ],
+  "layouts": [
+    "hero",
+    "duet",
+    "stack",
+    "ribbon",
+    "gallery",
+    "ledger",
+    "split",
+    "radial",
+    "shelf",
+    "cascade",
+    "mosaic",
+    "column",
+    "perspective",
+    "orbit",
+    "steps",
+    "dock",
+    "strip",
+    "focus",
+    "fold",
+    "panorama"
+  ],
+  "motion": [
+    "still",
+    "push",
+    "pull",
+    "track",
+    "crane",
+    "arc",
+    "rack"
+  ],
+  "materials": [
+    "matte",
+    "satin",
+    "chrome",
+    "frost",
+    "glass",
+    "prism",
+    "ceramic",
+    "enamel",
+    "grain",
+    "steel"
+  ],
+  "sets": [
+    [
+      "百叶",
+      "纸拱",
+      "折面",
+      "环窗",
+      "纸卷"
+    ],
+    [
+      "拉丝",
+      "镜环",
+      "沟槽",
+      "铝箔",
+      "斜切"
+    ],
+    [
+      "日冕",
+      "星尘",
+      "追光",
+      "地平",
+      "日蚀"
+    ],
+    [
+      "透镜",
+      "棱镜",
+      "雨滴",
+      "波纹",
+      "玻璃砖"
+    ],
+    [
+      "桃云",
+      "彩带",
+      "彩虹",
+      "光斑",
+      "花瓣"
+    ],
+    [
+      "蜂巢",
+      "斜纹",
+      "胶囊",
+      "齿轮",
+      "折板"
+    ],
+    [
+      "窗光",
+      "墙角",
+      "日影",
+      "沙丘",
+      "屏风"
+    ],
+    [
+      "磁场",
+      "星轨",
+      "扫描",
+      "粒子雨",
+      "光纤"
+    ],
+    [
+      "方格",
+      "等高线",
+      "坐标",
+      "极坐标",
+      "点阵"
+    ],
+    [
+      "同心",
+      "圆角块",
+      "射线",
+      "波普",
+      "条码"
+    ],
+    [
+      "缎带",
+      "旋涡",
+      "波峰",
+      "云母",
+      "丝线"
+    ],
+    [
+      "水下",
+      "水光",
+      "泡沫",
+      "水面",
+      "叶影"
+    ]
+  ]
+}

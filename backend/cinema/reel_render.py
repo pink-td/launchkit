@@ -1,0 +1,283 @@
+"""Proof-led 1080p edit. Camera moves over decoded application frames, never recreated UI.
+The edit has its own score and evidence ledger; no source clip or source job is modified."""
+from __future__ import annotations
+import bisect, functools, io, json, math, os, re, shutil, subprocess, sys, zipfile
+from pathlib import Path
+import numpy as np
+from PIL import Image,ImageDraw,ImageFont
+from backend.catalog import SCORES
+
+W,H,FPS=1920,1080,30
+clamp=lambda a,lo,hi:max(lo,min(hi,a))
+def ease(v):
+    v=clamp(v,0,1);return v*v*(3-2*v)
+def mix(a,b,t):return a+(b-a)*t
+def rgba(v):return tuple(int(v[i:i+2],16) for i in (0,2,4))
+def color(a,b,t):return tuple(int(mix(x,y,t)) for x,y in zip(a,b))
+def clean(s,cap=110):return ' '.join(str(s or '').split())[:cap]
+@functools.lru_cache(maxsize=90)
+def font(size,weight=False,latin=False):
+    root=Path(os.environ.get('SystemRoot','C:/Windows'))/'Fonts'
+    for n in (('segoeuib.ttf' if weight else 'segoeui.ttf') if latin else ('msyhbd.ttc' if weight else 'msyh.ttc'),'msyh.ttc','arial.ttf'):
+        if (root/n).is_file():return ImageFont.truetype(str(root/n),size)
+    raise ValueError('A font with Chinese text coverage is required')
+def fit(draw,text,maxw,size,minsize=29,bold=False):
+    for k in range(size,minsize-1,-2):
+        f=font(k,bold)
+        if draw.textlength(text,font=f)<=maxw:return f
+    return font(minsize,bold)
+def line(draw,xy,s,available,size,fill,bold=False):
+    text=clean(s);f=fit(draw,text,available,size,24,bold)
+    while len(text)>1 and draw.textlength(text,font=f)>available:text=text[:-2]+'…'
+    draw.text(xy,text,font=f,fill=fill,anchor='lm')
+def wrap(draw,s,wide,font_,maxlines=2):
+    lines=[];cur=''
+    for char in clean(s):
+        if cur and draw.textlength(cur+char,font=font_)>wide:
+            lines.append(cur);cur=''
+        cur+=char
+    if cur:lines.append(cur)
+    if len(lines)>maxlines:
+        lines=lines[:maxlines];lines[-1]=lines[-1][:-1]+'…'
+    return lines
+
+def palette(j):
+    values=j.get('finalPlan',{}).get('studio',{}).get('palette') or []
+    accents=[rgba(v.lstrip('#')) for v in values if isinstance(v,str) and re.fullmatch('#?[0-9a-fA-F]{6}',v)]
+    return (accents+[(131,187,174),(225,165,112)])[-2:] if not accents else (accents[-1],accents[min(1,len(accents)-1)])
+
+def background(a,b):
+    yy,xx=np.mgrid[0:180,0:320]/np.array([180,320])[:,None,None]
+    arc=np.exp(-(((xx-.83)/.46)**2+((yy-.18)/.56)**2)*1.3)
+    edge=np.exp(-(((xx-.04)/.40)**2+((yy-.95)/.39)**2)*1.5)
+    shape=np.stack([12+5*yy+arc*(q*.15)+edge*(t*.07) for q,t in zip(a,b)],axis=-1)
+    im=Image.fromarray(np.uint8(shape)).resize((W,H),Image.Resampling.BICUBIC)
+    return im
+
+def camera_bounds(row,im,goal,stage,land=False,tight=1.):
+    sw,sh=im.size
+    point=row['point'];rect=row['effect'] if goal else row['control']
+    cx,cy,bw,bh=rect
+    if not goal:
+        if row['op']=='fill':
+            # Large editors span a page; the actual point reveals where writing started.
+            cx=clamp(point[0]+min(.105,bw*.25),0,1);cy=clamp(min(cy,point[1]+.04),0,1)
+            bw=clamp(bw,.31,.49);bh=min(bh,.17)
+        elif row['op'] in ('drag','highlight','ink'):
+            bw=clamp(bw,.32,.65);bh=clamp(bh,.2,.53)
+        else:cx,cy=point;bw=clamp(bw,.30,.58);bh=clamp(bh,.12,.34)
+    else:
+        bw=clamp(bw,.34,.80);bh=clamp(bh,.13,.55)
+    dw,dh=stage;ratio=dw/dh
+    span=max(sw*(bw+.12),sh*(bh+.085)*ratio,sw*.47*tight)
+    span=clamp(span,sw*.365,min(sw,sh*ratio))
+    if land:span=min(min(sw,sh*ratio),span*1.10)
+    h=span/ratio;cx=clamp(cx*sw,span/2,sw-span/2);cy=clamp(cy*sh,h/2,sh-h/2)
+    return (cx-span/2,cy-h/2,cx+span/2,cy+h/2)
+
+class Clip:
+    def __init__(self,folder,row):
+        self.row=row;self.z=zipfile.ZipFile(folder/row['file']);self.last=(-1,None)
+    def close(self):self.z.close()
+    def get(self,position):
+        a,b=self.row.get('sourceRange',(0.,1.))
+        position=a+(b-a)*clamp(position,0,1)
+        idx=clamp(bisect.bisect_right(self.row['times'],position+1e-8)-1,0,len(self.row['times'])-1)
+        if idx!=self.last[0]:
+            with Image.open(io.BytesIO(self.z.read(str(idx)+'.jpg'))) as raw:
+                if raw.width*raw.height>2700000 or min(raw.size)<100:raise ValueError('Unsupported frame dimensions')
+                self.last=(idx,raw.convert('RGB'))
+        return self.last[1],idx
+
+def choose_caption(r,prefix,language):
+    text=clean(r.get('purpose', ''))
+    if not text:return clean(r.get('label') or r.get('op') or prefix)
+    # A commissioning memo can be longer than a caption. Keep only the first
+    # clause, never splice words to suggest an action not present in the footage.
+    head=re.split('[，。；;：]',text)[0].strip()
+    if 4<=len(head)<=30:return head
+    return text
+
+
+def native_story_durations(rows,bpm,fps):
+    """Frame budgets follow actual setup actions, outcome length and score beats."""
+    import re
+    if not 2<=len(rows)<=3:return None
+    beat=60.0/max(60.,min(170.,float(bpm or 108)))
+    snap=lambda seconds,quantum=.5:round(seconds/(beat*quantum))*(beat*quantum)
+    def observed_values(r):
+        return [str(x.get('probe','')) for x in r.get('actions',[]) if x.get('op')=='fill']
+    chromatic=all(any(re.fullmatch(r'#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?',v) for v in observed_values(r)) for r in rows)
+    numeric=all(any(re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?',v) for v in observed_values(r)) for r in rows)
+    spoken_title = any(len(str(r.get('after','')))>26 for r in rows)
+    from backend.cinema.launch_art import counter_journey
+    counter=counter_journey(rows)
+    family='proven-item-count' if counter else 'chromatic-reveal' if chromatic else 'instrument-setting' if numeric else 'object-journey'
+    seconds=[snap(1.55 if chromatic else 2.05 if numeric else 2.5 if counter else 2.25)]
+    for i,r in enumerate(rows):
+        chain=r.get('actions') or []; setups=min(3,sum(bool(a.get('setupOnly')) for a in chain));args=r.get('sourceClock') or {}
+        observed=max(.25,min(3.7,float(args.get('recordedSeconds',1.))))
+        words=min(1.3,len(str(r.get('after','')))/75.)
+        base=3.75 if counter else 3.9 if chromatic else 4.25 if numeric else 4.45
+        aim=base+.72*setups+.32*observed+.58*words+(0.66 if i==len(rows)-1 else 0.)
+        seconds.append(snap(min(7.7,max(3.7,aim))))
+    seconds.append(snap(3.20 if counter else 2.75 if chromatic else 3.65 if numeric else 3.15+.65*spoken_title))
+    floor=15.45 if not spoken_title else 16.2
+    if sum(seconds)<floor:seconds[-2]+=snap(floor-sum(seconds)+.12)
+    frames=[max(1,round(t*fps)) for t in seconds]
+    if sum(frames)<15*fps:frames[-1]+=15*fps-sum(frames)
+    return family,frames
+
+
+def edit(j,intent,rows):
+    n=len(rows);first='setup';last='result'
+    theme=j.get('finalPlan',{}).get('studio',{});sig=clean(j['request']['repo'].split('/')[-1],40)
+    opener=clean(intent.get('opening') or j['finalPlan'].get('hook') or sig)
+    ending=clean(intent.get('ending') or j['finalPlan'].get('closing') or rows[-1]['purpose'])
+    from backend.cinema.native_lens import scene_type
+    style=scene_type(rows[0])
+    if style=='paper':at=(2.0,3.90,3.40,4.85,2.8)
+    elif style=='shape':at=(1.30,4.20,3.12,4.70,2.56)
+    else:at=(1.65,3.68,3.66,4.80,2.34)
+    seg=[dict(role='hook',row=len(rows)-1,frames=round(at[0]*FPS),text=opener)]
+    for i,row in enumerate(rows):
+        secs=at[1] if i==0 else at[3] if i==n-1 else at[2]
+        if n==2:secs+=1.55
+        seg.append(dict(role=last if i==n-1 else first if not i else 'turn',row=i,frames=round(secs*FPS),text=choose_caption(row,'','')))
+    seg.append(dict(role='end',row=n-1,frames=round(at[4]*FPS),text=ending))
+    chosen_timing=native_story_durations(rows,j['finalPlan'].get('bpm',100),FPS) if j.get('nativeProduction') else None
+    if chosen_timing:
+        rhythm,counts=chosen_timing
+        for s,count in zip(seg,counts):s.update(frames=count,visibleStoryPacing=rhythm)
+    pos=0
+    for s in seg:
+        s.update(start=pos/FPS,end=(pos+s['frames'])/FPS);pos+=s['frames']
+        if j.get('nativeProduction') and s['role'] not in ('hook','end'):
+            from backend.cinema.action_clock import markers
+            s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS)
+    return seg, sig, opener, ending, theme
+
+def render(work,folder,j,intent,rows,tool,min_free):
+    segments,product,opener,ending,theme=edit(j,intent,rows)
+    frames=sum(s['frames'] for s in segments);duration=frames/FPS
+    primary,secondary=palette(j);ink=(239,240,234);muted=(168,176,177)
+    soundtrack=j.get('finalPlan',{}).get('soundtrack')
+    if soundtrack not in SCORES:raise ValueError('Unknown project score')
+    score=dict(soundtrack=soundtrack,bpm=j['finalPlan'].get('bpm') or SCORES[soundtrack]['bpm'],studio={'arrangement':theme.get('arrangement','chamber')},
+      shots=[dict(start=s['start'],end=s['end'],role='peak' if s['role']=='result' else s['role'],energy=.7 if s['role']=='result' else .5,device='screen') for s in segments],
+      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
+    if j.get('nativeProduction'):
+        from backend.cinema.action_clock import position
+        from backend.cinema.brush_sound import cue as brush_cue
+        evidence_cues={}
+        for s in segments[1:-1]:
+            r=rows[s['row']];mark=s.get('actionClock')
+            if not mark or r.get('op') not in ('ink','drag') or r.get('mediaSource')=='operator_recording_matched_to_verified_step':continue
+            look=Clip(folder,r)
+            try:sc=brush_cue(look,r,s,position,FPS)
+            finally:look.close()
+            if sc.get('friction') and sc.get('harmony'):
+                evidence_cues[s['row']]=sc
+            if r.get('op')=='ink' or s['row'] in evidence_cues:
+                # An audible mouse click is not a brush movement. This project
+                # did not provide original audio; add nothing if motion was unclear.
+                score['events']=[e for e in score['events'] if abs(e['time']-mark['actionSec'])>.001]
+        if evidence_cues:
+            score['studio']['arrangement']='tactile'
+            score['sourceMotionPunctuated']=True
+            for v in evidence_cues.values():score['events']+=list(v.values())
+        reveals=[s for s in segments if s.get('actionClock') and rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step']
+        if reveals:
+            score["nativePeakSec"]=reveals[-1]["actionClock"]["resultSec"]
+            for s in reveals:
+                for cue in s["actionClock"].get("nativeSetupCues",[]):
+                    if cue["op"]!="fill":continue
+                    score["events"].append(dict(time=cue["time"],action="key",gain=.13,
+                                             basis="editorial typing accent anchored to real recorded input frame"))
+            for i,s in enumerate(reveals):
+                if s['row'] in evidence_cues or rows[s['row']].get('op')=='ink':continue
+                # A restrained editorial accent, not a success/win claim about the application.
+                score['events'].append(dict(time=s['actionClock']['resultSec'],action='drop' if i==len(reveals)-1 else 'ping',gain=.235 if i==len(reveals)-1 else .145,basis='first stable original result in encoded timeline'))
+            score['events'].sort(key=lambda e:e['time'])
+    # Run the score in its own process. The previous sampled-instrument cache
+    # must be released before frames are decoded or the encoder is started.
+    (work/'score-plan.json').write_text(json.dumps(dict(plan=score,duration=duration)),encoding='utf8')
+    subprocess.run([sys.executable,'-B','-S','-m','backend.reel_audio',str(work)],check=True,timeout=70,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    ff=[tool('ffmpeg'),'-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pix_fmt','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','pipe:0','-i',str(work/'score.wav'),'-map','0:v:0','-map','1:a:0','-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency','-x264-params','rc-lookahead=0:sync-lookahead=0:bframes=0','-crf','18','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-movflags','+faststart','-t',f'{duration:.8f}',str(work/'film.mp4')]
+    from backend.cinema.native_lens import Director
+    clips=[Clip(folder,r) for r in rows];contact=[];poster=None;frame_count=0
+    director=Director(j,intent,clips,rows,primary,secondary)
+    native_checks=[]
+    segments[0]['text']=director.hook
+    def frame(s,k,num):
+        nonlocal poster
+        visual=director.frame(s,k)
+        if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in (round(s['frames']*.78),round(s['frames']*.94)):
+            from backend.cinema.frame_check import capture_reference
+            native_checks.append(capture_reference(work,clips[s["row"]],director.last_map,rows[s["row"]],frame_count,num))
+            identity=((director.art or {}).get("journey") or {}).get("identityROI")
+            if identity and s["role"]=="result" and s["row"]==len(rows)-1 and k==round(s["frames"]*.94):
+                full=dict(rows[-1],resultROI=identity,resultKind="same-named-object-row",resultIsLiteralText=False)
+                q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
+                q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
+        if s['role']=='end'  and director.compare and k in (round(s['frames']*.80),round(s['frames']*.94)):
+            m=director.map_overlay or {}
+            if not m.get('qualifiedForDecode') or len(m.get('layers',[]))!=2:raise ValueError('Comparison did not preserve both true outcomes')
+            from backend.cinema.frame_check import capture_layer
+            for side,layer in enumerate(m['layers']):
+                ri=layer.get('row');native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
+        if s['role']=='end' and (director.map_overlay or {}).get('kind')=='same-canvas-final-both-marks' and k in (round(s['frames']*.80),round(s['frames']*.94)):
+            from backend.cinema.frame_check import capture_layer
+            drawmap=director.map_overlay
+            if not drawmap.get('qualifiedForDecode') or len(drawmap.get('layers',[]))!=2:raise ValueError('The final canvas left out a verified mark')
+            for side,l in enumerate(drawmap['layers']):
+                verified=dict(rows[-1],resultROI=rows[side]['resultROI'],after=rows[side]['after'])
+                q=capture_layer(work,clips[-1],l,verified,frame_count,num,side)
+                q['verificationRole']='same-final-canvas-mark-'+str(side+1)
+                native_checks.append(q)
+        if s['role']=='end' and (director.map_overlay or {}).get('kind')=='named-object-native-ending' and k in (round(s['frames']*.80),round(s['frames']*.94)):
+            from backend.cinema.frame_check import capture_layer
+            mm=director.map_overlay;layer=mm['layers'][0];ri=layer['row']
+            if not mm['qualifiedForDecode']:raise ValueError('Native closing outcome was cropped out')
+            native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,0))
+            identity=((director.art or {}).get("journey") or {}).get("identityROI")
+            if identity and k==round(s["frames"]*.94):
+                other=mm.get("identityLayer") or {}
+                if not other.get("resultROI"):raise ValueError("The same named object was cropped from the closing frame")
+                full=dict(rows[ri],resultROI=identity,resultKind="same-named-object-row",resultIsLiteralText=False)
+                q=capture_layer(work,clips[ri],other,full,frame_count,num,1)
+                q["verificationRole"]="same-named-object-at-close";native_checks.append(q)
+        if s['role']=='result'  and .78<k/max(1,s['frames']-1)<.81 and poster is None:poster=visual.copy()
+        return visual
+    proc=None
+    try:
+        with (work/'encode.log').open('wb') as log:
+            proc=subprocess.Popen(ff,stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=log,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            try:
+                for i,s in enumerate(segments):
+                    for k in range(s['frames']):
+                        if k%45==0:
+                            free=shutil.disk_usage(work).free
+                            if free<min_free:raise ValueError(f'Scratch reserve: {free//1048576} MiB free at frame {frame_count}/{frames}; 320 MiB required')
+                            if (work/'film.mp4').exists() and (work/'film.mp4').stat().st_size>55*1024*1024:raise ValueError('Candidate exceeded the 55 MiB artifact budget')
+                        im=frame(s,k,i)
+                        if k in {s['frames']//4,int(.79*s['frames'])}:
+                            thumb=im.resize((480,270),Image.Resampling.LANCZOS);contact.append(thumb)
+                        proc.stdin.write(im.tobytes());frame_count+=1
+                proc.stdin.close()
+                if proc.wait(timeout=40):raise ValueError('Video encoding failed')
+            finally:
+                if proc.poll() is None:
+                    proc.kill();proc.wait(timeout=8)
+    finally:
+        for c in clips:c.close()
+    if poster is None or frame_count!=frames:raise ValueError('Incomplete edit')
+    decoded=[]
+    if native_checks:
+        from backend.cinema.frame_check import verify_encoded
+        decoded=verify_encoded(tool('ffmpeg'),work,native_checks)
+    poster.save(work/'poster.jpg',quality=92)
+    sheet=Image.new('RGB',(960,270*((len(contact)+1)//2)),(12,13,15))
+    for i,f in enumerate(contact):sheet.paste(f,((i%2)*480,(i//2)*270))
+    sheet.save(work/'contact.jpg',quality=88)
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='locally synthesized score, no borrowed sample audio',segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])

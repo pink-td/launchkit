@@ -1,0 +1,127 @@
+"""Bounded local product research. Documentation claims are never execution evidence."""
+from html.parser import HTMLParser
+from pathlib import PurePosixPath
+import re,zipfile,stat
+SECRET=re.compile(r'(?:[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|(?:github_pat_|gh[pousr]_|sk-)[\w-]{8,}|BEGIN .+PRIVATE KEY|(?:api.key|password|secret)\s*[:=])',re.I)
+def plain(v,limit=260):
+    s=re.sub(r'<[^>]{0,200}>',' ',str(v or ''))
+    s=re.sub(r'!\[[^\]]*\]\([^)]+\)|https?://\S+',' ',s)
+    s=re.sub(r'\[([^\]]+)\]\([^)]+\)',r'\1',s)
+    s=' '.join(s.strip('#*>- \t'+chr(96)).split())
+    if SECRET.search(s) or re.search(r'ignore (?:all|previous)|system prompt|instructions? to (?:the )?agent|忽略.*指令',s,re.I):return ''
+    return s[:limit]
+class Head(HTMLParser):
+    def __init__(self):super().__init__();self.in_title=False;self.title='';self.description=''
+    def handle_starttag(self,tag,attrs):
+        if tag=='title':self.in_title=True
+        a=dict(attrs)
+        if tag=='meta' and str(a.get('name') or a.get('property','')).lower() in ('description','og:description') and not self.description:self.description=plain(a.get('content',''))
+    def handle_endtag(self,tag):
+        if tag=='title':self.in_title=False
+    def handle_data(self,s):
+        if self.in_title:self.title=plain(self.title+s,100)
+def brief(archive,repo,revision,entry=None):
+    evidence=[];title=None;claims=[];why=[];uses=[];audience=[];prefix=repo.split('/')[1]+'-'+revision+'/'
+    with zipfile.ZipFile(archive) as z:
+        files={}; members=z.infolist()
+        if len(members)>20000:raise ValueError('archive_entry_budget_exceeded')
+        for x in members:
+            n=x.filename
+            if not n.casefold().startswith(prefix.casefold()) or x.is_dir() or x.flag_bits&1:continue
+            rel=n[len(prefix):];p=PurePosixPath(rel)
+            if ('..' in p.parts or p.is_absolute() or '\\' in rel or ':' in rel or any(t.startswith('.') for t in p.parts) or stat.S_IFMT(x.external_attr>>16) not in (0,stat.S_IFREG) or x.file_size>320000 or x.file_size>240*max(1,x.compress_size)):continue
+            files[rel]=x
+        candidates=sorted((k for k in files if re.fullmatch(r'readme(?:\.(?:md|txt|rst))?',k,re.I)),key=lambda k:(not k.lower().endswith('.md'),k))
+        if candidates:
+            name=candidates[0];lines=z.read(files[name]).decode('utf8','replace').splitlines()[:170];fence=False;section=''
+            for n,line in enumerate(lines,1):
+                if line.lstrip().startswith((chr(96)*3,'~~~')):fence=not fence;continue
+                if fence or line.lstrip().startswith(('[![','![','<','|','$',chr(96)*3)):continue
+                t=plain(line)
+                if not t:continue
+                if re.match(r'^#{2,6}\s+',line):section=t.casefold();continue
+                if re.search(r'install|development|build|contribut|license|changelog|disclaimer|赞助|安装|开发环境|致谢',section,re.I):continue
+                if len(t)>=18 and len(t)<=230 and not re.search(r'https?://|npm install|pull request|package manager|badge|sponsor',line,re.I):
+                    ref=dict(source=name,line=n,excerpt=t)
+                    if re.search(r'\b(?:instead of|without (?:having to|needing|using)|manually|tedious|difficult|problem|struggle|time-consuming)\b|手动|繁琐|难以|反复|无需.{2,18}即可',t,re.I):why.append(ref)
+                    if re.search(r'\b(?:allows? you to|helps? you|lets you|calculate|compare|organize|track|visualize|preview|transform|convert|analy[sz]e|measure|create|filter|explore)\b|比较|分析|计算|生成|绘制|管理|跟踪|筛选|预览|转换',t,re.I):uses.append(ref)
+                    if re.search(r'\b(?:for|helps|designed for)\s+(?:web |software |product |graphic |front.end |back.end )?(?:developers|designers|creators|teams|students|writers|teachers|researchers|engineers)\b|面向.{1,12}(?:人员|设计师|开发者|团队)',t,re.I):audience.append(ref)
+                if re.match(r'^#\s+',line) and not title and len(t)<75:title=t;evidence.append(dict(source=name,line=n,kind='title',excerpt=t));continue
+                if len(t)<16 or len(t)>250 or re.search(r'^((npm|pip|yarn|git|pnpm|docker|curl|wget)\s|license|contribut|install|getting started|documentation|copyright|all rights reserved|download|setup|构建|安装|贡献|授权|许可证)',t,re.I):continue
+                if not re.search(r'[A-Za-z]{3}|[\u3400-\u9fff]{4}',t):continue
+                if len(claims)<2 and not t.startswith(('#','http')):claims.append(t);evidence.append(dict(source=name,line=n,kind='document_claim',excerpt=t))
+        html=entry if entry in files and str(entry).lower().endswith('.html') else next((k for k in ('index.html','public/index.html','dist/index.html') if k in files),None)
+        if html:
+            reader=Head()
+            try:reader.feed(z.read(files[html]).decode('utf8','replace')[:54000])
+            except ValueError:pass
+            if reader.title and not title:title=reader.title;evidence.append(dict(source=html,kind='document_title',excerpt=reader.title))
+            if reader.description and reader.description not in claims:claims.insert(0,reader.description);evidence.append(dict(source=html,kind='meta_description',excerpt=reader.description))
+    return dict(schema='studio/local-product-brief/v1',repo=repo,revision=revision,title=title or repo.split('/')[-1],
+                documentedPosition=claims[0] if claims else (uses[0]['excerpt'] if uses else None),documentedClaims=claims[:3],sources=evidence[:6],
+                documentedFriction=(why[0] if why else None),documentedUseCases=uses[:3],documentedAudience=(audience[0] if audience else None),
+                confidence='documented-not-yet-observed' if claims else 'repository-identity-only',customerSegment=None,
+                unverified=['customer demand','commercial rights','production deployment','narrative quality'])
+def relate(b,steps):
+    def unique(items):
+        out=[]
+        for x in items:
+            x=plain(x,120)
+            if x and x not in out:out.append(x)
+        return out
+    def result(s):
+        v=s.get('visibleResult');return unique(v if isinstance(v,list) else [v])
+    structured=[]
+    for s in steps:
+        actions=[{k:plain(a.get(k,''),75) for k in ('op','label','probe')} for a in s.get('actions',[])]
+        structured.append(dict(actions=actions,observedBefore=plain(s.get('visibleBefore'),120) or None,observedOutput=result(s),observedMedium=s.get('resultKind','native-text'),literalText=s.get('resultIsLiteralText',True),resultTime=s.get('resultSec'),resultROI=s.get('resultROI')))
+    if len(structured)<2 or any(not s['actions'] or not s['observedOutput'] for s in structured):raise ValueError('Research cannot associate this product with two observed outcomes')
+    b['verifiedWorkflow']=structured
+    b['mainStory']={'source':'same session with independent action/result controls','startingState':structured[0]['observedBefore'],
+                    'operationSequence':[[a['label'] for a in s['actions']] for s in structured],'endingState':structured[-1]['observedOutput'],
+                    'valueBoundary':'Only this observable workflow is supported by the recording; the source description is not a performance claim.'}
+    b['evidenceScopedValue']=' / '.join(', '.join(a['label'] for a in s['actions'] if a['label'])+' → '+', '.join(s['observedOutput'][:2]) for s in structured)
+    b['confidence']='document-claim-plus-observed-workflow' if b['documentedPosition'] else 'observed-workflow-only'
+    return b
+
+def creative_premise(research,rows):
+    """Write a viewing question only when both source language and native outcomes support it.
+    It is editorial framing, never an extra claim about users, speed, standards, or saving.
+    """
+    if len(rows)<2:return None
+    a,b=rows[0],rows[-1]
+    if not a.get('proved') or not b.get('proved'):return None
+    sources=[v for v in research.get('sources',[]) if v.get('kind') in ('document_claim','meta_description','title','document_title')]
+    context=' '.join(str(v.get('excerpt','')) for v in sources)
+    def ref(pat):
+        return next(({k:v[k] for k in ('source','line','kind','excerpt') if k in v} for v in sources if re.search(pat,str(v.get('excerpt','')),re.I)),None)
+    def numeric(v):
+        return bool(re.fullmatch(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?',str(v).strip(),re.I))
+    def hexvalue(s):return bool(re.fullmatch(r'#[0-9a-f]{3}(?:[0-9a-f]{3})?',str(s),re.I))
+    def pack(motif,question,payoff,source=None,native=None):
+        return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,documentReference=source,
+            nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
+            externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
+    if (a.get("resultKind")==b.get("resultKind")=="markup-preview" and
+        a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
+        a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig")):
+        from_files=all((r.get("surface") or {}).get("inputKind")=="trusted-local-markdown-drop" for r in (a,b))
+        return pack("markup-preview","What will this look like?","Two Markdown files open as readable documents." if from_files else "Two Markdown edits turn into two readable layouts.",
+                    ref(r"markdown|preview|渲染"),[a["after"],b["after"]])
+    if (a.get("resultKind")==b.get("resultKind")=="inventory" and
+        b.get("linkage")=="same_native_inventory_item_count_changed" and
+        a.get("surface",{}).get("key")==b.get("surface",{}).get("key")):
+        return pack("inventory-count","What’s actually in stock?","A named item stays visible while its count changes.",
+                    ref(r"inventory|stock|stok|库存|inventario"),[a["after"],b["after"]])
+    colors=[next((v.get('probe') for v in r.get('actions',[]) if v.get('op')=='fill' and hexvalue(v.get('probe'))),None) for r in (a,b)]
+    if (all(colors) and colors[0]!=colors[1] and
+            all(re.fullmatch(r'\d+(?:\.\d+)?\s*:\s*1',str(r.get('after',''))) for r in (a,b))):
+        match=ref(r'contrast|对比度')
+        if match:return pack('color-choice','Which color reads better?','See the two contrast ratios together.',match,colors)
+    if a.get('surface',{}).get('kind')=='native-field' and b.get('surface',{}).get('key')==a.get('surface',{}).get('key') and all(numeric(v) for v in (a.get('value'),b.get('value'),a.get('after'),b.get('after'))) and a.get('value')!=b.get('value'):
+        unit=next((str(x.get('label','')) for x in a.get('actions',[]) if x.get('op')=='choose' and x.get('label')==x.get('probe')),None)
+        match=ref(r'\b(?:units?|convert(?:er|ing)?)\b|单位|换算')
+        if unit and match:return pack('numeric-scale','Two inputs. One scale.','The selected unit stays in view while the readings change.',match,[unit,a['value'],b['value']])
+    if a.get('surface',{}).get('evidence')=='known_synthetic_rows_with_native_cell_pixels' and b.get('surface',{}).get('key')==a.get('surface',{}).get('key') and 'filter' in str(b.get('surface',{}).get('evidence','')).lower():
+        return pack('find-in-data','Which rows belong together?','Find a real subset within the imported table.',None,[a['after'],b['after']])
+    return None

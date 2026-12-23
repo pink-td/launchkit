@@ -1,0 +1,1434 @@
+"""Offline static application evidence gate. Does not build, install, fetch, or film a story.
+
+Place a reviewed public GitHub codeload ZIP in workbench/holdouts/input. Invoke:
+  python -ISB tools/offline_trial.py --archive workbench/holdouts/input/app.zip
+      --repo owner/app --revision <40-hex> [--archive-sha256 <64-hex>]
+Archive identity is caller-attested; a commit-looking ZIP root is not provenance.
+Exit 0: repeatable UI evidence (not a finished-film pass). 1: recorded rejection.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
+from html.parser import HTMLParser
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from urllib.parse import quote, unquote, urlsplit
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools'))
+import media_workspace as media_budget
+import demo_inputs
+HOLDOUTS = ROOT / "workbench" / "holdouts"
+sys.path.insert(0,str(ROOT))
+from tools import job_storage,local_samples
+SAMPLE_OPS=("seedfile","paste_sample","choose_sample")
+SCHEMA = "launchkit.offline_trial/v1"
+ORIGIN = "https://preview.invalid"
+W, H = 1600, 1000
+CSP = (
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    "font-src 'self' data:; connect-src 'none'; "
+    "frame-src 'none'; object-src 'none'; worker-src 'none'; "
+    "form-action 'none'; base-uri 'none'"
+)
+TYPES = {
+    ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
+    ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+    ".webp": "image/webp", ".ico": "image/x-icon", ".woff": "font/woff",
+    ".woff2": "font/woff2", ".ttf": "font/ttf", ".avif": "image/avif"
+}
+SECRET = re.compile(
+    r"(?:[A-Za-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}|"
+    r"(?:sk-|ghp_|github_pat_|xox[baprs]-)[a-z0-9_-]{9,}|"
+    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY|"
+    r"\bBearer\s+[a-z0-9._=-]{7,}|"
+    r"(?:api.?key|token|secret|password)\s*[:=]\s*['\"]?[a-z0-9_.=-]{5,})",
+    re.I,
+)
+DENY = re.compile(
+    r"sign[\s-]?(?:in|up|out)|log[\s-]?(?:in|out)|register|onboard|oauth|"
+    r"pass(?:word|code)|credential|token|api.?key|email|e-mail|user.?name|"
+    r"upload|download|delete|drop |send|pay|transfer|purchase|subscribe|"
+    r"\blogin\b|register|clear data|reset (all|account)|share|billing|button.+close|"
+    r"登录|注册|密码|密钥|邮箱|用户(名|账号)|上传|下载|付款|删除|退出|开通|清空|分享", re.I)
+CLICK = re.compile(
+    r"\b(calculate|compute|convert|transform|format|preview|generate|"
+    r"increment|decrement|filter|sort|toggle|apply|add|subtract|multiply|rotate|expand|start timer|"
+    r"show result|submit answer)\b|^[+−×÷=]$|计算|转换|生成|预览|筛选|排序|增加|减少|换算|格式化", re.I)
+EMPTY_FEEDBACK = re.compile(r"\b(?:no(?:thing)?\s+(?:matches?|matched|found|applicable)|(?:no|zero|0)\s+(?:matching\s+)?(?:items?|rows?|records?|entries|results?|projects?|matches|found)|could(?:n.t| not) find|try (?:another|a different) (?:filter|query)|empty (?:list|board|table))\b|无匹配|暂无(?:结果|数据|项目|记录)|未(?:找到|匹配)|没有(?:匹配|结果|数据)|未添加|空列表",re.I)
+ERROR = re.compile(
+    r"\b(error|failed|invalid|required|incorrect|unavailable|unauthorized|not found|no results|no matches)\b|"
+    r"失败|错误|无结果|无匹配|必填|未授权", re.I)
+BORING = re.compile(r"^(ok|done|success|loading|saved|ready|true|false|yes|no|none|"
+                    r"working|updated|result|output|preview|结果|完成|成功|加载中|已保存)[.!… ]*$", re.I)
+EXCLUDED = re.compile(
+    r"(^|/)(\.|node_modules(?:/|$)|test(?:s|ing|data)?(?:/|$)|fixture(?:s)?(?:/|$)|"
+    r"coverage(?:/|$)|__\w+__|specs?(?:/|$))|credentials?|secrets?|"
+    r"passwd|password|(^|/)(?:con|prn|aux|nul|com\d|lpt\d)(?:[./]|$)|"
+    r"(^|/)(?:licen[cs]e|readme|copyright|changelog|notice)(?:\.\w+)?\.html$", re.I
+)
+SELECT = "button,input,select,textarea,[role=button],[role=listbox] > *,[role=radiogroup] > [role=radio]"
+HEADERS = {
+    "content-security-policy": CSP,
+    "x-content-type-options": "nosniff",
+    "x-dns-prefetch-control": "off",
+    "referrer-policy": "no-referrer",
+    "permissions-policy": "camera=(), microphone=(), geolocation=(), usb=(), clipboard-read=(), clipboard-write=()",
+}
+
+class Rejection(Exception):
+    def __init__(self, stage, reason):
+        self.stage, self.reason = stage, reason
+        super().__init__(reason)
+
+
+def digest(f):
+    return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def path_ok(s):
+    return (
+        bool(s) and len(s) < 240 and not EXCLUDED.search(s)
+        and not re.search(r'[:\\\x00-\x1f<>"*?|%]', s)
+        and all(len(p) > 0 and p not in (".", "..") and not p.endswith((".", " "))
+                for p in s.split("/"))
+    )
+
+
+def no_link(p):
+    return not p.is_symlink() and not (hasattr(p, "is_junction") and p.is_junction())
+
+
+def inside(p, base):
+    """Reject reparse paths before using them; no recursive writes or deletions."""
+    if not p.is_relative_to(base):
+        return False
+    return all(no_link(d) for d in (p, *p.parents) if d.is_relative_to(base)) and p.resolve().is_relative_to(base)
+
+
+def json_put(path, data):
+    with path.open("x", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.write("\n")
+
+
+class ScriptRefs(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.refs = []
+        self.modules=[]
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            a = dict(attrs)
+            if a.get("src") and a.get("type", "") in ("", "module", "application/javascript", "text/javascript"):
+                self.refs.append(a["src"])
+                if a.get("type")=="module":self.modules.append(a["src"])
+
+    handle_startendtag = handle_starttag
+
+
+class Snapshot:
+    def __init__(self, f, repo, rev):
+        self.z = zipfile.ZipFile(f)
+        self.files = {}
+        self.virtual = {}
+        self.generated = {}
+        self.reserved_collisions=set()
+        self.build_receipts = {}
+        self.build_failures = {}
+        self._entry_triage = None
+        names = set()
+        root = (repo.split("/")[1] + "-" + rev).casefold()
+        infos = self.z.infolist()
+        if len(infos) > 20_000:
+            raise Rejection("input", "archive_entry_budget_exceeded")
+        for info in infos:
+            name = getattr(info, "orig_filename", info.filename)
+            if name.partition("/")[0].casefold() != root:
+                raise Rejection("input", "archive_root_not_revision_bound")
+            p = name.partition("/")[2]
+            if any(part.casefold() in ("__studio_vendor__","__studio_cdn__") for part in p.split("/")):
+                self.reserved_collisions.add(p.casefold())
+            if not p or info.is_dir() or not path_ok(p):
+                continue
+            if stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG):
+                continue
+            if (info.flag_bits & 1 or info.file_size > 5_000_000
+                    or info.file_size > 240 * max(1, info.compress_size)):
+                continue
+            if p.casefold() in names:
+                raise Rejection("input", "ambiguous_archive_paths")
+            names.add(p.casefold())
+            self.files[p] = info
+        if not self.files:
+            raise Rejection("build", "no_supported_static_files")
+
+    def raw(self,p):
+        if not path_ok(p) or p not in self.files:return None
+        return self.z.read(self.files[p])
+
+    def read(self, p,entry=None):
+        generated=self.generated.get(entry,{})
+        if p in generated:return generated[p]
+        virtual=self.virtual.get(entry,{})
+        return virtual[p] if p in virtual else self.z.read(self.files[p])
+
+    def content_type(self,p,entry=None):
+        if p in self.generated.get(entry,{}) or p in self.virtual.get(entry,{}) and PurePosixPath(p).suffix.lower() in (".ts",".tsx",".jsx",".js",".mjs"):return "text/javascript"
+        return TYPES[PurePosixPath(p).suffix.lower()]
+
+    def peek(self, path, limit):
+        if path not in self.files or not 1<=limit<=200000:raise ValueError("Invalid bounded source peek")
+        with self.z.open(self.files[path]) as fp:return fp.read(limit)
+
+    def entry_triage(self):
+        from tools.entry_gate import scan
+        if self._entry_triage is None:self._entry_triage=scan(self)
+        return self._entry_triage
+
+    def entry_record(self, path):
+        return next((r for r in self.entry_triage()['rows'] if r['path']==path),None)
+
+    def entries(self,limit=3,manual=False):
+        if type(limit) is not int or not 1<=limit<=8:raise ValueError("bounded entry count required")
+        acceptable=('automatic','manual-only') if manual else ('automatic',)
+        return [r['path'] for r in self.entry_triage()['rows'] if r['allow'] in acceptable][:limit]
+
+    def asset(self, entry, rel):
+        root = entry.rpartition("/")[0]
+        p = (root + "/" + rel).lstrip("/")
+        if p in self.generated.get(entry,{}):return p
+        if not path_ok(rel):return None
+        return p if p in self.virtual.get(entry,{}) or p in self.files and PurePosixPath(rel).suffix.lower() in TYPES else None
+
+    def references(self, entry, *, registry_fetch=False):
+        rec=self.entry_record(entry)
+        if rec is None:return "entry_not_preflighted"
+        if rec["allow"]=="blocked":return rec["reason"]
+        page=self.raw(entry)
+        cdn=None
+        h=ScriptRefs()
+        h.feed(page.decode("utf8",errors="replace"))
+        if len(h.refs)>60:return "too_many_script_references"
+        if any(isinstance(s,str) and s.startswith("https://cdnjs.cloudflare.com/ajax/libs/") for s in h.refs):
+            from tools import locked_cdn_assets as C
+            from tools import locked_cdn_fetch
+            folder=entry.rpartition("/")[0]
+            prefix=(folder+"/" if folder else "")+C.PREFIX+"/"
+            if any(p.startswith(prefix.casefold()) for p in self.reserved_collisions):return "cdn_reserved_archive_asset_collision"
+            try:
+                prepared=locked_cdn_fetch.prepare(page,fetch=registry_fetch)
+                if not prepared:return "cdn_original_html_did_not_match_the_classic_script_policy"
+                page,assets,cdn=prepared
+            except C.Refuse as exc:return exc.code
+            except (OSError,ValueError,TypeError):return "cdn_preflight_not_available"
+            h=ScriptRefs()
+            h.feed(page.decode("utf8",errors="replace"))
+            if h.modules:return "mixed_source_modules_and_classic_cdnjs_not_admitted"
+            self.virtual[entry]={entry:page}
+            self.generated[entry]={(folder+"/"+k).lstrip("/"):v for k,v in assets.items()}
+            self.build_receipts[entry]={"mode":"committed-static-with-locked-cdnjs","hostExecutedProjectCode":False,
+                                        "runtimeNetworkAccessed":False,"pinnedCdn":cdn}
+        for uri in h.refs:
+            try:u=urlsplit(uri)
+            except ValueError:return "unsupported_script_reference"
+            if u.scheme or u.netloc:return 'external_script_required'
+            if PurePosixPath(u.path).suffix.lower() not in ('.ts','.tsx','.jsx'):continue
+            rel=unquote(u.path).lstrip('/').removeprefix('./');base=entry.rpartition('/')[0];p=(base+'/'+rel).lstrip('/')
+            if not path_ok(rel) or p not in self.files:return 'unbuilt_or_missing_script'
+        react_candidate=any(re.search(r'\.(?:tsx|jsx)(?:[?#]|$)',v,re.I) for v in h.refs)
+        plain_candidate=False
+        if not react_candidate and len(h.modules)==1:
+            manifest=(entry.rpartition('/')[0]+'/package.json').lstrip('/')
+            if manifest in self.files and self.files[manifest].file_size<=80*1024:
+                try:
+                    parsed=json.loads(self.peek(manifest,80*1024))
+                    dep=parsed.get("dependencies",{})
+                    react_candidate=isinstance(dep,dict) and {"react","react-dom"}<=dep.keys()
+                    if not react_candidate and isinstance(dep,dict):
+                        base=entry.rpartition("/")[0]
+                        rel=unquote(urlsplit(h.modules[0]).path).lstrip("/").removeprefix("./")
+                        lock=(base+"/package-lock.json").lstrip("/")
+                        conventional=bool(re.fullmatch(r"(?:src/)?(?:app|main|index|client)\.(?:js|mjs|ts)",rel,re.I))
+                        dev=parsed.get("devDependencies",{})
+                        vanilla_source=conventional and (rel.startswith("src/") or rel.endswith(".ts") or
+                                           (isinstance(dev,dict) and "vite" in dev))
+                        plain_candidate=vanilla_source and lock in self.files and self.files[lock].file_size<=2*1024**2
+                except (AttributeError,ValueError,OSError):
+                    pass
+        if (react_candidate or plain_candidate or any(re.search(r'\.(?:tsx?|jsx)(?:[?#]|$)',v,re.I) for v in h.refs)) and entry not in self.build_receipts:
+            try:
+                from offline_ts import compile_static
+                if react_candidate or plain_candidate:
+                    from offline_react import compile_react
+                    base=entry.rpartition('/')[0];prefix=(base+'/' if base else '')+'__studio_vendor__/'
+                    if any(p.startswith(prefix.casefold()) for p in self.reserved_collisions):return 'react_reserved_asset_collision'
+                    profile="react" if react_candidate else "browser-esm"
+                    mode="fixed-react-client-stdin" if react_candidate else "fixed-browser-esm-client"
+                    made,generated,receipt=compile_react(entry,self.raw,exists=self.files.__contains__,
+                                                         registry_fetch=registry_fetch,profile=profile)
+                    if not isinstance(receipt,dict) or receipt.get("mode")!=mode or receipt.get("hostExecutedProjectCode") is not False or receipt.get("supportedServer") is not False:return "invalid_offline_browser_client_receipt"
+                    refs=receipt.get("vendorFiles") or {}
+                    if not isinstance(generated,dict) or not (4 if react_candidate else 0)<=len(generated)<=124 or sum(len(x) for x in generated.values() if isinstance(x,bytes))>6*1024**2 or set(generated)!=set(refs):return "invalid_offline_browser_local_runtime" 
+                    for name,buf in generated.items():
+                        if plain_candidate and isinstance(name,str) and not name[len(prefix):].startswith(("style-","dependency-")):return "unexpected_framework_runtime_in_plain_esm"
+                        if not isinstance(name,str) or not name.startswith(prefix) or not re.fullmatch(r'(?:react-runtime|react|react-dom-client|react-dom|jsx-runtime|(?:style|dependency)-[a-f0-9]{24})\.mjs',name[len(prefix):]) or not isinstance(buf,bytes) or len(buf)>1_100_000 or hashlib.sha256(buf).hexdigest()!=refs[name].get('sha256'):return 'invalid_react_local_runtime'
+                    self.generated[entry]=generated
+                else:made,receipt=compile_static(entry,self.raw)
+                if not isinstance(made,dict) or not isinstance(receipt,dict) or not 1<=len(made)<=52:return "unsafe_transform_output"
+                if any(not isinstance(n,str) or not path_ok(n) or n not in self.files or not isinstance(b,bytes) or len(b)>3_000_000 for n,b in made.items()):return "unsafe_transform_output"
+                self.virtual[entry]=made;self.build_receipts[entry]=receipt
+            except (ImportError,ValueError,OSError,TimeoutError,subprocess.SubprocessError) as exc:
+                msg=str(exc)
+                provenance=getattr(exc,'blockAt',None)
+                if isinstance(provenance,dict):
+                    safe={}
+                    for k in ('importer','requested'):
+                        v=provenance.get(k)
+                        if isinstance(v,str) and 0<len(v)<=145 and re.fullmatch(r'[@a-zA-Z0-9_./ -]+',v) and not SECRET.search(v):
+                            safe[k]=v
+                    if safe:self.build_failures[entry]=safe
+                return ("offline_typescript_"+msg[:72]) if re.fullmatch(r'[a-z_0-9 -]{1,72}',msg) else "offline_typescript_not_supported"
+        for source in h.refs[:60]:
+            try:
+                ref = urlsplit(source)
+            except ValueError:
+                return "unsupported_script_reference"
+            if ref.scheme or ref.netloc:
+                return "external_script_required"
+            rel = unquote(ref.path).lstrip("/").removeprefix("./")
+            if self.asset(entry, rel) is None:
+                return "unbuilt_or_missing_script"
+        return None
+
+
+# Only trusted, fixed observation code; page-authored selectors/commands never reach Python.
+AUTH_JS = """
+() => Array.from(document.querySelectorAll('input,form')).some(e => {
+  const s=getComputedStyle(e);
+  if(!e.getClientRects().length || s.visibility!=='visible' || e.closest('[inert],[aria-hidden=true]')) return false;
+  const hints=[e.type,e.autocomplete,e.getAttribute('action'),e.getAttribute('aria-label'),e.id,e.name].join(' ');
+  return /password|one-time-code|user(name|id)|webauthn|login|sign.?in|register|oauth|credit.?card/i.test(hints);
+})
+"""
+SECRET_JS = """
+() => (document.body?.innerText || '').slice(0,180000) + ' ' +
+  Array.from(document.querySelectorAll('input,textarea,[contenteditable]')).slice(0,200)
+    .map(e=>String(e.value || e.innerText || '').slice(0,400)).join(' ')
+"""
+CONTROLS_JS = """
+(nodes) => nodes.slice(0,140).map((e,i)=>{
+  const r=e.getBoundingClientRect(), s=getComputedStyle(e), b=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+  if(e.disabled || e.readOnly || e.closest('[inert],[aria-hidden=true],[aria-disabled=true],a[href]') ||
+      s.visibility!=='visible' || Number(s.opacity)<.75 || !e.contains(b) ||
+      r.x<0 || r.y<0 || r.width<10 || r.height<10 || r.right>innerWidth || r.bottom>innerHeight) return null;
+  const group=e.parentElement?.closest('[role=listbox],[role=radiogroup]'), opt=group && e.parentElement===group && !group.closest('form') && !e.querySelector('input,textarea,button,a[href],select,iframe') && !e.matches('input,textarea,select,a[href],iframe') && String(e.innerText||'').trim().length<=55;
+  const groups=Array.from(document.querySelectorAll('[role=listbox],[role=radiogroup]'));
+  const frm=e.form||e.closest('form');const localForm=!!frm&&!frm.getAttribute('action')&&!frm.getAttribute('target')&&!frm.querySelector('input[type=password],input[type=email],input[type=tel],input[type=file],input[autocomplete*=password]');
+  return {i,role:e.getAttribute('role')||'',localForm, choiceGroup:opt?groups.indexOf(group):-1, choiceLabel:opt?(group.getAttribute('aria-label')||''):'', choiceActive:opt&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'||Array.from(e.classList).some(n=>/^(?:active|selected|chosen|current)(?:$|[-_])|[-_](?:active|selected)$/.test(n))), tag:e.tagName.toLowerCase(), type:e.type||'', inputmode:e.inputMode||'', pattern:e.getAttribute('pattern')||'', placeholder:e.getAttribute('placeholder')||'', form:!!e.form || !!e.closest('form'),
+    id:e.id || '', label:[e.getAttribute('aria-label'),e.labels?.[0]?.innerText,
+      e.innerText,e.getAttribute('title'),e.getAttribute('placeholder'),e.type==='button'?e.value:e.type==='file'&&e.accept?'Local file ('+String(e.accept).slice(0,45)+')':'']
+        .find(x=>x && x.trim())?.slice(0,90) || '',
+    hint:[e.name,e.autocomplete,e.id,e.placeholder].join(' ').slice(0,140),
+    accept:e.getAttribute('accept')||'', checked:!!e.checked, value:String(e.value||'').slice(0,80),
+    opts:Array.from(e.options||[]).slice(0,14).map((o,i)=>({i,disabled:o.disabled||o.hidden,selected:o.selected,
+      label:(o.label||'').slice(0,90),value:(o.value||'').slice(0,90)})),
+    min:e.min||'', max:e.max||'', box:[r.x,r.y,r.width,r.height]};
+}).filter(Boolean)
+"""
+TEXT_JS = """
+() => {
+  const out=[];
+  const tree=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  for(let i=0,n;i<3600 && out.length<300 && (n=tree.nextNode());i++){
+    const t=n.textContent.replace(/\\s+/g,' ').trim(), e=n.parentElement;
+    if(!e||!t||t.length>240||e.closest('button,textarea,input,select,script,style,template,nav,menu,header,footer,[role=menu],[role=menubar],[role=tooltip],[role=dialog],[role=navigation],[role=alert],.toast,.snackbar,[aria-hidden=true],[contenteditable],[role=button]'))continue;
+    const r=document.createRange();r.selectNodeContents(n);
+    const b=r.getBoundingClientRect();
+    if(b.width<3||b.height<3||b.y<0||b.x<0||b.bottom>innerHeight||b.right>innerWidth)continue;
+    const s=getComputedStyle(e);
+    if(s.visibility!=='visible' || Number(s.opacity)<.5 || Number(s.fontSize?.replace('px',''))<9 || !e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))continue;
+    out.push([t,[b.x,b.y,b.width,b.height]]);
+  }
+  return out;
+}
+"""
+
+
+NATIVE_ENTER=re.compile(r"(?:press|hit|type[, ]+(?:then|and))\s+(?:the\s+)?enter\b|回车(?:确认|添加|提交|保存)?",re.I)
+def option_ok(row,value):
+    label=row.get('label','')
+    return (type(row.get('choiceGroup')) is int and row['choiceGroup']>=0 and value==label and 0<len(label)<=55 and
+            not row.get('form') and not row.get('choiceActive') and not DENY.search(label+' '+row.get('choiceLabel','')) and not SECRET.search(label))
+def paired_choice(rows,fill):
+    # Two declared listboxes with a shared vocabulary frequently describe a source and destination.
+    # Do not guess units, categories or formulas. A configured state must still produce a true native result.
+    groups={}
+    for r in rows:
+        g=r.get('choiceGroup',-1)
+        if isinstance(g,int) and g>=0 and r.get('label'):groups.setdefault(g,[]).append(r)
+    pairs=[]
+    for pos,a in enumerate(groups.values()):
+        for b in list(groups.values())[pos+1:]:
+            common={r['label'] for r in a}&{r['label'] for r in b}
+            if len(common)<2:continue
+            used={r['label'] for r in a+b if r.get('choiceActive')}
+            # Widgets without aria-selected often default to their first visible option. Do not
+            # spend the filming action re-selecting that same idle value on both sides.
+            used.update([a[0]['label'],b[0]['label']])
+            dest=next((r for r in b if option_ok(r,r['label']) and r['label'] in common-used),None)
+            if not dest:continue
+            numeric=next((v for v in fill if len(v)==1 and re.fullmatch(r'-?\d+(?:\.\d+)?',v[0]['value'])),None)
+            if numeric:pairs.append([{'row':dest,'op':'choose','value':dest['label']},numeric[0]])
+    return pairs[:1]
+
+def form_facts(page):
+    from tools.local_form_scene import FORM_FACTS_JS
+    return page.locator(SELECT).evaluate_all(FORM_FACTS_JS)
+
+
+def inventory_snapshot(states):
+    found=[x.get("inventory") for x in states if isinstance(x,dict) and x.get("kind")=="inventory-collector"]
+    return found[0] if len(found)==1 and isinstance(found[0],dict) else {"cards":[],"complete":False}
+
+
+def local_inventory_plans(page,rows=None,variant=0):
+    from tools import local_collection_cluster as C
+    if rows is None:rows=page.locator(SELECT).evaluate_all(CONTROLS_JS)
+    return C.plans(rows,C.observe(page,SELECT),variant)
+
+
+QUANTITY_PLUS=re.compile(r"^(?:\+|\+1|increment(?: stock| quantity)?|increase(?: stock| quantity)?|add one(?: unit)?|tambah(?: stok| jumlah)?|sumar(?: unidad)?|agregar unidad|增加库存|增加数量|加一|\+\s*1)$",re.I)
+
+
+def inventory_quantity_plans(page,rows,observations=None,source=None):
+    from tools import inventory_native_proof as I
+    if observations is None:observations=page.evaluate(I.OBSERVE_JS)
+    if not isinstance(observations,dict) or observations.get("complete") is not True:return []
+    choices=[]
+    for card in observations.get("cards",[])[:5]:
+        if not isinstance(card,dict) or not isinstance(card.get("code"),str):continue
+        code=card["code"];name=card.get("name");n=card.get("count")
+        if I.SAMPLES.get(code)!=name or type(n) is not int or not 0<=n<9999 or (source and source.get("sampleCode")!=code):continue
+        box=card.get("box")
+        if not isinstance(box,list) or len(box)!=4:continue
+        x,y,w,h=box
+        owned=[]
+        for r in rows:
+            q=r.get("box")
+            if (r.get("tag")!="button" or r.get("form") or not isinstance(q,list) or len(q)!=4 or
+                not QUANTITY_PLUS.fullmatch(str(r.get("label","")).strip()) or DENY.search(r.get("hint",""))):
+                continue
+            qx,qy,qw,qh=q
+            if x-2<=qx<qx+qw<=x+w+2 and y-2<=qy<qy+qh<=y+h+2:owned.append(r)
+        if len(owned)==1:
+            owner=dict(owned[0],inventoryQuantity={"op":"quantity","code":code,"name":name,"before":n,"after":n+1})
+            choices.append([{"row":owner,"op":"click","value":""}])
+    return choices if len(choices)==1 else []
+
+
+def inventory_intent(plan):
+    from tools import local_collection_cluster as C
+    if not plan:return None
+    if len(plan)==1 and plan[0].get("op")=="click" and not plan[0].get("value"):
+        q=plan[0].get("row",{}).get("inventoryQuantity")
+        if isinstance(q,dict):return q
+    return C.intent(plan)
+
+
+def inventory_actions(plan):
+    return any(x.get("row",{}).get("collectionKey") or x.get("row",{}).get("inventoryQuantity") for x in plan)
+
+
+def authorize_inventory_step(page,row,op,value,replay):
+    from tools import local_collection_cluster as C
+    if replay.get("collectionKey"):
+        facts=[f for f in C.observe(page,SELECT) if f.get("key")==replay["collectionKey"]]
+        pinned=dict(row,collectionKey=replay["collectionKey"],collectionSlot=replay.get("collectionSlot"),
+                    collectionVariant=replay.get("collectionVariant"))
+        if len(facts)!=1 or not C.allowed_live(facts[0],pinned,op,value,commit=(op=="click")):
+            raise Rejection("action","collection_cluster_not_the_same_native_owner_or_not_ready")
+        return pinned
+    if replay.get("inventoryQuantity"):
+        current=inventory_quantity_plans(page,page.locator(SELECT).evaluate_all(CONTROLS_JS))
+        if (op!="click" or value or len(current)!=1 or current[0][0]["row"].get("inventoryQuantity")!=replay["inventoryQuantity"] or
+            current[0][0]["row"].get("i")!=row.get("i")):
+            raise Rejection("action","inventory_quantity_not_same_native_object_control")
+        return dict(row,inventoryQuantity=replay["inventoryQuantity"])
+    return row
+
+
+def inventory_retained(page,plan):
+    if not inventory_intent(plan):return None
+    try:
+        q=inventory_snapshot(page._studio_check_retained_state())
+        if q.get("complete") is True:return {"sameOrigin":True,"freshDocument":True,"observation":q}
+    except (AttributeError,ValueError):pass
+    return None
+
+
+def native_form_plans(page,rows=None):
+    if rows is None:
+        rows=page.locator(SELECT).evaluate_all(CONTROLS_JS)
+    if not any(row.get("form") for row in rows):return []
+    from tools.local_form_scene import plans as form_plans
+    return form_plans(rows,form_facts(page),budget=4)
+
+
+def authorize_form_step(page,row,op,value):
+    from tools.local_form_scene import allowed_live
+    if not row.get("formKey") or not row.get("formDomain") or op not in ("fill","click") or SECRET.search(str(value or "")):
+        raise Rejection("action","form_not_in_verified_local_native_policy")
+    facts=form_facts(page)
+    if isinstance(facts,dict):facts=facts.get("forms",[])
+    matching=[f for f in facts if isinstance(f,dict) and (f.get("formKey") or f.get("key"))==row.get("formKey")]
+    if len(matching)!=1 or not allowed_live(matching[0],row,op,value,commit=(op=="click")):
+        raise Rejection("action","form_native_control_or_submit_not_qualified")
+
+
+def monitor_form_requests(page,enabled):
+    """Notice attempted service submission; the existing browser router still blocks it."""
+    watched=[]
+    def request(req):
+        if req.resource_type in ("document","xhr","fetch","websocket") or req.method not in ("GET","HEAD"):
+            watched[:] = [True]
+    if enabled:page.on("request",request)
+    def stop():
+        if enabled:page.remove_listener("request",request)
+        return bool(watched)
+    return stop
+
+
+def markdown_drop_rows(page):
+    try:
+        from tools.native_markdown_drop import candidate_rows
+    except ImportError:return []
+    return candidate_rows(page)
+
+def available_controls(page):
+    drops=markdown_drop_rows(page)
+    surfaces=surface_samples(page)
+    rows=demo_inputs.choose_search_seeds(page.locator(SELECT).evaluate_all(CONTROLS_JS),surfaces)
+    # Select a genuinely present, repeated field from the data we supplied, not a generic query or header.
+    # Only apply this preference when the whole known synthetic dataset actually appeared.
+    sample=local_samples.dataset('sample:csv')['rows'][1:]
+    for surf in surfaces:
+        rr=[str(r.get('text','')).casefold() for r in surf.get('rows',[])]
+        if surf.get('kind')!='list' or not all(any(all(re.search(r'(?<!\w)'+re.escape(v.lower())+r'(?!\w)',r) for v in line) for r in rr) for line in sample):continue
+        terms={v for line in sample for v in line if len(v)>=3 and v.isalpha()}
+        term=next((v for v in sorted(terms) if 1<sum(v in line for line in sample)<len(sample)),'')
+        if term:
+            for row in rows:
+                if row.get('type') in ('text','search') and re.search(r'\b(?:search|find|filter)\b|搜索|筛选|过滤',row['label'],re.I):row['searchSeed']=term
+        break
+    pickers=[dict(r,i=10000+r["pickerIndex"],value="",opts=[]) for r in local_samples.picker_candidates(page)]
+    try:
+        from tools.ink_surface import candidate_rows
+        ink=candidate_rows(page)
+    except ImportError:ink=[]
+    if any(r.get("form") for r in rows):
+        from tools.local_form_scene import bind,_forms,_form_domain
+        forms=form_facts(page)
+        rows=bind(rows,forms)
+        domains={f["key"]:_form_domain([r for r in rows if r.get("formKey")==f["key"]],f) for f in _forms(forms)}
+        rows=[dict(r,formDomain=domains[r["formKey"]]) if domains.get(r.get("formKey")) else r for r in rows]
+    editors=[x for x in surfaces if x.get("kind")=="markup-editor"]
+    for row in rows:
+        if row.get("tag")!="textarea" or row.get("form"):continue
+        peers=[x for x in editors if isinstance(x.get("box"),list) and len(x["box"])==4 and
+               max(abs(a-b) for a,b in zip(x["box"],row["box"]))<=2]
+        if len(peers)==1:row["markupId"]=peers[0]["id"]
+    return rows+pickers+ink+drops
+
+def actual_locator(page,row):
+    if row.get("inkKey") or row.get("dropKey"):return None
+    try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
+    except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
+
+def hover_action(page,row,el,op,value):
+    if op=="drop_markup":
+        from tools import native_markdown_drop as D
+        try:return D.hover_drop(page,row,value)
+        except (RuntimeError,ValueError):raise Rejection("action","markdown_drop_target_no_longer_safe") from None
+    if op=="ink":
+        from tools import ink_surface
+        try:return ink_surface.hover_ink(page,row,value)
+        except (RuntimeError,ValueError):raise Rejection("action","drawing_target_no_longer_safe") from None
+    el.hover(timeout=1500)
+    return el.focus() if row.get("samplePicker") else el.focus(timeout=1200)
+
+
+def apply_action(page,row,el,op,probe):
+    if op=="drop_markup":
+        from tools import native_markdown_drop as D
+        spool=os.environ.get("TEMP")
+        if not spool:raise Rejection("action","markdown_drop_scratch_not_owned")
+        try:return D.apply_drop(page,row,probe,Path(spool))
+        except (RuntimeError,ValueError) as exc:
+            code=str(exc) if isinstance(exc,D.DropRejected) else ""
+            raise Rejection("action",code if re.fullmatch(r"[a-z][a-z0-9_]{5,81}",code) else "native_markdown_drop_not_verified") from None
+    if op=="ink":
+        from tools import ink_surface
+        try:return ink_surface.apply_ink(page,row,probe)
+        except (RuntimeError,ValueError):raise Rejection("action","drawing_target_no_longer_safe") from None
+    if op=="fill_markup":
+        from tools import markup_proof as M
+        if not row.get("markupId") or probe not in M.samples_for(row):
+            raise Rejection("action","markup_editor_not_explicitly_identified")
+        editors=M.candidates(page)
+        if sum(1 for x in editors if x.get("id")==row["markupId"])!=1:
+            raise Rejection("action","markup_editor_identity_changed")
+        text=M.sample_text(probe)
+        el.fill(text,timeout=1700)
+        if el.input_value(timeout=900)!=text:raise Rejection("action","native_markup_sample_not_accepted")
+        return None
+    if op not in ("choose_sample","paste_sample"):return apply_checked(el,op,probe)
+    try:return local_samples.apply_sample(page,row,op,probe)
+    except local_samples.Rejected:raise Rejection("action","builtin_sample_not_accepted_by_visible_control") from None
+
+def plans(rows):
+    fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
+    ink=[];markups=[]
+    for c in rows:
+        if c.get("form"):continue
+        if c.get("dropKey"):
+            from tools.markup_proof import SAMPLES
+            markups.extend([[{"row":c,"op":"drop_markup","value":probe}] for probe in SAMPLES])
+            continue
+        text = c["label"].strip()
+        if not text or DENY.search(text + " " + c["hint"]) or SECRET.search(text):
+            continue
+        tag, typ = c["tag"], c["type"]
+        if c.get("inkKey"):
+            from tools import ink_surface
+            ink.extend([[{"row":c,"op":"ink","value":v}] for v in ink_surface.VALUES])
+            continue
+        if c.get("samplePicker"):
+            samples.extend([[{"row":c,"op":"choose_sample","value":s}] for s in c["sampleKeys"][:1]])
+            continue
+        if c.get("markupId"):
+            from tools.markup_proof import samples_for
+            for sample in samples_for(c):markups.append([{"row":c,"op":"fill_markup","value":sample}])
+            continue
+        if keys:=local_samples.text_samples(c):
+            samples.append([{"row":c,"op":"paste_sample","value":keys[0]}]);continue
+        if tag=="input" and typ=="file":
+            for sample in demo_inputs.files_for(c):samples.append([{"row":c,"op":"seedfile","value":sample}])
+        elif tag=="input" and typ in ("range","checkbox","radio"):
+            if re.search(r'consent|terms|privacy|agree|permission|subscribe|enable account|同意|授权|协议|隐私|订阅',text+' '+c['hint'],re.I):continue
+            if typ=="range":
+                # One native keyboard action requests a visible meaningful endpoint rather than a sub-pixel nudge.
+                range_end=bool(re.search(r'completion|progress|percentage|opacity|intensity|zoom|duration|brightness|scale|length|position|完成|进度|缩放|透明度|亮度|时长|长度',text+' '+c['hint'],re.I))
+                at_max=str(c.get('value',''))==str(c.get('max') or '100')
+                value=('Home' if at_max else 'End') if range_end else 'ArrowLeft' if at_max else 'ArrowRight'
+                changes.append([{"row":c,"op":"adjust","value":value}])
+            elif typ=="checkbox" or not c.get('checked'):
+                changes.append([{"row":c,"op":"toggle","value":"off" if c.get('checked') else "on"}])
+        elif tag == "select":
+            # value is used only in the same local widget. Reject URL/account-like options.
+            for o in c["opts"]:
+                if (o["label"] and o["value"] and not o["disabled"] and not o["selected"]
+                        and not DENY.search(o["label"] + " " + o["value"])
+                        and not SECRET.search(o["label"] + " " + o["value"])
+                        and re.fullmatch(r"[\w .-]{1,48}", o["value"])):
+                    selections.append([{"row": c, "op": "select", "value": o["value"]}])
+                    break
+        elif tag in ("input", "textarea") and typ in ("number","color","text","search","textarea"):
+            values=demo_inputs.fill_options(c)
+            if value := next((s for s in values if s != c["value"]), ""):
+                f=[{"row": c, "op": "fill", "value": value}];fill.append(f)
+                if tag=="input" and typ in ("search","text") and not c.get("form") and NATIVE_ENTER.search(text+' '+c["hint"]):
+                    commits.append(f+[{"row":c,"op":"enter","value":"Enter"}])
+        elif CLICK.search(text) and (typ == "button" or not c["form"] and tag != "input"):
+            clicks.append([{"row": c, "op": "click", "value": ""}])
+    # Globally identical schedule; up to two inputs form one multi-step hypothesis.
+    combos = [p + q for q in clicks[:2] for p in fill[:2]]
+    if len(fill) > 1:
+        combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
+    apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
+    samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
+    return (ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+
+
+def label_rows(plan):
+    return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
+             "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey") if k in p["row"]}} for p in plan]
+
+
+def measure(old, new, boxes):
+    from PIL import Image, ImageChops
+    from PIL.ImageDraw import Draw
+    def scaled(buf):
+        with Image.open(io.BytesIO(buf)) as image:
+            return image.convert("L").resize((400, 250))
+    diff = ImageChops.difference(scaled(old), scaled(new)).point(lambda n: 255 if n > 22 else 0)
+    d = Draw(diff)
+    for x, y, w, h in boxes:
+        d.rectangle((max(0, int(x / 4) - 3), max(0, int(y / 4) - 3),
+                     min(399, int((x + w) / 4) + 3), min(249, int((y + h) / 4) + 3)), fill=0)
+    return diff
+
+
+def intersect(*masks):
+    from PIL import ImageChops
+    a, *rest = masks
+    for m in rest:
+        a = ImageChops.darker(a, m)
+    return a
+
+
+def stable_pixels(negative, one, two, boxes):
+    from PIL import ImageChops
+    difference = intersect(
+        *(measure(negative["frames"][0][1], p["frames"][-1][1], boxes) for p in (one, two)),
+        *(measure(p["frames"][0][1], p["frames"][-1][1], boxes) for p in (one, two)),
+    )
+    # Exclude pixels that change without the tested action, including hover/focus.
+    return ImageChops.subtract(difference, measure(negative["frames"][0][1], negative["frames"][-1][1], []))
+
+
+def verify_text(negative, one, two, plan):
+    rows = [p["row"] for p in plan]
+    boxes = [r["box"] for r in rows]
+    mask = stable_pixels(negative, one, two, boxes)
+    previous = {v for t in negative["visible"] for v, _ in t}
+    previous.update(v for p in (one, two) for v, _ in p["visible"][0])
+    values = {p["value"].casefold() for p in plan if p["value"]}
+    def echo_number(t):
+        if not any(re.fullmatch(r'-?\d+(?:\.\d+)?',q) for q in values):return False
+        # "42", "42.00 units" and their unambiguous single-number echoes
+        # are the user's own input, not a computed native business result.
+        terms=re.findall(r'(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])',t)
+        return len(terms)==1 and any(re.fullmatch(r'-?\d+(?:\.\d+)?',v) and float(terms[0])==float(v) for v in values)
+    def fresh(p, i):
+        return {t for t, _ in p["visible"][i] if t not in previous and
+                not SECRET.search(t) and not ERROR.search(t) and not EMPTY_FEEDBACK.search(t) and not BORING.fullmatch(t) and
+                t.casefold() not in values and not echo_number(t) and not any(
+                    v and v in t.casefold() and not v.isdigit() for v in values)}
+    proved = set.intersection(*(fresh(p, i) for p in (one, two) for i in (1, 2)))
+    # DOM mutation must agree with a repeatable changed region in the captured pixels.
+    matching = []
+    for t, (x, y, w, h) in one["visible"][-1]:
+        crop = mask.crop((max(0, int(x/4)-2), max(0, int(y/4)-2),
+                          min(400, int((x+w)/4)+3), min(250, int((y+h)/4)+3)))
+        if t in proved and crop.histogram()[-1] >= 8:
+            matching.append(t)
+    r = mask.getbbox()
+    pixels = mask.histogram()[-1]
+    if not matching or not r or pixels < 16:
+        return None, pixels
+    l, t, u, d = r
+    effect = [(l + u) / 800, (t + d) / 500, (u - l) / 400, (d - t) / 250]
+    return {"matched": list(dict.fromkeys(matching))[:7], "region": effect, "pixels": pixels}, pixels
+
+
+def surface_samples(page):
+    try:
+        from backend.cinema.surface_proof import OBSERVE_JS
+        items=page.evaluate(OBSERVE_JS)
+        try:
+            from backend.cinema.native_value_proof import OBSERVE_FIELDS_JS
+            fields=page.evaluate(OBSERVE_FIELDS_JS)
+        except ImportError:fields=[]
+        if not isinstance(items,list) or not isinstance(fields,list) or len(items)>24 or len(fields)>42:return []
+        items+=fields
+        wire=json.dumps(items,ensure_ascii=False)
+        if len(wire)>52000 or SECRET.search(wire):return []
+        try:
+            from tools.ink_surface import observe as ink_observe
+            items+=ink_observe(page)
+        except ImportError:pass
+        from tools.inventory_native_proof import OBSERVE_JS as INVENTORY_JS
+        inv=page.evaluate(INVENTORY_JS)
+        if isinstance(inv,dict):items.append({"kind":"inventory-collector","inventory":inv})
+        from tools.markup_proof import observe as markup_observe
+        try:
+            from tools.native_markdown_drop import anchor_key
+        except ImportError:reader=None
+        else:reader=anchor_key(page)
+        items.extend(markup_observe(page,reader))
+        return items
+    except ImportError:return []
+def verify(negative,one,two,plan,*,ink_prior=None):
+    if inventory_actions(plan):
+        from tools.inventory_native_proof import verify as prove_inventory
+        intent=inventory_intent(plan)
+        if not intent:return None,0
+        source=[*plan[:-1],dict(plan[-1],inventory=intent)]
+        def add(run):
+            result=[inventory_snapshot(x) for x in run.get("surfaces",[])]
+            return dict(run,inventory=result)
+        return prove_inventory(add(negative),add(one),add(two),source)
+    if any(s.get("op") in ("fill_markup","drop_markup") for s in plan):
+        from tools.markup_proof import verify as markup_verify
+        return markup_verify(negative,one,two,plan)
+    if any(s.get("op")=="ink" for s in plan):
+        from tools.ink_surface import verify as verify_ink
+        return verify_ink(negative,one,two,plan,prior=ink_prior)
+    if any(s.get("op") in SAMPLE_OPS for s in plan):
+        from dataset_proof import verify as verify_dataset
+        return verify_dataset(negative,one,two,plan)
+    from dataset_proof import verify_filter
+    filtered,fc=verify_filter(negative,one,two,plan)
+    if filtered:return filtered,int(fc)
+    # Prefer a causal native geometry/list change to an incidental text notification.
+    from backend.cinema.surface_proof import verify_surface
+    declared=[dict(s,op={'adjust':'press','seedfile':'choose'}[s['op']]) if s.get('op') in ('adjust','seedfile') else s for s in plan]
+    check,n=verify_surface(negative,one,two,declared)
+    if check:return check,int(n)
+    from backend.cinema.native_value_proof import verify_fields
+    native,fn=verify_fields(negative,one,two,plan)
+    if native:return native,int(fn)
+    checked,pixels=verify_text(negative,one,two,plan)
+    return checked,max(pixels,int(n),int(fn))
+def may_need_reopen(states,plan):
+    if not states or not plan:return False
+    lab=plan[-1].get('row',{}).get('label','')
+    if not re.search(r'\b(add|save|insert|create|append)\b|新增|添加|保存|插入',lab,re.I):return False
+    old={s.get('id'):len(s.get('rows',[])) for s in states[0] if s.get('kind')=='list'}
+    return any(s.get('kind')=='list' and s.get('id') in old and len(s.get('rows',[]))>old[s.get('id')] for s in states[-1])
+
+
+def install_reopen(page,base_url,arm):
+    # This is a Python-side capability, never exposed to the page. Allow only
+    # one explicit re-open of the same frozen static entry and keep routing/CSP.
+    used=False
+    def perform():
+        nonlocal used
+        if used or page.url!=base_url:return []
+        used=True;arm()
+        try:
+            page.reload(timeout=4500,wait_until='domcontentloaded')
+            page.wait_for_timeout(350)
+            if page.url!=base_url:return []
+            observed(page)
+            return surface_samples(page)
+        except Exception:return []
+    page._studio_check_retained_state=perform
+
+def retention_if_needed(page,states,plan):
+    return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
+
+def state_for(records,proof):
+    if (proof or {}).get('kind')=='ink-canvas':
+        from tools.ink_surface import state_at
+    elif (proof or {}).get("kind")=="markup-preview":
+        from tools.markup_proof import state_at
+    elif (proof or {}).get("kind")=="inventory":
+        from tools.inventory_native_proof import state_at
+        return state_at(inventory_snapshot(records),proof)
+    elif (proof or {}).get('kind')=='native-field':
+        from backend.cinema.native_value_proof import state_at
+    else:
+        from backend.cinema.surface_proof import state_at
+    return state_at(records,proof)
+
+
+def alternate_fields(page,plan):
+    # Counterfactual witness only, after capture. Never put subsequent probe/replay frames in film.
+    if not plan or plan[-1]['op']!='fill' or any(s.get('op') not in ('choose','select') for s in plan[:-1]):return None
+    src=plan[-1];base=src['value']
+    if not re.fullmatch(r'-?\d{1,7}(?:\.\d{1,4})?',base):return None
+    row=src['row'];candidate=page.locator(SELECT).nth(row['i'])
+    rows={r['i']:r for r in page.locator(SELECT).evaluate_all(CONTROLS_JS)}
+    live=rows.get(row['i']) or {}
+    if any(live.get(k)!=row.get(k) for k in ('tag','type','label','id')) or DENY.search(live.get('label','')+' '+live.get('hint','')) or SECRET.search(live.get('label','')+' '+live.get('hint','')):return None
+    choices=demo_inputs.numeric_choices(live)
+    try:baseline=float(row.get('value',''))
+    except (TypeError,ValueError):baseline=None
+    # A second milestone cannot use a counterfactual which just restores its first input/state.
+    alt=next((v for v in choices if v!=base and float(v)!=baseline),None)
+    if not alt:return None
+    try:
+        apply_checked(candidate,'fill',alt);page.wait_for_timeout(365);observed(page);early=surface_samples(page)
+        page.wait_for_timeout(290);observed(page);late=surface_samples(page)
+        return {'probe':alt,'surfaces':[early,late],'valueEntered':candidate.input_value(timeout=900),'recordedIntoRawTake':False}
+    except Exception:return None
+
+
+def apply_checked(el,op,probe):
+    if op=='seedfile':
+        native=el.evaluate("(e)=>({tag:e.tagName.toLowerCase(),type:e.type,form:!!e.form,accept:e.accept||'',label:(e.labels?.[0]?.innerText||e.getAttribute('aria-label')||e.getAttribute('title')||''),hint:[e.name,e.id].join(' ')})")
+        if probe not in demo_inputs.files_for(native):raise Rejection('action','local_builtin_sample_not_compatible')
+        return el.set_input_files(demo_inputs.media(probe),timeout=1800)
+    if op=='choose':
+        native=el.evaluate("e=>({ok:!!e.parentElement?.matches('[role=listbox],[role=radiogroup]')&&!e.closest('form,a[href],[aria-disabled=true],[inert]')&&!e.querySelector('input,button,select,textarea,a[href],iframe'),label:(e.innerText||'').trim()})")
+        if not native.get('ok') or native.get('label')!=probe or DENY.search(probe) or SECRET.search(probe):raise Rejection('action','unapproved_local_choice')
+        return el.click(timeout=1800)
+    if op=='click':return el.click(timeout=1800)
+    if op=='fill':
+        kind=el.evaluate("e=>({tag:e.tagName.toLowerCase(),type:(e.type||'').toLowerCase()})")
+        # Give ordinary text/numeric edits native, visible keystroke frames. The
+        # retained gate and the shot use this same operation, never fabricated text.
+        if (kind.get('tag') in ('textarea','input') and kind.get('type') in ('text','search','number','textarea','')
+                and isinstance(probe,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 .,-]{1,34}',probe)):
+            el.fill('',timeout=1500);el.press_sequentially(probe,delay=46,timeout=3500)
+            if el.input_value(timeout=700)!=probe:raise Rejection('action','native_typing_did_not_reproduce_requested_input')
+            return None
+        return el.fill(probe,timeout=1500)
+    if op=='enter':
+        if probe!='Enter' or el.evaluate("e=>e.tagName!=='INPUT'||!!e.form||e.closest('form')!==null||!['text','search'].includes(e.type)"):raise Rejection('action','enter_only_in_explicitly_local_text_control')
+        return el.press('Enter',timeout=1650)
+    if op=='select':return el.select_option(value=probe,timeout=1700)
+    if op=='adjust':
+        if el.get_attribute('type')!='range' or probe not in ('ArrowRight','ArrowLeft','Home','End'):raise Rejection('action','invalid_native_adjustment')
+        return el.press(probe,timeout=1600)
+    if op=='toggle':
+        if el.get_attribute('type') not in ('checkbox','radio') or probe not in ('on','off'):raise Rejection('action','invalid_native_toggle')
+        return el.set_checked(probe=='on',timeout=1700)
+    raise Rejection('action','unrecognized_action')
+
+def route_allowed(row,op,value):
+    import scene_route
+    label=row.get('label','');hint=row.get('hint','');typ=row.get('type','')
+    if not label or DENY.search(label+' '+hint) or SECRET.search(label+' '+str(value)) or row.get('form'):return False
+    if op=='click':return not value and scene_route.click_allowed(row)
+    if op=='fill':return row.get('tag') in ('input','textarea') and typ in ('text','textarea','search','') and value in scene_route.SAFE_VALUES
+    if op=='enter':return row.get('tag')=='input' and typ in ('text','search') and value=='Enter' and (bool(NATIVE_ENTER.search(label+' '+hint)) or scene_route.allow_enter(row))
+    if op=='toggle':return row.get('tag')=='input' and typ=='checkbox' and value in ('on','off')
+    return False
+
+def route_step(page,row,op,value):
+    actual=next((r for r in page.locator(SELECT).evaluate_all(CONTROLS_JS) if r['i']==row['i']),None)
+    if not actual or any(actual.get(k)!=row.get(k) for k in ('tag','type','id','label')) or not route_allowed(actual,op,value):return False
+    apply_checked(page.locator(SELECT).nth(actual['i']),op,value)
+    return True
+
+def observed(page):
+    if page.evaluate(AUTH_JS) or SECRET.search(page.evaluate(SECRET_JS) or ""):
+        raise Rejection("action", "authentication_or_sensitive_surface")
+    return page.evaluate(TEXT_JS)
+
+
+def owned_worker_env(out):
+    names=("TEMP","TMP","TMPDIR","USERPROFILE","LOCALAPPDATA","APPDATA")
+    current=os.environ.get("TEMP")
+    if not current or not all(os.environ.get(k)==current for k in names):
+        return False
+    temp=Path(current)
+    proof=temp/".studio-profile-owned"
+    try:
+        return (temp.parent==out and re.fullmatch(r"capture-[a-z0-9_]+",temp.name) is not None
+                and inside(proof,out) and job_storage.writable_media(proof) and proof.is_file()
+                and proof.stat().st_size<=60 and proof.read_text("ascii")==out.name)
+    except (OSError,ValueError):
+        return False
+
+def verify_document(page):
+    from tools.entry_gate import verify_visible
+    if not verify_visible(page):raise Rejection("startup","visible_unrendered_template_after_load")
+
+
+def observe(browser, snapshot, entry, plan, mode):
+    from playwright.sync_api import Error
+    ctx = browser.new_context(viewport={"width": W, "height": H}, locale="en-US",
+                              accept_downloads=False, permissions=[], service_workers="block",
+                              device_scale_factor=1, ignore_https_errors=False)
+    intercepted = Counter()
+    errors = Counter()
+    bytes_sent = 0
+    doc_served = False
+    subpath = entry.rsplit("/", 1)[-1]
+    try:
+        def serve(route):
+            nonlocal bytes_sent, doc_served
+            req = route.request
+            try:
+                u = urlsplit(req.url)
+                rel = unquote(u.path).lstrip("/") or subpath
+                if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
+                        or sum(intercepted.values()) >= 160 or bytes_sent >= 18_000_000
+                        or (req.resource_type == "document" and (doc_served or rel != subpath))
+                        or req.resource_type not in ("document", "script", "stylesheet", "image", "font", "other")
+                        or not (p := snapshot.asset(entry, rel))):
+                    intercepted["blocked_" + req.resource_type] += 1
+                    return route.abort()
+                if req.resource_type == "document":
+                    doc_served = True
+                b = snapshot.read(p,entry)
+                if bytes_sent + len(b) > 18_000_000:
+                    intercepted["byte_budget"] += 1
+                    return route.abort()
+                intercepted["served"] += 1
+                bytes_sent += len(b)
+                return route.fulfill(status=200, content_type=snapshot.content_type(p,entry),
+                                     headers=HEADERS, body=b)
+            except Exception:
+                errors["asset_read"] += 1
+                try:
+                    route.abort()
+                except Error:
+                    pass
+
+        if not hasattr(ctx, "route_web_socket"):
+            raise Rejection("startup", "browser_websocket_guard_unavailable")
+        ctx.route("**/*", serve)
+        ctx.route_web_socket("**/*", lambda ws: ws.close())
+        page = ctx.new_page()
+        def allow_same_document_once():
+            nonlocal doc_served
+            doc_served=False
+        install_reopen(page,ORIGIN+"/"+quote(subpath),allow_same_document_once)
+        ctx.on("page", lambda p: p.close() if p != page else None)
+        page.on("dialog", lambda d: d.dismiss())
+        page.on("pageerror", lambda _: errors.update(["page_error"]))
+        page.set_default_timeout(1800)
+        try:
+            page.goto(ORIGIN + "/" + quote(subpath), timeout=7000, wait_until="domcontentloaded")
+            page.wait_for_timeout(360)
+            page.locator("body").wait_for(state="visible", timeout=2500)
+        except Error:
+            raise Rejection("startup", "document_unavailable") from None
+        verify_document(page)
+        details = {"entry": entry, "intercepted": dict(intercepted)}
+        baseline = observed(page)
+        locator = page.locator(SELECT)
+        available = available_controls(page)
+        if mode == "inspect":
+            if not available and not baseline:
+                raise Rejection("startup", "no_visible_document")
+            from scene_route import discover,click_allowed
+            groups=local_inventory_plans(page,available)
+            root_forms=native_form_plans(page,available)
+            lead=discover(page,lambda p:p.locator(SELECT).evaluate_all(CONTROLS_JS),route_step,route_allowed,observed,
+                          forms=native_form_plans) if not groups and not root_forms and any(click_allowed(r) and not r.get("form") for r in available) else []
+            return {**details, "available": available, "discoveredRoutes":groups+root_forms+lead, "errors": dict(errors),
+                    "visibleNodes": len(baseline)}
+        controls = {c["i"]: c for c in available}
+        for p in plan[:1]:
+            # Later controls may not exist until a real creation sheet opens.
+            c = p["row"]
+            actual = controls.get(c["i"], {})
+            if any(actual.get(k) != c[k] for k in ("tag", "type", "label", "id")):
+                raise Rejection("action", "candidate_changed_after_clean_launch")
+        target = plan[-1]["row"]["i"]
+        frames = []
+        stream = []
+        cdp = None
+        if mode == "action" and len(plan) > 0:
+            def frame_event(e):
+                if len(stream) < 25:
+                    stream.append((time.monotonic(), base64.b64decode(e["data"])))
+                try:
+                    cdp.send("Page.screencastFrameAck", {"sessionId": e["sessionId"]})
+                except Error:
+                    pass
+            try:
+                cdp = ctx.new_cdp_session(page)
+            except Error:
+                pass
+            if cdp is not None:
+                cdp.on("Page.screencastFrame", frame_event)
+        def snap():
+            observed(page)  # Sensitive pages never have an artifact written.
+            frames.append((time.monotonic(), page.screenshot(type="jpeg", quality=92, caret="hide", timeout=3000)))
+        visible = [baseline]
+        surface_states=[surface_samples(page)]
+        snap()
+        if cdp is not None:
+            try:
+                cdp.send("Page.startScreencast", {
+                    "format": "jpeg", "quality": 91, "maxWidth": W, "maxHeight": H, "everyNthFrame": 1
+                })
+            except Error:
+                cdp = None
+        native_drop=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"]=="drop_markup" for p in plan))
+        try:
+            # Execute setup equally for controls and treatments, and then replace
+            # the final real action with hover/focus in the negative control.
+            for i, p in enumerate(plan):
+                c = p["row"]
+                live = {r["i"]: r for r in available_controls(page)}.get(c["i"], {})
+                if not all(live.get(k) == c[k] for k in ("tag", "type", "id", "label")):
+                    raise Rejection("action", "candidate_changed_before_action")
+                if live.get("form") or c.get("formKey"):
+                    if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
+                        raise Rejection("action","local_form_ownership_changed")
+                    authorize_form_step(page,live,p["op"],p["value"])
+                if p["op"]=="fill_markup" and (not c.get("markupId") or c.get("markupId")!=live.get("markupId")):
+                    raise Rejection("action","markup_editor_identity_changed")
+                if p["op"]=="drop_markup" and (not c.get("dropKey") or c["dropKey"]!=live.get("dropKey")):
+                    raise Rejection("action","markdown_drop_region_changed")
+                if c.get("collectionKey") or c.get("inventoryQuantity"):
+                    live=authorize_inventory_step(page,live,p["op"],p["value"],c)
+                el = actual_locator(page,live)
+                if i == len(plan) - 1 and mode == "control":
+                    hover_action(page,live,el,p["op"],p["value"])
+                else:
+                    native=apply_action(page,live,el,p["op"],p["value"])
+                    if p["op"]=="drop_markup":native_drop=native
+                page.wait_for_timeout(110)
+                observed(page)
+            page.mouse.move(2, 2)
+            page.wait_for_timeout(400)
+            visible.append(observed(page))
+            surface_states.append(surface_samples(page))
+            snap()
+            page.wait_for_timeout(420)
+            visible.append(observed(page))
+            surface_states.append(surface_samples(page))
+            snap()
+        except Error:
+            raise Rejection("action", "input_not_executed") from None
+        finally:
+            remote_form_attempt=end_form_watch()
+            if cdp is not None:
+                try:
+                    cdp.send("Page.stopScreencast")
+                except Error:
+                    pass
+        if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
+        card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
+        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
+        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
+        return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
+                "errors": dict(errors), "target": target,"nativeDrop":native_drop}
+    finally:
+        ctx.close()
+
+
+def take_put(out, number, plan, negative, first, replay, check):
+    from PIL import Image
+    target = plan[-1]
+    x, y, w, h = target["row"]["box"]
+    ctl = [(x + w/2)/W, (y + h/2)/H, w/W, h/H]
+    name = "take%02d" % number
+    file = out / (name + ".clip")
+    start, end = first["frames"][0][0], first["frames"][-1][0]
+    # Keep real CDP frames only when we have a real sequence. If the page did not
+    # paint between steps, say so explicitly; the fallback is sampled proof.
+    stream = []
+    prior = b""
+    for t, img in first["stream"]:
+        if img == prior or not start + .03 <= t <= end - .04:
+            continue
+        with Image.open(io.BytesIO(img)) as im:
+            if im.size != (W, H):
+                continue
+        stream.append((t, img))
+        prior = img
+    frames = sorted(first["frames"] + stream, key=lambda pair: pair[0])
+    times = [round((t - start) / max(end - start, 0.01), 5) for t, _ in frames]
+    try:media_budget.enough_for(out,sum(len(b) for _,b in frames)+len(negative['frames'][-1][1])+len(replay['frames'][-1][1])+250000)
+    except ValueError:raise Rejection('result','c_disk_reserved_evidence_retained_without_film') from None
+    with zipfile.ZipFile(file, "x", compression=zipfile.ZIP_STORED) as z:
+        for i, (_, image) in enumerate(frames):
+            z.writestr(str(i) + ".jpg", image)
+    artifacts = {}
+    for tag, frame in (("control", negative["frames"][-1][1]), ("replay", replay["frames"][-1][1])):
+        fname = name + "-" + tag + ".jpg"
+        with (out / fname).open("xb") as f:
+            f.write(frame)
+        artifacts[tag] = {"file": fname, "sha256": hashlib.sha256(frame).hexdigest()}
+    with file.open("rb") as f:
+        sha = digest(f)
+    evidence = {"capture": "screencast_and_samples" if len(stream) > 1 else "sampled_result",
+                "intermediateFrames": len(stream), "file": file.name, "sha256": sha,
+                "negativeAndReplay": artifacts,"demoInputs":[local_samples.dataset(s["value"])["identity"] for s in plan if s["op"] in SAMPLE_OPS],**check}
+    row = {"id": number, "file": file.name, "times": times, "hash": sha, "effect": check["region"],
+           "point": ctl[:2], "control": ctl, "op": target["op"], "kind": target["row"]["tag"],
+           "label": target["row"]["label"], "value": target["value"], "pixels": check["pixels"],
+           "purpose": "Verify visible response to " + target["row"]["label"],
+           "proved": True, "after": " | ".join(check["matched"]), "change": " | ".join(check["matched"]),
+           "before": "", "steps": label_rows(plan), "capture": evidence["capture"],
+           "nativeSurface":check.get("surface"), "nativeTargetROI":check.get("targetROI") or check["region"]}
+    return row, evidence
+
+
+def reject_put(out, number, n, a, b):
+    try:media_budget.enough_for(out,sum(len(arr['frames'][i][1]) for arr,i in ((a,0),(n,-1),(a,-1),(b,-1)))+20000)
+    except ValueError:return {'status':'not_saved_disk_reserve'}
+    samples = {}
+    for tag, frame in (("before", a["frames"][0][1]), ("hover", n["frames"][-1][1]),
+                       ("observed", a["frames"][-1][1]), ("replay", b["frames"][-1][1])):
+        name = "reject-%02d-%s.jpg" % (number, tag)
+        with (out / name).open("xb") as f:
+            f.write(frame)
+        samples[tag] = {"file": name, "sha256": hashlib.sha256(frame).hexdigest()}
+    return samples
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def base_report(args):
+    with Path(__file__).open("rb") as source:
+        identity = digest(source)
+    return {"schema": SCHEMA, "repo": args.repo, "revision": args.revision, "runId": args.run_id,
+            "selectedEntry":getattr(args,"entry",None) or None,"entrySelection":"operator-selected-entry" if getattr(args,"entry",None) else "automatic",
+            "runnerSha256": identity, "archiveSha256": None, "startedAt": timestamp(),
+            "status": "failed", "failureStage": "input", "reason": "not_started",
+            "evidence": [], "runs": [], "filmPass": False, "offline": True,
+            "artifactScope": "visible static UI proof only; captured actions are independent clean sessions"}
+
+
+def finish(report, stage, reason):
+    report.update(status="verified" if stage is None else "failed", failureStage=stage, reason=reason)
+
+
+def save_progress(out, report):
+    tmp = out / "partial.tmp"
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False)
+    tmp.replace(out / "partial.json")
+
+
+def handle_browser(args, out, snapshot, report):
+    from tools.scene_intent import rank as rank_existing
+    from tools.workflow_hints import scan as study_tests,matched_plan
+    from playwright.sync_api import sync_playwright, Error
+    deadline = time.monotonic() + 75
+    selected=getattr(args,"entry",None)
+    triage=snapshot.entry_triage()
+    report['entryTriage']={**triage,'rows':triage['rows'][:22]}
+    study=study_tests(snapshot)
+    report['operationStudy']=study['stats']
+    if selected and (not path_ok(selected) or selected not in snapshot.entries(limit=8,manual=True)):raise Rejection("build","selected_entry_not_in_verified_archive_candidates")
+    entries = [selected] if selected else snapshot.entries()
+    if not entries:
+        for row in (r for r in triage["rows"] if r["allow"]!="automatic"):
+            if len(report["runs"])>=6:break
+            report["runs"].append({"entry":row["path"],"stage":"build","reason":row["reason"]})
+        why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "only_reference_pages_not_product" if triage["rows"] else "no_offline_html_entry"
+        raise Rejection("build",why)
+    candidates = []
+    for entry in entries:
+        issue = snapshot.references(entry)
+        if issue:
+            report["runs"].append({"entry": entry, "stage": "build", "reason": issue, "moduleLocation":snapshot.build_failures.get(entry)})
+        else:
+            candidates.append(entry)
+    if not candidates:
+        why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "no_entry_with_bundled_dependencies"
+        raise Rejection("build",why)
+    takes = []
+    seen = set()
+    deepest, why = "startup", "no_eligible_entry_started"
+    def update(stage, reason):
+        nonlocal deepest, why
+        order = ("startup", "action", "result")
+        if order.index(stage) >= order.index(deepest):
+            deepest, why = stage, reason
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(channel="msedge", headless=True, chromium_sandbox=True,
+                timeout=14000, args=[
+                    "--disable-background-networking", "--disable-sync", "--disable-extensions",
+                    "--disable-component-update", "--disable-domain-reliability", "--dns-prefetch-disable",
+                    "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND",
+                    "--proxy-server=http://preview-deny.invalid:9", "--proxy-bypass-list=<-loopback>",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ])
+        except Error:
+            raise Rejection("startup", "edge_sandbox_unavailable") from None
+        try:
+            report["browser"] = {"engine": "Edge Chromium", "version": browser.version,
+                                 "sandboxRequested": True, "offlineRouting": True}
+            for entry in candidates:
+                if time.monotonic() > deadline:
+                    break
+                group = {"entry": entry, "entrySource":snapshot.entry_record(entry)["kind"], "stage": "startup", "attempts": [], "staticBuild": snapshot.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False}}
+                report["runs"].append(group)
+                save_progress(out, report)
+                try:
+                    found = observe(browser, snapshot, entry, [], "inspect")
+                except Rejection as e:
+                    group.update(stage=e.stage, reason=e.reason)
+                    update(e.stage, e.reason)
+                    continue
+                discovered=found.pop('discoveredRoutes',[]); visible=found.pop('available'); schedule=discovered+plans(visible);group['guidedLocalRoutes']=len(discovered)
+                group.update(found, stage="action", eligiblePlans=len(schedule))
+                update("action", "no_supported_safe_native_action")
+                priority=[]
+                for plan,guidance in rank_existing(schedule,report.get("researchGuidance") or {}):
+                    matched=matched_plan(plan,study,visible)
+                    if matched:guidance['testHint']=matched
+                    priority.append((plan,guidance))
+                def priority_key(row):
+                    plan,hint=row
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup") for s in plan))
+                    return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
+                priority.sort(key=priority_key)
+                for plan,guidance in priority:
+                    if time.monotonic() > deadline:
+                        break
+                    attempt = {"steps": label_rows(plan), "stage": "action","researchGuidance":guidance}
+                    group["attempts"].append(attempt)
+                    save_progress(out, report)
+                    try:
+                        n = observe(browser, snapshot, entry, plan, "control")
+                        a = observe(browser, snapshot, entry, plan, "action")
+                        attempt["stage"] = "result"
+                        b = observe(browser, snapshot, entry, plan, "action")
+                    except Rejection as e:
+                        update(e.stage, e.reason)
+                        attempt.update(stage=e.stage, reason=e.reason)
+                        continue
+                    except Error:
+                        update("action", "browser_session_interrupted")
+                        attempt.update(reason="browser_session_interrupted")
+                        continue
+                    check, pixels = verify(n, a, b, plan)
+                    attempt.update(pixels=pixels, intercepted=[r["intercepted"] for r in (n, a, b)],
+                                   errors=[r["errors"] for r in (n, a, b)])
+                    if not check:
+                        attempt.update(reason="no_repeatable_visible_business_result")
+                        if inventory_actions(plan):
+                            attempt["knownSampleResultObservations"]=[
+                                [{"complete":q.get("complete") is True,"cards":len(q.get("cards",[]))}
+                                 for q in (inventory_snapshot(snapshot) for snapshot in run.get("surfaces",[]))]
+                                for run in (n,a,b)]
+                        if not group.get("rejectedSamples"):
+                            group["rejectedSamples"] = reject_put(out, len(report["runs"]), n, a, b)
+                        update("result", attempt["reason"])
+                        continue
+                    key = tuple(check["matched"])
+                    if key in seen:
+                        attempt.update(reason="duplicate_verified_result")
+                        continue
+                    seen.add(key)
+                    row, proof = take_put(out, len(takes), plan, n, a, b, check)
+                    takes.append(row)
+                    report["evidence"].append(proof)
+                    attempt.update(stage="verified", reason="repeatable_visible_result", take=row["id"])
+                    if len(takes) >= 2:
+                        break
+                if takes:
+                    break
+        finally:
+            browser.close()
+    if not takes:
+        raise Rejection(deepest, why)
+    json_put(out / "takes.json", takes)
+    finish(report, None, "repeatable_visible_result")
+
+
+def worker(args, out, archive):
+    report = base_report(args)
+    try:
+        if archive.stat().st_size > 96_000_000:
+            raise Rejection("input", "archive_byte_budget_exceeded")
+        with archive.open("rb") as f:
+            report["archiveSha256"] = digest(f)
+            if args.archive_sha256 and report["archiveSha256"] != args.archive_sha256:
+                raise Rejection("input", "archive_digest_mismatch")
+            f.seek(0)
+            snapshot = Snapshot(f, args.repo, args.revision)
+            try:
+                sys.path.insert(0, str(ROOT / ".runtime"))
+                from backend.product_brief import brief as read_brief
+                from tools.scene_intent import from_document
+                try:report["researchGuidance"]=from_document(read_brief(archive,args.repo,args.revision))
+                except (ValueError,OSError,UnicodeError):report["researchGuidance"]=from_document({})
+                handle_browser(args, out, snapshot, report)
+            finally:
+                snapshot.z.close()
+    except Rejection as e:
+        finish(report, e.stage, e.reason)
+    except zipfile.BadZipFile:
+        finish(report, "input", "invalid_zip")
+    except ImportError:
+        finish(report, "startup", "local_browser_runtime_dependencies_missing")
+    except Exception as e:
+        # Never write unrestricted exception text (browser errors can contain URLs/data).
+        finish(report, "startup", "internal_" + type(e).__name__)
+    report["finishedAt"] = timestamp()
+    json_put(out / "trial.json", report)
+    return int(report["status"] != "verified")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--archive", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--revision", required=True)
+    p.add_argument("--archive-sha256", default="")
+    p.add_argument("--run-id", default="")
+    p.add_argument("--entry",default="",help="Only an offline-validated HTML member of this pinned snapshot")
+    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    a.revision, a.archive_sha256 = a.revision.lower(), a.archive_sha256.lower()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}", a.repo) or ".." in a.repo:
+        p.error("use an owner/repo identity")
+    if not re.fullmatch(r"[0-9a-f]{40}", a.revision):
+        p.error("revision must be a full 40-digit hexadecimal SHA")
+    if a.archive_sha256 and not re.fullmatch(r"[0-9a-f]{64}", a.archive_sha256):
+        p.error("archive SHA-256 must be 64 hexadecimal digits")
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,43}[a-z0-9])?", a.run_id or "auto"):
+        p.error("run-id must be a simple lowercase identifier, up to 45 characters")
+    if a.entry and (not path_ok(a.entry) or not a.entry.endswith(".html")):p.error("expected an offline HTML member, not a URL or disk path")
+    a.run_id = a.run_id or "offline-" + secrets.token_hex(9)
+    out = job_storage.job_dir(a.run_id,new=True)
+    archive = Path(os.path.abspath(a.archive))
+    if (not job_storage.allowed_job(out,a.run_id) or not job_storage.allowed_archive(archive)):
+        p.error("use a non-linked .zip under workbench/holdouts/input; do not reuse the input directory as run-id")
+    if os.name != "nt":
+        p.error("this runner is qualified for Windows Edge only")
+    if a.worker:
+        if not out.is_dir() or (out / "trial.json").exists() or not owned_worker_env(out):
+            p.error("worker requires an empty reserved run")
+        return worker(a, out, archive)
+    try:media_budget.enough_for(ROOT,media_budget.media_headroom())
+    except (ValueError,OSError):p.error("preserving local system/rendering disk reserves")
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        p.error("run-id already exists; receipts cannot be overwritten")
+    scratch = media_budget.workspace(out)
+    env_keys = {"SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432",
+                "COMSPEC", "PATHEXT", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in env_keys}
+    for k in ("TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+        env[k] = str(scratch)
+    child = [
+        sys.executable, "-ISB", str(Path(__file__).resolve()), "--worker", "--archive", str(archive),
+        "--repo", a.repo, "--revision", a.revision, "--run-id", a.run_id,
+    ]
+    if a.entry:child.extend(["--entry",a.entry])
+    if a.archive_sha256:
+        child.extend(["--archive-sha256", a.archive_sha256])
+    error = "trusted_worker_stopped"
+    try:
+        subprocess.run(child, cwd=ROOT, env=env, timeout=100, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW, check=False)
+    except subprocess.TimeoutExpired:
+        error = "trusted_worker_deadline"
+    result = out / "trial.json"
+    if not result.is_file():
+        partial = out / "partial.json"
+        report = json.loads(partial.read_text("utf-8")) if partial.is_file() else base_report(a)
+        past = report.get("runs", [])[-1:]
+        stage = past[0].get("stage", "startup") if past else "startup"
+        if past and past[0].get("attempts"):
+            stage = past[0]["attempts"][-1].get("stage") or stage
+        finish(report, "result" if stage == "verified" else stage, error)
+        report.update(finishedAt=timestamp(), evidence=[])
+        json_put(result, report)
+    report = json.loads(result.read_text("utf-8"))
+    print(json.dumps({k: report[k] for k in ("runId", "status", "failureStage", "reason", "filmPass")}))
+    return int(report["status"] != "verified")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

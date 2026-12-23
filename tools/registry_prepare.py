@@ -1,0 +1,54 @@
+"""Trusted package download stage. The capture workers never call the registry."""
+from pathlib import Path
+import argparse,json,re,sys,time
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from tools.offline_trial import Snapshot,digest
+from tools.job_storage import allowed_archive
+
+def run(path,repo,rev,expected,selected=None):
+    doc={"mode":"locked-browser-dependency-preflight","attempts":[],"npmRegistry":"registry.npmjs.org",
+         "pinnedClassicScriptSources":["api.cdnjs.com","cdnjs.cloudflare.com"],"sameBytesOfficialFallbackSources":["registry.npmjs.org","api.github.com","official cdnjs/packages mapping"],"ranRepositoryScripts":False}
+    if not allowed_archive(path) or not (0<path.stat().st_size<=12*1024**2):
+        raise ValueError('official_snapshot_not_in_copy_cache')
+    with path.open('rb') as stream:
+        if digest(stream)!=expected:raise ValueError('official_snapshot_archive_digest_mismatch')
+        stream.seek(0)
+        snap=Snapshot(stream,repo,rev)
+        try:
+            choices=snap.entries(8,manual=True)
+            chosen=[selected] if selected and selected in choices else [] if selected else snap.entries()
+            end=time.monotonic()+42
+            for member in chosen[:3]:
+                if time.monotonic()>end:break
+                base=member.rpartition('/')[0]
+                key=(base+'/package-lock.json').lstrip('/')
+                html=snap.raw(member)
+                if key not in snap.files and not (html and b"https://cdnjs.cloudflare.com/ajax/libs/" in html and b"integrity" in html.lower()):
+                    continue
+                issue=snap.references(member,registry_fetch=True)
+                attempt={'entry':member,'status':'blocked' if issue else 'qualified','reason':issue,'moduleLocation':snap.build_failures.get(member)}
+                qualified=snap.build_receipts.get(member,{}).get('publicBrowserDependencyGraph')
+                if qualified:attempt["dependencyGraph"]=qualified
+                cdn=snap.build_receipts.get(member,{}).get("pinnedCdn")
+                if cdn:attempt["pinnedCdn"]=cdn
+                doc["attempts"].append(attempt)
+                if (qualified or cdn) and not issue:break
+        finally:
+            snap.z.close()
+    return doc
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--archive',required=True);p.add_argument('--repo',required=True)
+    p.add_argument('--revision',required=True);p.add_argument('--archive-sha',required=True);p.add_argument('--entry')
+    a=p.parse_args()
+    if (not re.fullmatch(r'[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}',a.repo) or '..' in a.repo
+        or not re.fullmatch(r'[a-f0-9]{40}',a.revision) or not re.fullmatch(r'[a-f0-9]{64}',a.archive_sha)):
+        p.error('expected pinned public repository input')
+    try:out=run(Path(a.archive),a.repo,a.revision,a.archive_sha,a.entry)
+    except (OSError,ValueError):out={'mode':'locked-browser-dependency-preflight','status':'blocked','reason':'preflight_input_unavailable'}
+    print(json.dumps(out,ensure_ascii=True),flush=True)
+    return 0
+
+if __name__=='__main__':raise SystemExit(main())

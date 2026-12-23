@@ -1,0 +1,198 @@
+"""Media stage for first-pass GitHub inputs. Never writes or fabricates legacy jobs.
+The proof path is a continuous recording; independent controls/replays never enter the cut."""
+import bisect,hashlib,json,math,re,shutil,subprocess,tempfile,os,sys,zipfile
+from pathlib import Path
+from datetime import datetime,timezone
+from backend import evidence_reel as E
+from backend.product_brief import plain,relate
+from backend.core import ROOT,DATA
+from backend.catalog import SCORES
+
+class Blocked(ValueError):
+    def __init__(self,stage,reason):super().__init__(reason);self.stage=stage;self.reason=reason
+def finite(v):return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+def safe_roi(v):
+    return isinstance(v,list) and len(v)==4 and all(finite(n) and 0<=n<=1.01 for n in v) and .001<v[2]<=1 and .001<v[3]<=1
+def ident(did):
+    if not re.fullmatch(r'(?:diag|offline-fixture)-[0-9a-f]{9,28}',did):raise Blocked('input','invalid_campaign_identifier')
+    from tools.job_storage import job_dir
+    return job_dir(did)
+def prepare(did):
+    from backend.capture_versions import recognized
+    from backend.github_trial import narrative_name
+    folder=ident(did);gate=E.read(E.secure(folder,'trial.json'));parent=E.read(E.secure(DATA,'diagnoses',did+'.json'))
+    if gate.get('status')!='verified' or gate.get('filmPass') is not False or not gate.get('offline') or gate.get('runId')!=did:raise Blocked('builder','trusted_gate_not_confirmed')
+    nar=E.secure(folder,narrative_name(parent));proof=E.read(E.secure(nar,'narrative.json'));bundle=E.read(E.secure(nar,'takes.json'))
+    if proof.get('schema')!='launchkit.narrative_capture/v1' or proof.get('status')!='verified' or proof.get('sameSession') is not True:raise Blocked('capture','missing_one_continuous_verified_workflow')
+    ver=recognized(gate.get('runnerSha256'),proof.get('narrativeRunnerSha256'))
+    if not ver or proof.get('trialRunnerSha256')!=gate.get('runnerSha256') or proof.get('trialSha256')!=E.sha(E.secure(folder,'trial.json')):raise Blocked('capture','unexpected_or_unpinned_narrative_runner_version')
+    proof['recognizedCaptureVersion']=ver
+    if proof.get('repo')!=gate['repo'] or proof.get('revision')!=gate['revision'] or proof.get('archiveSha256')!=gate['archiveSha256']:raise Blocked('capture','narrative_provenance_mismatch')
+    flags=proof.get('validation') or {}
+    if not all(flags.get(k) is True for k in ('recordedActionsKeptOneBrowserSession','twoDistinctLinkedResults','negativeMatchedForEveryMilestone','hasNativeIntermediateFramesForEveryMilestone','approvedForFinalEncoder')):raise Blocked('capture','control_replay_and_native_frame_gate_required')
+    info=proof.get('clip') or {}
+    if not isinstance(bundle,list) or len(bundle)!=1:raise Blocked('capture','ambiguous_source_recording')
+    raw=E.valid_row(nar,bundle[0])
+    if info.get('file')!=raw['file'] or info.get('sha256')!=raw['hash'] or info.get('times')!=raw['times']:raise Blocked('capture','source_timeline_identity_mismatch')
+    secs=info.get('seconds',[])
+    if len(secs)!=len(raw['times']) or len(secs)<5 or not all(finite(n) for n in secs) or sorted(secs)!=secs or secs[0]<-.01 or secs[-1]<.7:raise Blocked('capture','insufficient_recorded_timing')
+    final=proof.get('resultFrame') or {}
+    if not re.fullmatch(r'[\w-]{1,64}\.jpg',final.get('file','')) or not re.fullmatch(r'[0-9a-f]{64}',final.get('sha256','')):raise Blocked('capture','missing_original_result_frame')
+    result=E.secure(nar,final['file'])
+    if E.sha(result)!=final['sha256']:raise Blocked('capture','original_result_frame_hash_mismatch')
+    st=proof.get('steps',[]);prepared=[]
+    if not 2<=len(st)<=8:raise Blocked('capture','two_connected_outcomes_required')
+    last_begin=-1;result_seen=set();actions_seen=set()
+    for i,s in enumerate(st[:3]):
+        a=s.get('actions') or []
+        if not 1<=len(a)<=8 or any(p.get('op') not in ('fill','click','select','choose','press','enter','seedfile','choose_sample','paste_sample','fill_markup','ink','drag','adjust','toggle','check','highlight','drop_markup') for p in a):raise Blocked('director','unsupported_recorded_operation')
+        identity=tuple((x.get('op'),x.get('label'),x.get('probe')) for x in a)
+        if identity in actions_seen and not any(x.get('op')=='adjust' for x in a):raise Blocked('director','duplicated_operation_and_object_is_not_a_second_story_beat')
+        actions_seen.add(identity)
+        b,peak,end=(s.get(k) for k in ('beginSec','resultSec','endSec'));fr=s.get('resultFrameIndex')
+        if not all(finite(x) for x in (b,peak,end)) or not (last_begin<=b<=peak<=end+.08) or not isinstance(fr,int) or not 0<fr<len(secs):raise Blocked('capture','invalid_step_chronology')
+        idx=s.get('beginFrameIndex',max(0,min(fr-1,bisect.bisect_right(secs,b)-1)));last_begin=end-.12
+        if type(idx) is not int or not 0<=idx<fr:raise Blocked('capture','invalid_begin_frame')
+        if s.get('rawCDPFrames',0)<1 or not s.get('proof',{}).get('negativeHoverFocusDidNotProduceResult'):raise Blocked('capture','scene_missing_intermediate_and_control_proof')
+        if fr<=idx or abs(secs[fr]-peak)>max(2.0,end-b):raise Blocked('capture','no_observed_result_between_step_boundaries')
+        visible=s.get('visibleResult');visible=' · '.join(plain(x,90) for x in visible[:3]) if isinstance(visible,list) else plain(visible,150)
+        if s.get('resultIsLiteralText',True):
+            from tools.offline_trial import EMPTY_FEEDBACK
+            if EMPTY_FEEDBACK.search(visible):raise Blocked('director','empty_feedback_is_not_a_positive_product_outcome')
+        component=s.get('surface') or {};state=(component.get('key'),component.get('afterSig')) if component else ('native-text',visible)
+        if not visible or state in result_seen or int(s.get('pixels',0))<16 or not safe_roi(s.get('resultROI')):raise Blocked('capture','distinct_native_result_region_required')
+        result_seen.add(state);control=s.get('control')
+        if not safe_roi(control):raise Blocked('capture','invalid_control_bounds')
+        action=s.get('actionSec');settle=s.get('firstResultSec')
+        if not all(finite(v) for v in (action,settle)) or not b-.05<=action<=settle<=end+.05:raise Blocked('director','missing_observed_native_action_clock')
+        clock=dict(act=max(0,min(1,(action-b)/max(.001,end-b))),settle=max(0,min(1,(settle-b)/max(.001,end-b))),recordedSeconds=end-b)
+        setup=[]
+        for point in a[:-1]:
+            when=point.get("atSec");roi=point.get("nativeControlROI")
+            if (point.get("setupOnly") is True and point.get("op") in ("fill","click","select","choose") and
+                finite(when) and b-.03<=when<action and safe_roi(roi) and
+                roi[2]<=.70 and roi[3]<=.36):
+                setup.append({"op":point["op"],"fraction":round(max(0,(when-b)/max(.001,end-b)),5),
+                              "roi":roi,"basis":"recorded native control before the final action"})
+        if setup:clock["setup"]=setup[:3]
+        chosen=[p for p in a if p.get('probe') and not p.get('setupOnly')] or [p for p in a if p.get('probe')];lead=chosen[0] if chosen else a[-1]
+        cue=plain(a[-1].get('label',''),55)
+        row=dict(raw,id=i,op=lead['op'],label=cue,value=plain(lead.get('probe',''),75),
+                 control=control,effect=s['resultROI'],resultROI=s['resultROI'],point=control[:2],resultKind=s.get('resultKind','native-text'),resultIsLiteralText=s.get('resultIsLiteralText',True),
+                 after=visible,before=prepared[-1]['after'] if prepared else '',change=visible,purpose=cue+' → '+visible,
+                 surface=component,linkage=s.get('linkage'),pixels=int(s['pixels']),sourceRange=[raw['times'][idx],raw['times'][fr]],sourceFrames=[idx,fr],sourceClock=clock,actions=a,proved=True)
+        # Only a browser-observed human-readable chosen option may become a selection caption. Numeric option indexes are not labels.
+        picked=next((x for x in reversed(a) if x.get('op')=='choose' and x.get('label') and x.get('probe')==x.get('label')),None)
+        if picked:row['selectionContext']={'optionLabel':plain(picked['label'],65),'value':plain(picked['probe'],65),'basis':'recorded visible option'}
+        prepared.append(row)
+    return folder,nar,gate,proof,prepared
+def signature():
+    files=('backend/product_campaign.py','backend/release_preview.py','tools/pinned_browser_release.py','tools/locked_cdn_assets.py','tools/locked_cdn_fetch.py','tools/locked_cdn_npm.py','tools/locked_cdn_git.py','backend/product_brief.py','backend/cinema/reel_render.py','backend/cinema/native_lens.py','backend/cinema/reading_lens.py','backend/cinema/frame_check.py','backend/reel_audio.py','backend/editing/studio_score.py','tools/offline_trial.py','tools/narrative_capture.py','backend/cinema/surface_proof.py','tools/media_workspace.py','tools/demo_inputs.py','tools/dataset_proof.py','tools/offline_ts.py','backend/capture_versions.py','backend/repo_shape.py','backend/cinema/action_clock.py','backend/cinema/native_value_proof.py','backend/cinema/comparison_lens.py','backend/cinema/sound_check.py','backend/cinema/launch_art.py','tools/local_samples.py','tools/scene_intent.py','tools/job_storage.py','tools/entry_gate.py','tools/workflow_hints.py','tools/local_form_scene.py','tools/local_collection_cluster.py','tools/inventory_native_proof.py','tools/markup_proof.py','tools/native_markdown_drop.py','tools/ink_surface.py','backend/cinema/brush_sound.py','tools/react_module_map.cjs','tools/react_export_slice.cjs','tools/browser_export_visibility.cjs','tools/browser_vendor.py','tools/browser_vendor_link.py','tools/browser_cjs.py','tools/browser_cjs_ast.cjs','tools/offline_react.py','tools/offline_tailwind.py','tools/tailwind_theme_facts.py','tools/tailwind_theme_ast.cjs','tools/tailwind_class_facts.py','tools/tailwind_class_ast.cjs','tools/vendor_local_react/PROVENANCE.json','tools/vendor_local_react18/PROVENANCE.json','tools/vendor_local_react18/react-runtime-dom.mjs','tools/vendor_local_react18/react-dom.mjs')
+    return hashlib.sha256(''.join(E.sha(E.secure(ROOT,*p.split('/'))) for p in files).encode()).hexdigest()
+def build(did,operator_key=None):
+    from backend.cinema.reel_render import render
+    folder,nar,gate,proof,rows=prepare(did)
+    record=E.read(E.secure(DATA,'diagnoses',did+'.json'))
+    kind='native-github-single-session' if record.get('sourceClass')=='public-github' and record.get('officialSource')=='https://codeload.github.com/'+gate['repo']+'/zip/'+gate['revision'] else 'synthetic-local-regression'
+    author=record.get("recoveryMode")=="author-browser-release"
+    if author:
+        from backend.release_preview import verify_lineage
+        if operator_key or kind!="native-github-single-session" or not verify_lineage(record,gate["repo"],gate["revision"],gate["archiveSha256"]):
+            raise Blocked("input","unverified_author_release_lineage")
+        kind="author-browser-release"
+    chosen=record.get("selectedEntry")
+    if chosen:
+        if (record.get("recoveryMode")!="operator-selected-entry" or record.get("firstPass") is not False or not record.get("parent") or kind!="native-github-single-session" or chosen!=gate.get("selectedEntry") or chosen!=proof.get("selectedEntry") or chosen!=proof.get("seedEntry")):raise Blocked("input","manual_entry_identity_not_bound_to_same_capture")
+        kind="operator-selected-entry"
+    elif gate.get("selectedEntry") or proof.get("selectedEntry"):raise Blocked("input","unexpected_manual_entry_in_automatic_task")
+    match=operator_meta=operator_path=operator_info=None
+    if operator_key:
+        from backend.assisted_media import checked_match
+        try:match,operator_meta,operator_path=checked_match(did,operator_key,nar,rows)
+        except ValueError as exc:raise Blocked('supplement',str(exc)) from None
+        kind='operator-assisted-cut' if kind in ('native-github-single-session','operator-selected-entry') else 'synthetic-local-regression'
+    brief=E.read(E.secure(DATA,'diagnoses',did+'-brief.json'));brief=relate(brief,proof['steps'][:len(rows)])
+    if brief.get('repo')!=gate['repo'] or brief.get('revision')!=gate['revision']:raise Blocked('research','brief_revision_mismatch')
+    before=plain(rows[0].get('value') or rows[0]['label'],40)
+    then=plain(rows[-1].get('value') or rows[-1]['label'],40)
+    hook=(before+' → '+then) if before!=then else plain(brief.get('title'),50)
+    # Research language stays traceable to the documented product and observed controls.
+    # Instrumentation descriptions (e.g. SVG shape counts) belong in the receipt, not ad copy.
+    first_row=rows[0];graphic=not first_row.get('resultIsLiteralText',True)
+    title=plain(brief.get('title'),48)
+    documented=plain(brief.get('documentedPosition'),160)
+    opening=(first_row['label'] if graphic else hook)
+    final=plain(rows[-1]['label'] if not rows[-1].get('resultIsLiteralText',True) else rows[-1]['after'],64)
+    seed=int(rows[-1]['hash'][:12],16);is_tactile=any(x['op'] in ('drag','adjust','toggle') or x['resultKind'] in ('svg','canvas') for x in rows)
+    family=(2,5,8) if is_tactile else (0,1,4) if before.replace('.','').isdigit() else (3,6,7)
+    songs=[k for k in SCORES if SCORES[k]['family'] in family];score=songs[seed%len(songs)]
+    colors=('246276','62c8bb','ffae78') if family==(0,1,4) else ('373e5b','abbadc','eca978') if is_tactile else ('3a4750','b0c1aa','e3a36c')
+    # This is an edit specification, not an invented historic "ready" job.
+    from backend.product_brief import creative_premise
+    brief['editorialPremise']=creative_premise(brief,rows)
+    edit_spec=dict(nativeProduction=True,editorialPremise=brief['editorialPremise'],request=dict(repo=gate['repo']),brief=dict(problem=opening,documentedPosition=documented,documentedFriction=brief.get('documentedFriction'),documentedUseCases=brief.get('documentedUseCases') or []),productTitle=plain(brief.get('title'),60),
+                   finalPlan=dict(soundtrack=score,bpm=SCORES[score]['bpm'],studio=dict(palette=colors,arrangement='breaks' if is_tactile else 'pulse' if family==(0,1,4) else 'chamber')))
+    intent=dict(opening=opening,ending=final)
+    recipe=signature();input_sha=rows[0]['hash']
+    assist_id=(operator_meta['sha256']+operator_key+E.sha(E.secure(ROOT,'backend','assisted_media.py'))+E.sha(E.secure(ROOT,'tools','recording_match.py'))) if match else ''
+    rid=hashlib.sha256((did+recipe+gate['archiveSha256']+input_sha+assist_id).encode()).hexdigest()[:16]
+    from tools.job_storage import writable_media
+    from tools.media_workspace import enough_for
+    qa_d=(kind=='synthetic-local-regression')
+    if qa_d and not writable_media(folder):raise Blocked('edit','legacy_fixture_read_only')
+    dest=E.secure(folder,'qa-screening') if qa_d else E.secure(DATA,'reels')
+    dest.mkdir(exist_ok=True);out=E.secure(dest,rid)
+    if out.exists():
+        doc=E.read(E.secure(out,'review.json'));return doc if doc.get('sha256')==E.sha(E.secure(out,'film.mp4')) else _bad()
+    scratch=E.scratch_root();pending=E.secure(scratch,'ready-'+rid)
+    if pending.exists() and not qa_d:return E.promote(pending,out,rid)
+    if qa_d:enough_for(dest,48*1024**2)
+    if shutil.disk_usage(dest).free<E.MIN_FREE+4*1024*1024 or shutil.disk_usage(scratch).free<E.MIN_FREE+65*1024*1024:raise Blocked('edit','insufficient_space_to_render_safely')
+    with tempfile.TemporaryDirectory(prefix='reel-',dir=scratch) as temp:
+        work=Path(temp)
+        for key in ('TEMP','TMP','TMPDIR'):os.environ[key]=str(work)
+        source_dir=nar
+        if match:
+            from backend.assisted_media import render_sources
+            try:source_dir,rows,operator_info=render_sources(work,nar,rows,match,operator_meta,operator_path)
+            except (ValueError,OSError,subprocess.SubprocessError) as exc:raise Blocked('supplement',str(exc)[:160]) from None
+        try:cut=render(work,source_dir,edit_spec,intent,rows,E.tool,E.MIN_FREE)
+        except (OSError,subprocess.SubprocessError,ValueError) as exc:raise Blocked('screening','render_or_native_frame_gate: '+str(exc)[:146]) from None
+        checks=cut.get('nativeDecodedChecks') or []
+        action_checks=[c for c in checks if not c.get('verificationRole')]
+        if len(action_checks)<2*len(rows) or len({s['scene'] for s in action_checks})!=len(rows):raise Blocked('screening','native_decoded_proof_missing')
+        drawing=any(r.get('resultKind')=='ink-canvas' for r in rows)
+        if drawing and sorted(c.get('verificationRole') for c in checks if str(c.get('verificationRole','')).startswith('same-final-canvas-mark-'))!=['same-final-canvas-mark-1']*2+['same-final-canvas-mark-2']*2:raise Blocked('screening','final_canvas_must_preserve_both_native_marks')
+        if cut['director'].get('comparison') and sorted(c.get('verificationRole') for c in checks if c.get('verificationRole'))!=['comparison-original-1']*2+['comparison-original-2']*2:raise Blocked('screening','both_originals_required_in_final_comparison')
+        f=work/'film.mp4';info=json.loads(subprocess.check_output([E.tool('ffprobe'),'-v','error','-show_entries','format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate','-of','json',str(f)],timeout=15))
+        v=next((s for s in info['streams'] if s['codec_type']=='video'),{});a=next((s for s in info['streams'] if s['codec_type']=='audio'),{})
+        d=float(info['format']['duration'])
+        if not(15<=d<=30 and abs(d-cut['duration'])<=.10 and v.get('width')==1920 and v.get('height')==1080 and v.get('codec_name')=='h264' and a.get('codec_name')=='aac'):raise Blocked('screening','unexpected_final_tracks')
+        from backend.cinema.sound_check import verify_audio
+        try:audioQC=verify_audio(E.tool('ffmpeg'),f,d)
+        except (ValueError,OSError,subprocess.SubprocessError) as exc:raise Blocked('screening','final_audio: '+str(exc)[:125]) from None
+        doc=dict(audioQC=audioQC,schema='studio/native-campaign/v1',id=rid,source=did,repo=gate['repo'],revision=gate['revision'],archiveSha256=gate['archiveSha256'],
+          trialSha256=E.sha(folder/'trial.json'),narrativeSha256=E.sha(nar/'narrative.json'),sourceClipSha256=input_sha,recipeSha256=recipe,operatorSupplement=operator_info,
+          recognizedCaptureVersion=proof['recognizedCaptureVersion'],automaticFirstPass=kind=='native-github-single-session' and not bool(operator_key) and record.get('firstPass',True) and proof['recognizedCaptureVersion']=='current',continuity='separate operator capture plus automatic source' if operator_key else 'one recorded application session',
+          created=datetime.now(timezone.utc).isoformat(),provenance=kind,selectedEntry=chosen or None,releaseApproved=False,technicalCandidate=True,
+          duration=d,bytes=f.stat().st_size,sha256=E.sha(f),streams=info['streams'],research=brief,cut=cut,
+          limitations=['Only observed same-session outcomes are certified.','Commercial quality, brand use and distribution rights require human review.'])
+        if author:
+            doc.update(authorRelease=record["authorRelease"],sourceArchiveSha256=record["sourceArchiveSha256"],
+                       sourceBuildReproduced=False,automaticFirstPass=False)
+        bundle=work/'delivery';bundle.mkdir()
+        for name in ('film.mp4','poster.jpg','contact.jpg'):(work/name).replace(bundle/name)
+        (bundle/'review.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2),encoding='utf8')
+        if qa_d:
+            # This directory contains only the four new outputs of this synthetic test.
+            # Python has an individual emitted candidate, not a general move/cleanup tool.
+            if (bundle.resolve()!=bundle or bundle.parent!=work or work.parent!=scratch or out!=E.secure(folder,'qa-screening',rid) or out.exists() or bundle.drive!=out.drive or sorted(x.name for x in bundle.iterdir())!=['contact.jpg','film.mp4','poster.jpg','review.json'] or doc.get('provenance')!='synthetic-local-regression' or E.sha(bundle/'film.mp4')!=doc['sha256']):raise Blocked('delivery','invalid_synthetic_owned_workspace')
+            bundle.rename(out);return doc
+        bundle.replace(pending)
+        return E.promote(pending,out,rid)
+def _bad():raise Blocked('delivery','existing_candidate_checksum_mismatch')
+if __name__=='__main__':
+    try:
+        m=build(sys.argv[1],sys.argv[2] if len(sys.argv)==3 else None);print(json.dumps({'id':m['id'],'duration':m['duration'],'sha256':m['sha256']}),flush=True)
+    except Exception as exc:
+        print(json.dumps({'stage':getattr(exc,'stage','edit'),'error':str(exc)[:250],'stagedId':getattr(exc,'stagedId',None)}),flush=True);sys.exit(1)

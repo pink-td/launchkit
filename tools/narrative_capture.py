@@ -1,0 +1,899 @@
+"""A replay-verified, single-session native application narrative (offline only).
+
+Consumes one immutable offline_trial receipt and the same pinned ZIP. Cold replays
+are witnesses, never edited into the primary take; only the final uninterrupted
+browser session can contribute film frames. No snapshots are downloaded here.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from collections import Counter
+from contextlib import contextmanager
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+import sys
+import time
+from urllib.parse import quote, unquote, urlsplit
+import zipfile
+
+# Trusted neighboring implementation: share its immutable ZIP, no-network policy,
+# sensitive-surface rules, control taxonomy and replay proof; no dynamic import from ZIP.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import offline_trial as gate
+
+ROOT, HOLDOUTS = gate.ROOT, gate.HOLDOUTS
+# offline_trial registers both trusted checkout and tools paths during import.
+# Under -ISB never pop a path by index; keep the checkout available to native proof helpers.
+if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
+W, H = gate.W, gate.H
+SCHEMA = "launchkit.narrative_capture/v1"
+BROWSER_ARGS = (
+    "--disable-background-networking", "--disable-sync", "--disable-extensions",
+    "--disable-component-update", "--disable-domain-reliability", "--dns-prefetch-disable",
+    "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND",
+    "--proxy-server=http://preview-deny.invalid:9", "--proxy-bypass-list=<-loopback>",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+
+class Stop(Exception):
+    def __init__(self, stage, reason):
+        self.stage, self.reason = stage, reason
+        super().__init__(reason)
+
+
+def hash_path(p):
+    with p.open("rb") as f:
+        return gate.digest(f)
+
+
+def read_json(p, max_bytes=1_200_000):
+    if not gate.job_storage.allowed_media(p) or not p.is_file() or p.stat().st_size > max_bytes:
+        raise Stop("input", "unsafe_or_missing_source_receipt")
+    try:
+        return json.loads(p.read_text("utf-8"))
+    except (UnicodeError, ValueError):
+        raise Stop("input", "malformed_source_receipt") from None
+
+
+def bind(did, stream):
+    root = gate.job_storage.job_dir(did)
+    receipt_path = root / "trial.json"
+    receipt = read_json(receipt_path)
+    rows = read_json(root / "takes.json")
+    runner = hash_path(Path(gate.__file__))
+    digest = gate.digest(stream)
+    if not isinstance(receipt, dict) or not isinstance(rows, list):
+        raise Stop("input", "malformed_source_receipt")
+    if (receipt.get("schema") != gate.SCHEMA or receipt.get("runId") != did or
+            receipt.get("status") != "verified" or receipt.get("filmPass") is not False or
+            receipt.get("archiveSha256") != digest or receipt.get("runnerSha256") != runner):
+        raise Stop("input", "source_trial_identity_mismatch")
+    repo, rev = receipt.get("repo", ""), receipt.get("revision", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}", repo) or ".." in repo or not re.fullmatch("[a-f0-9]{40}", rev):
+        raise Stop("input", "invalid_pinned_identity")
+    # Link seed to an actually verified run, not a freely edited action list.
+    picked = None
+    evidence = receipt.get("evidence") or []
+    for group in receipt.get("runs", []):
+        for attempt in group.get("attempts", []):
+            if attempt.get("stage") != "verified":
+                continue
+            number = attempt.get("take")
+            if type(number) is not int or not 0 <= number < len(evidence) or not 0 <= number < len(rows):
+                continue
+            row, proof = rows[number], evidence[number]
+            name = "take%02d.clip" % number
+            clip = root / name
+            if (not gate.inside(clip, root) or not clip.is_file() or clip.stat().st_size > 30_000_000 or
+                    row.get("id") != number or row.get("file") != name or proof.get("file") != name or
+                    row.get("hash") != proof.get("sha256") or hash_path(clip) != row.get("hash") or
+                    row.get("steps") != attempt.get("steps") or
+                    not group.get("entry") or not gate.path_ok(group["entry"])):
+                continue
+            key = (group["entry"], proof.get("matched"), row["steps"],proof.get("surface"))
+            if not isinstance(key[1], list) or not key[1] or not 0 < len(key[2]) <= 6:
+                continue
+            if picked is None:
+                picked = key
+    if picked is None:
+        raise Stop("input", "no_valid_verified_seed_take")
+    stream.seek(0)
+    snap = gate.Snapshot(stream, repo, rev)
+    entry, expected, seed, bound_surface = picked
+    override=receipt.get("selectedEntry")
+    if (override and override!=entry or entry not in snap.entries(limit=8 if override else 3,manual=bool(override)) or snap.references(entry)):
+        snap.z.close()
+        raise Stop("build", "seed_entry_not_available_offline")
+    provenance = {
+        "selectedEntry":override,"entrySelection":"operator-selected-entry" if override else "automatic",
+        "repo": repo, "revision": rev, "archiveSha256": digest,
+        "trialSha256": hash_path(receipt_path), "trialRunnerSha256": runner,
+        "seedEntry": entry, "seedNativeResult": expected, "seedSurface": bound_surface, "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
+    }
+    return snap, entry, seed, expected, provenance
+
+
+@contextmanager
+def session(browser, snapshot, entry):
+    from playwright.sync_api import Error
+    ctx = browser.new_context(viewport={"width": W, "height": H}, locale="en-US",
+                              accept_downloads=False, permissions=[], service_workers="block",
+                              device_scale_factor=1, ignore_https_errors=False)
+    page_name = entry.rsplit("/", 1)[-1]
+    intercepted = Counter()
+    doc_served = False
+    count, served = 0, 0
+    try:
+        def serve(route):
+            nonlocal doc_served, count, served
+            req = route.request
+            count += 1
+            try:
+                u = urlsplit(req.url)
+                rel = unquote(u.path).lstrip("/") or page_name
+                if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
+                        or count > 160 or served >= 18_000_000
+                        or (req.resource_type == "document" and (doc_served or rel != page_name))
+                        or req.resource_type not in ("document", "script", "stylesheet", "image", "font", "other")
+                        or not (p := snapshot.asset(entry, rel))):
+                    intercepted["blocked_" + req.resource_type] += 1
+                    return route.abort()
+                if req.resource_type == "document":
+                    doc_served = True
+                b = snapshot.read(p,entry)
+                if served + len(b) > 18_000_000:
+                    intercepted["blocked_byte_budget"] += 1
+                    return route.abort()
+                served += len(b)
+                intercepted["served"] += 1
+                return route.fulfill(status=200, content_type=snapshot.content_type(p,entry),
+                                     headers=gate.HEADERS, body=b)
+            except Exception:
+                intercepted["asset_error"] += 1
+                try:
+                    route.abort()
+                except Error:
+                    pass
+        if not hasattr(ctx, "route_web_socket"):
+            raise Stop("startup", "browser_websocket_guard_unavailable")
+        ctx.route("**/*", serve)
+        ctx.route_web_socket("**/*", lambda socket: socket.close())
+        page = ctx.new_page()
+        def allow_same_document_once():
+            nonlocal doc_served
+            doc_served=False
+        gate.install_reopen(page,gate.ORIGIN+"/"+quote(page_name),allow_same_document_once)
+        ctx.on("page", lambda p: p.close() if p != page else None)
+        page.on("dialog", lambda d: d.dismiss())
+        page.on("pageerror", lambda _: intercepted.update(["page_error"]))
+        page.set_default_timeout(1900)
+        try:
+            page.goto(gate.ORIGIN + "/" + quote(page_name), wait_until="domcontentloaded", timeout=7000)
+            page.wait_for_timeout(360)
+            page.locator("body").wait_for(state="visible", timeout=2500)
+        except Error:
+            raise Stop("startup", "document_unavailable") from None
+        try:gate.verify_document(page)
+        except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
+        gate.observed(page)
+        gate.markdown_drop_rows(page)
+        yield page, intercepted
+    finally:
+        ctx.close()
+
+
+def controls(page):
+    gate.observed(page)
+    return gate.available_controls(page)
+
+
+def matches(row, spec):
+    marked_drop=spec.get("op")=="drop_markup" and spec.get("dropKey") and row.get("dropKey")==spec["dropKey"]
+    if row.get("label") != spec.get("label") or not marked_drop and gate.DENY.search(row["label"]+" "+row["hint"]):
+        return False
+    if bool(row.get("form"))!=bool(spec.get("formKey")):
+        return False
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey"):
+        if spec.get(name) and row.get(name) != spec[name]:
+            return False
+    return True
+
+
+def restore_step(page, spec):
+    current = controls(page)
+    viable = [r for r in current if matches(r, spec)]
+    if not viable:
+        raise Stop("action", "previously_verified_control_no_longer_visible")
+    exact = [r for r in viable if r["i"] == spec.get("index")]
+    if exact:
+        row = exact[0]
+    elif len(viable) == 1:
+        row = viable[0]
+    else:
+        raise Stop("action", "ambiguous_live_control")
+    op, probe = spec["op"], spec["probe"]
+    typ, tag = row["type"], row["tag"]
+    if spec.get("collectionKey") or spec.get("inventoryQuantity"):
+        try:row=gate.authorize_inventory_step(page,row,op,probe,spec)
+        except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
+        allowed=True
+    elif row.get("form"):
+        try:gate.authorize_form_step(page,row,op,probe)
+        except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
+        allowed=True
+    elif op=="drop_markup":
+        from tools.markup_proof import SAMPLES
+        allowed=bool(spec.get("dropKey")) and row.get("dropKey")==spec["dropKey"] and probe in SAMPLES
+    elif op=="fill_markup":
+        from tools.markup_proof import samples_for
+        allowed=bool(spec.get("markupId")) and row.get("markupId")==spec["markupId"] and probe in samples_for(row)
+    elif op == "ink":
+        from tools.ink_surface import VALUES
+        allowed=bool(row.get("inkKey")) and tag=="canvas" and probe in VALUES
+    elif op == "click":
+        allowed = bool(gate.CLICK.search(row["label"])) and (typ == "button" or not row["form"] and tag != "input")
+        allowed = (allowed and not probe) or gate.route_allowed(row,"click",probe)
+    elif op == "choose":
+        allowed=gate.option_ok(row,probe)
+    elif op == "paste_sample":
+        allowed=probe in gate.local_samples.text_samples(row)
+    elif op == "choose_sample":
+        allowed=row.get("samplePicker") and probe in row.get("sampleKeys",[])
+    elif op == "seedfile":
+        allowed=probe in gate.demo_inputs.files_for(row)
+    elif op == "enter":
+        allowed=tag=="input" and typ in ("text","search") and not row.get("form") and probe=="Enter" and (bool(gate.NATIVE_ENTER.search(row["label"]+" "+row["hint"])) or gate.route_allowed(row,"enter",probe))
+    elif op == "adjust":
+        allowed = tag == "input" and typ == "range" and probe in ("ArrowLeft", "ArrowRight", "Home", "End")
+    elif op == "toggle":
+        allowed = tag == "input" and typ in ("checkbox","radio") and probe in ("on","off") and (typ != "radio" or probe == "on")
+    elif op == "select":
+        allowed = tag == "select" and bool(re.fullmatch(r"[\w .-]{1,48}", probe))
+        allowed = allowed and any(o["value"] == probe and not o["disabled"] and
+                                  not gate.DENY.search(o["label"] + " " + o["value"]) for o in row["opts"])
+    elif op == "fill":
+        if tag not in ("input", "textarea"):
+            allowed = False
+        else:
+            allowed = probe in gate.demo_inputs.fill_options(row) or gate.route_allowed(row,"fill",probe)
+    else:
+        allowed = False
+    if not allowed or gate.SECRET.search(probe):
+        raise Stop("action", "action_not_in_offline_native_policy")
+    return row, gate.actual_locator(page,row)
+
+
+def to_specs(plan):
+    return gate.label_rows(plan)
+
+def checked_specs(group):
+    if not isinstance(group, list) or not 1 <= len(group) <= 6:
+        raise Stop("input", "invalid_seed_action_group")
+    for s in group:
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100) or
+                not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
+                not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup")):
+            raise Stop("input", "invalid_seed_native_action")
+    return group
+
+
+def shot(page):
+    gate.observed(page)
+    return time.monotonic(), page.screenshot(type="jpeg", quality=94, caret="hide", timeout=3500)
+
+
+def one_group(page, specs, negative=False, need_frames=True):
+    from playwright.sync_api import Error
+    old = gate.observed(page)
+    surfaces = [gate.surface_samples(page)]
+    frames = [shot(page)] if need_frames else []
+    began = time.monotonic()
+    actions = []
+    live = []
+    native_drop=None
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"]=="drop_markup" for s in specs))
+    try:
+        for i, s in enumerate(specs):
+            row, el = restore_step(page, s)
+            act = time.monotonic()
+            if negative and i == len(specs) - 1:
+                try:gate.hover_action(page,row,el,s["op"],s["probe"])
+                except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+            else:
+                try:delivered=gate.apply_action(page,row,el,s["op"],s["probe"])
+                except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+                if s["op"]=="drop_markup":native_drop=delivered
+            page.wait_for_timeout(105)
+            gate.observed(page)
+            bounds=row.get("box",[])
+            hit=None
+            if isinstance(bounds,(list,tuple)) and len(bounds)==4:
+                x,y,w,h=bounds
+                if 0<=x<x+w<=gate.W+.5 and 0<=y<y+h<=gate.H+.5:
+                    hit=[(x+w*.5)/gate.W,(y+h*.5)/gate.H,w/gate.W,h/gate.H]
+            actions.append({"op":s["op"],"label":s["label"],"probe":s["probe"],"at":act,
+                            "setupOnly":i!=len(specs)-1,"nativeControlROI":hit})
+            if need_frames and i != len(specs) - 1:
+                frames.append(shot(page))
+            live.append({"row": row, "op": s["op"], "value": s["probe"]})
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(385)
+        now = gate.observed(page)
+        surfaces.append(gate.surface_samples(page))
+        if need_frames:
+            frames.append(shot(page))
+        page.wait_for_timeout(410)
+        final = gate.observed(page)
+        surfaces.append(gate.surface_samples(page))
+        if need_frames:
+            frames.append(shot(page))
+    except Error:
+        raise Stop("action", "native_action_could_not_complete") from None
+    finally:
+        remote_form_attempt=end_form_watch()
+    if remote_form_attempt:raise Stop("action","local_form_attempted_service_or_navigation")
+    return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
+            "begin": began, "end": time.monotonic(),"nativeDrop":native_drop}
+
+
+def outcome_text(run, when=-1):
+    return {v for v, _ in run["visible"][when]}
+
+
+def shows(run, index, milestone):
+    surface = milestone.get("surface")
+    if not surface:
+        return milestone["text"] in outcome_text(run, index)
+    if surface.get('kind')=='ink-canvas':
+        from tools.ink_surface import state_matches
+        return state_matches(run['surfaces'][index],surface)
+    return gate.state_for(run["surfaces"][index],surface) == surface["afterSig"]
+
+
+def result_layout(run, checked, text):
+    if checked.get("surface"):
+        region = checked.get("targetROI") or checked.get("resultROI")
+        if not isinstance(region,(list,tuple)) or len(region)!=4:
+            raise Stop("result","missing_native_graphic_region")
+        return list(region)
+    return logical_roi(run,text)
+
+
+def named_object_link(run,prior):
+    # Link real operations across different screen regions only when the prior
+    # creation introduced the unique, accessible native control for this object.
+    if not prior or not shows(run,0,prior) or len(run.get('plan',[]))!=1:return None
+    live=run['plan'][0];row=live['row']
+    if live['op'] not in ('toggle','select','adjust') or row.get('tag') not in ('input','select'):return None
+    ops=prior.get('specs') or [];before=prior.get('beforeControls');after=prior.get('after_controls')
+    if not isinstance(before,list) or not isinstance(after,list) or len(ops)<2 or not any(x['op'] in ('enter','click') for x in ops):return None
+    names=[x['probe'] for x in ops if x['op']=='fill' and re.fullmatch(r'[A-Za-z][A-Za-z0-9 -]{5,60}',x['probe']) and ' ' in x['probe']]
+    for name in names:
+        contains=lambda r: bool(re.search(r'(?<![\w-])'+re.escape(name)+r'(?![\w-])',r.get('label',''),re.I))
+        ident=lambda r: tuple(r.get(k,'') for k in ('tag','type','id','label'))
+        if contains(row) and not any(contains(r) for r in before) and sum(ident(row)==ident(r) for r in after)==1:
+            return 'newly_created_named_objects_own_native_control'
+    return None
+
+def continuity(run, prior, region, text, surface=None):
+    if prior is None:
+        return "pinned_verified_seed"
+    if surface or prior.get("surface"):
+        old = prior.get("surface") or {}
+        if ((surface or {}).get("kind")=="ink-canvas" or old.get("kind")=="ink-canvas"):
+            if ((surface or {}).get("kind")==old.get("kind")=="ink-canvas"
+                    and old.get("key")==surface.get("key") and old.get("inkPath")!=surface.get("inkPath") and shows(run,0,prior)):
+                from tools.ink_surface import mark_at
+                keep=mark_at(run["surfaces"][0],old)
+                if keep and all(mark_at(run["surfaces"][i],old)==keep for i in (1,-1)):
+                    return "second_stroke_on_same_canvas_preserved_first_stroke"
+            return None
+        if ((surface or {}).get("kind")==old.get("kind")=="inventory" and
+            old.get("key")==surface.get("key") and old.get("afterSig")==surface.get("beforeSig") and
+            surface.get("afterSig")!=surface.get("beforeSig") and shows(run,0,prior)):
+            return "same_native_inventory_item_count_changed"
+        if (surface and old.get("key")==surface.get("key") and old.get("kind")==surface.get("kind")
+                and old.get("afterSig")==surface.get("beforeSig") and surface.get("beforeSig")!=surface.get("afterSig")
+                and shows(run,0,prior)):
+            return "same_native_component_continues_prior_verified_state"
+        return named_object_link(run,prior)
+    return linked(outcome_text(run,0),prior["roi"],region,text,prior["text"]) or named_object_link(run,prior)
+
+
+def reapply(page, milestones, frames=False):
+    for m in milestones:
+        bio = one_group(page, m["specs"], need_frames=frames)
+        if not shows(bio,1,m) or not shows(bio,-1,m) or shows(bio,0,m):
+            raise Stop("result", "verified_prefix_did_not_replay")
+    return controls(page)
+
+
+def logical_roi(run, text):
+    rects = [r for t, r in run["visible"][-1] if t == text]
+    if not rects:
+        raise Stop("result", "verified_result_text_no_longer_visible")
+    x, y, w, h = max(rects, key=lambda r: r[2] * r[3])
+    return [(x + w/2)/W, (y + h/2)/H, w/W, h/H]
+
+
+def linked(before, previous, result_roi, updated, old_text):
+    if previous is None:
+        return "pinned_verified_seed"
+    if old_text == updated or old_text not in before:
+        return None
+    x, y, w, h = previous
+    u, v, b, a = result_roi
+    if abs(x-u) <= max(.12, (w+b)/2+.035) and abs(y-v) <= max(.10, (h+a)/2+.04):
+        return "same_visible_result_region_from_previous_state"
+    return None
+
+
+def attempt(browser, snapshot, entry, prefix, specs, required=None):
+    runs = []
+    candidates = None
+    for mode in (True, False, False):
+        with session(browser, snapshot, entry) as (p, requests):
+            reapply(p, prefix)
+            sample = one_group(p, specs, negative=mode)
+            sample["routing"] = dict(requests)
+            runs.append(sample)
+            if not mode:
+                candidates = controls(p)
+                candidate_form_routes=gate.native_form_plans(p,candidates)
+                if gate.inventory_actions(sample["plan"]):
+                    candidate_form_routes=gate.inventory_quantity_plans(p,candidates)+candidate_form_routes
+                    sample["inventoryRetained"]=gate.inventory_retained(p,sample["plan"])
+                    sample["retained"]=[];sample["alternate"]=None
+                else:
+                    sample["retained"]=gate.retention_if_needed(p,sample["surfaces"],sample["plan"])
+                    sample["alternate"]=gate.alternate_fields(p,sample["plan"]) if not sample["retained"] else None
+    control, real, replay = runs
+    older=(prefix[-1].get("surface") or {}) if prefix else {}
+    observed, count = gate.verify(control, real, replay, real["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None)
+    if not observed:
+        raise Stop("result", "step_has_no_repeatable_non_echo_result_" + str(count))
+    expected = set(required) if required is not None else set(observed["matched"])
+    choices=[v for v in observed["matched"] if v in expected]
+    if not choices:
+        raise Stop("result", "initial_trial_result_did_not_replay")
+    surface=observed.get("surface");last=prefix[-1] if prefix else None
+    for text in choices:
+        roi=result_layout(real,observed,text)
+        linkage=continuity(real,last,roi,text,surface)
+        if linkage and (not last or continuity(replay,last,roi,text,surface)):break
+    else:raise Stop("result", "new_state_not_linked_to_previous_visible_outcome")
+    return {"specs": specs, "text": text, "surface": surface, "roi": roi, "effect": observed["region"],
+            "pixels": observed["pixels"], "linkage": linkage, "control": control,
+            "replica": replay["frames"][-1][1], "independentPositiveRun": replay,
+            "inventoryRetainedPair": [real.get("inventoryRetained"),replay.get("inventoryRetained")],
+            "retainedPair": [real.get("retained",[]),replay.get("retained",[])], "alternatePair":[real.get("alternate"),replay.get("alternate")], "after_controls": candidates, "after_form_plans":candidate_form_routes, "routing": [r["routing"] for r in runs]}
+
+
+def signature(specs):
+    return tuple((s["op"], s["label"], s["probe"]) for s in specs)
+
+
+def next_plans(available, prefix, seed_before, avoid=(), forms=()):
+    initial={(p.get("tag"),p.get("type"),p.get("id"),p.get("label")) for p in seed_before}
+    values=[s["probe"].strip().casefold() for s in prefix[-1]["specs"] if s["op"]=="fill" and len(s["probe"].strip())>=4]
+    def target_priority(q):
+        label=q.get("label","").casefold()
+        direct=any(v in label for v in values)
+        new=(q.get("tag"),q.get("type"),q.get("id"),q.get("label")) not in initial
+        return (not direct,not new,q["i"])
+    ordered=sorted(available,key=target_priority)
+    schedule = [to_specs(p) for p in [*forms,*gate.plans(ordered)]]
+    def was_tried(p):return (tuple(s["op"] for s in p),p[-1]["label"]) in avoid
+    schedule = [p for p in schedule if not was_tried(p)]
+    known = {s["label"] for s in seed_before}
+    prior = {signature(p["specs"]) for p in prefix}
+    seed_label = prefix[-1]["specs"][-1]["label"]
+    # New state controls first, then re-use the same transformation on a
+    # different generic value, then alternatives. Stable UI order breaks ties.
+    def rank(plan):
+        last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
+        if ((prefix[-1].get("surface") or {}).get("kind")=="ink-canvas" and len(plan)==1
+                and last["op"]=="ink" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -6
+        if (prefix[-1].get("surface") or {}).get("evidence")=="known_synthetic_rows_with_native_cell_pixels" and re.search(r"filter|search|sort|筛选|过滤|搜索|排序",last["label"],re.I) and last["op"] in ("fill","select","click"):return -4
+        if (prefix[-1].get("surface") or {}).get("kind")=="native-field" and len(plan)==1 and last["op"]=="fill" and last["label"]==seed_label:return -2
+        if values and any(v in last["label"].casefold() for v in values) and last["op"] in ("click","toggle","select","adjust"):return -1
+        if last["label"] not in known and last["op"] in ("click","toggle","select","adjust"):
+            return 0
+        if len(plan) > 1 and last["label"] == seed_label:
+            return 1
+        if last["op"] == "click":
+            return 2
+        if last["op"] == "select":
+            return 3
+        if len(plan) > 1:
+            return 4
+        return 5
+    choices = [p for p in schedule if signature(p) not in prior]
+    unique = {}
+    for p in sorted(choices, key=rank):
+        unique.setdefault(signature(p), p)
+    best=list(unique.values())[:4]
+    # A real repeated control may transform an existing state again. It cannot
+    # count unless distinct output and the same causal component are certified.
+    repeat=next((p for p in schedule if signature(p)==signature(prefix[-1]["specs"])),None)
+    if repeat and any(s["op"]=="adjust" for s in repeat):best.append(repeat)
+    elif len(unique)>4:best.append(list(unique.values())[4])
+    return best
+
+
+class Continuity:
+    """Timestamp actual Chromium rasters. No repeated source films or synthesized frames."""
+    def __init__(self, page):
+        self.page = page
+        self.cdp = None
+        self.native = []
+        self.issues = []
+        self.last = 0.
+
+    def __enter__(self):
+        from playwright.sync_api import Error
+        try:
+            self.cdp = self.page.context.new_cdp_session(self.page)
+            def frame(event):
+                try:
+                    got = time.monotonic()
+                    if got - self.last >= .032 and len(self.native) < 100:
+                        # Width/height are verified before writing any evidence.
+                        self.native.append((got, base64.b64decode(event["data"])))
+                        self.last = got
+                finally:
+                    try:
+                        self.cdp.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]})
+                    except Error:
+                        pass
+            self.cdp.on("Page.screencastFrame", frame)
+            self.cdp.send("Page.startScreencast", dict(format="jpeg", quality=92,
+                        maxWidth=W, maxHeight=H, everyNthFrame=1))
+        except Error:
+            self.issues.append("cdp_screencast_unavailable")
+        return self
+
+    def __exit__(self, *ignored):
+        if self.cdp is not None:
+            from playwright.sync_api import Error
+            try:
+                self.cdp.send("Page.stopScreencast")
+            except Error:
+                self.issues.append("cdp_screencast_stop_unavailable")
+
+
+def final_capture(browser, snapshot, entry, prefix):
+    saved = []
+    failed = None
+    with session(browser, snapshot, entry) as (p, requests):
+        with Continuity(p) as recording:
+            for m in prefix:
+                try:
+                    actual = one_group(p, m["specs"])
+                    if not shows(actual,1,m) or not shows(actual,-1,m) or shows(actual,0,m):
+                        raise Stop("result", "recording_did_not_reproduce_verified_business_result")
+                    # Independent re-open witnesses never enter the continuous recording.
+                    ra,rb=m.get("retainedPair",([],[]))
+                    aa,ab=m.get("alternatePair",(None,None))
+                    older=(saved[-1].get("surface") or {}) if saved else {}
+                    replica=m.get("independentPositiveRun")
+                    if not isinstance(replica,dict) or replica is actual:
+                        raise Stop("capture","independent_positive_recording_witness_missing")
+                    wa,wb=m.get("inventoryRetainedPair",(None,None))
+                    # The final live camera is matched against a distinct
+                    # positive replay, never a second copy of its own frames.
+                    # Independent re-open witnesses stay outside the film.
+                    check, _ = gate.verify(m["control"],dict(actual,retained=ra,alternate=aa,inventoryRetained=wa),
+                                          dict(replica,retained=rb,alternate=ab,inventoryRetained=wb),
+                                          actual["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None)
+                    if not check or m["text"] not in check["matched"]:
+                        raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
+                    layout = result_layout(actual,check,m["text"])
+                    last_m = saved[-1] if saved else None
+                    relationship = continuity(actual,last_m,layout,m["text"],check.get("surface"))
+                    if not relationship:
+                        raise Stop("result", "recording_lost_previous_state_link")
+                    saved.append({**m, "actual": actual, "roi": layout, "effect": check["region"],
+                                  "pixels": check["pixels"], "linkage": relationship})
+                except (Stop, gate.Rejection) as why:
+                    failed = {"stage": why.stage, "reason": why.reason}
+                    break
+        routing = dict(requests)
+    return saved, recording.native, recording.issues, failed, routing
+
+
+def image_write(p, data):
+    try:gate.media_budget.enough_for(p.parent,len(data)+20000)
+    except ValueError:raise Stop("capture","c_disk_reserve_prevented_extra_native_image") from None
+    with p.open("xb") as f:
+        f.write(data)
+    return {"file": p.name, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def before_value(run,roi):
+    # Record only an existing visible text node in the same native result area.
+    # Always leave the state unknown rather than borrowing a neighboring title.
+    cx,cy,w,h=roi;x0,y0,x1,y1=cx-w/2,cy-h/2,cx+w/2,cy+h/2
+    found=[]
+    for text,box in run["visible"][0]:
+        x,y,r,b=box[0]/W,box[1]/H,box[2]/W,box[3]/H
+        if not 1<len(text)<125 or gate.SECRET.search(text):continue
+        area=max(0,min(x1,x+r)-max(x0,x))*max(0,min(y1,y+b)-max(y0,y))
+        overlap=area/max(.000001,min(w*h,r*b))
+        if overlap>=.64 and abs(y+b/2-cy)<max(.05, .55*(h+b)):found.append((overlap,-abs(y+b/2-cy),text))
+    return max(found)[-1] if found else None
+
+def control_roi(row):
+    x, y, w, h = row["box"]
+    return [(x + w/2)/W, (y + h/2)/H, w/W, h/H]
+
+
+def emit(out, steps, native, report):
+    from PIL import Image
+    if not steps:
+        return
+    explicit = {t: (t, data, "screenshot") for m in steps for t, data in m["actual"]["frames"]}
+    origin, stop = min(explicit), max(explicit)
+    def sec(t):
+        return round(max(0., t - origin), 6)
+    merged = dict(explicit)
+    for t, img in native:
+        if len(merged) >= 135:
+            break
+        if origin + .018 < t < stop - .018 and not any(abs(t-s) < .01 for s in explicit):
+            with Image.open(io.BytesIO(img)) as picture:
+                if picture.size != (W, H):
+                    continue
+            merged[t] = (t, img, "cdp")
+    frames = [merged[t] for t in sorted(merged)]
+    if not (1 < len(frames) <= 135 and sum(len(buf) for _, buf, _ in frames) <= 28 * 1024**2
+            and all(len(buf) <= 3_500_000 for _, buf, _ in frames)):
+        raise Stop("result", "continuous_clip_over_local_media_budget")
+    lookup = {stamp: i for i, (stamp, _, _) in enumerate(frames)}
+    filename = "take00.clip"
+    media = out / filename
+    # All frames are already in memory: reserve true bytes for the evidence and
+    # replays before the first byte is published. Do not lower content gates.
+    extra=sum(len(m['control']['frames'][-1][1])+len(m['replica']) for m in steps)
+    try:gate.media_budget.enough_for(out,sum(len(buf) for _,buf,_ in frames)+extra+len(steps[-1]['actual']['frames'][-1][1])+300000)
+    except ValueError:raise Stop("capture","c_disk_reserve_prevented_evidence_bundle") from None
+    with zipfile.ZipFile(media, "x", compression=zipfile.ZIP_STORED) as z:
+        for i, (_, data, _) in enumerate(frames):
+            z.writestr(f"{i}.jpg", data)
+    source = hash_path(media)
+    report["clip"] = {
+        "file": filename, "sha256": source,
+        "times": [round((t-origin)/(stop-origin), 7) for t, _, _ in frames],
+        "seconds": [sec(t) for t, _, _ in frames],
+        "frameSources": [s for _, _, s in frames],
+        "totalNativeIntermediateFrames": sum(k == "cdp" for _, _, k in frames),
+    }
+    report["steps"] = []
+    for i, m in enumerate(steps):
+        a = m["actual"]
+        begin, end = a["frames"][0][0], a["frames"][-1][0]
+        primary_action = a["actions"][-1]["at"]
+        region = control_roi(a["plan"][-1]["row"])
+        control = image_write(out / ("control-step%02d.jpg" % i), m["control"]["frames"][-1][1])
+        replay = image_write(out / ("replay-step%02d.jpg" % i), m["replica"])
+        report["steps"].append({
+            "id": i, "demoInputs": [gate.local_samples.dataset(act["probe"])["identity"] for act in a["actions"] if act["op"] in gate.SAMPLE_OPS], "actions": [{k:v for k,v in a1.items() if k != "at"} | {"atSec": sec(a1["at"])}
+                                  for a1 in a["actions"]],
+            "beginSec": sec(begin), "actionSec": sec(primary_action),
+            "firstResultSec": sec(a["frames"][-2][0]), "resultSec": sec(end), "endSec": sec(end),
+            "beginFrameIndex": lookup[begin], "resultFrameIndex": lookup[end], "endFrameIndex": lookup[end],
+            "control": region, "point": region[:2], "resultROI": m["roi"], "effect": m["effect"],
+            "visibleBefore": before_value(a,m["roi"]) if not m.get("surface") else (m["surface"].get("before") or {}).get("value") if m["surface"].get("kind")=="native-field" else None, "visibleResult": m["text"], "resultKind": (m.get("surface") or {}).get("kind","native-text"),
+            "resultIsLiteralText": not bool(m.get("surface")) or (m.get("surface") or {}).get("literalText") is True, "surface": m.get("surface"), "pixels": m["pixels"], "linkage": m["linkage"],
+            "rawCDPFrames": sum(begin < t < end and k == "cdp" for t, _, k in frames),
+            "proof": {"independentReplays": 2, "negativeHoverFocusDidNotProduceResult": True,
+                      "controlFrame": control, "replayFrame": replay, "routing": m["routing"], "separateReopenWitnesses":sum(bool(v) for v in m.get("inventoryRetainedPair",[])) if (m.get("surface") or {}).get("kind")=="inventory" else sum(bool(v) for v in m.get("retainedPair",[])),
+                        "separateLiveReplayMatchedContinuousTake":True, "separateCounterfactualProbes":sum(bool(v) for v in m.get("alternatePair",[])) if (m.get("surface") or {}).get("kind")=="native-field" else 0},
+        })
+    report.update(sameSession=True)
+    last = report["steps"][-1]
+    last_buf = steps[-1]["actual"]["frames"][-1][1]
+    report["resultFrame"] = {
+        **image_write(out / "native-result.jpg", last_buf), "index": last["resultFrameIndex"],
+        "visibleResult": last["visibleResult"], "resultROI": last["resultROI"],
+    }
+    first = report["steps"][0]
+    row = {"id": 0, "file": filename, "times": report["clip"]["times"], "hash": source,
+           "point": first["point"], "control": first["control"], "effect": last["effect"],
+           "op": first["actions"][-1]["op"], "kind": "single-browser-narrative",
+           "label": first["actions"][-1]["label"], "value": first["actions"][-1]["probe"],
+           "pixels": last["pixels"], "purpose": "One native browser flow with observed results",
+           "proved": True, "before": "", "after": last["visibleResult"], "change": last["visibleResult"],
+           "sameSession": True}
+    gate.json_put(out / "takes.json", [row])
+
+
+def status(doc, stage, reason, state="failed"):
+    doc.update(status=state, failureStage=stage, reason=reason)
+
+
+def blank(did):
+    return {"schema": SCHEMA, "id": did, "status": "failed", "failureStage": "input",
+            "reason": "not_started", "sameSession": False, "filmPass": False,
+            "narrativeRunnerSha256": hash_path(Path(__file__).resolve()), "steps": [], "experiments": [],
+            "startedAt": gate.timestamp()}
+
+
+def build(did, archive, out, report):
+    from playwright.sync_api import Error, sync_playwright
+    if archive.stat().st_size > 96_000_000:
+        raise Stop("input", "archive_byte_budget_exceeded")
+    deadline = time.monotonic() + 92
+    with archive.open("rb") as stream:
+        snap, entry, seed, expected, provenance = bind(did, stream)
+        seed = checked_specs(seed)
+        report.update(provenance)
+        try:
+            with sync_playwright() as pw:
+                try:
+                    browser = pw.chromium.launch(channel="msedge", headless=True, chromium_sandbox=True,
+                                                 timeout=14_000, args=list(BROWSER_ARGS))
+                except Error:
+                    raise Stop("startup", "edge_sandbox_unavailable") from None
+                try:
+                    report["browser"] = {"version": browser.version, "sandboxRequested": True,
+                                         "archiveRoutingOnly": True}
+                    with session(browser, snap, entry) as (p, _):
+                        before = controls(p)
+                    first = attempt(browser, snap, entry, [], seed, required=expected)
+                    invariant=("key","kind","beforeSig","afterSig")
+                    recorded_seed=provenance.get("seedSurface") or {}
+                    fresh_seed=first.get("surface") or {}
+                    if recorded_seed.get("kind")=="ink-canvas" or fresh_seed.get("kind")=="ink-canvas":
+                        from tools.ink_surface import compatible
+                        if not compatible(recorded_seed,fresh_seed):
+                            raise Stop("result","replayed_drawing_seed_changed_shape_or_color")
+                    elif any(fresh_seed.get(k)!=recorded_seed.get(k) for k in invariant):
+                        raise Stop("result","recording_seed_component_or_state_identity_changed")
+                    first['beforeControls']=before
+                    milestones = [first]
+                    report["experiments"].append({"stage": "seed", "ok": True, "visibleResult": first["text"]})
+                    avoided=set();hashed=[]
+                    if out.name!="narrative":
+                        eligible=[out.parent/"narrative"]+sorted(out.parent.glob("narrative-attempt-*"))
+                        for former in eligible:
+                            if former==out or not re.fullmatch(r"narrative(?:-attempt-[0-9a-f]{12})?",former.name):continue
+                            last_file=former/"narrative.json"
+                            if not last_file.is_file():continue
+                            old=read_json(last_file)
+                            if old.get("repo")!=report["repo"] or old.get("archiveSha256")!=report["archiveSha256"] or old.get("trialSha256")!=report["trialSha256"]:continue
+                            hashed.append(hash_path(last_file))
+                            for e in old.get("experiments",[])[:15]:
+                                if e.get("ok") is False and e.get("stage")=="result" and isinstance(e.get("opSequence"),list):avoided.add((tuple(e["opSequence"]),e.get("target")))
+                    report["recovery"]={"captureDirectory":out.name,"previousReceiptSha256":hashed[:3],"previouslyFailedAttemptsExcluded":len(avoided),"oldFramesSplicedIntoNewSession":False}
+                    candidates = next_plans(first["after_controls"], milestones, before,avoided,first["after_form_plans"])
+                    for specs in candidates:
+                        if time.monotonic() > deadline - 16:
+                            break
+                        test = {"opSequence": [s["op"] for s in specs], "target": specs[-1]["label"]}
+                        report["experiments"].append(test)
+                        try:
+                            m = attempt(browser, snap, entry, milestones, specs)
+                        except (Stop, gate.Rejection) as err:
+                            test.update(ok=False, stage=err.stage, reason=err.reason)
+                            continue
+                        except Error:
+                            test.update(ok=False, stage="startup", reason="browser_session_interrupted")
+                            continue
+                        milestones.append(m)
+                        test.update(ok=True, stage="result", visibleResult=m["text"])
+                        break
+                    if len(milestones)==1:
+                        failed=avoided|{(tuple(z.get("opSequence") or []),z.get("target")) for z in report["experiments"] if z.get("ok") is False}
+                        report["safeUntriedFollowups"]=len(next_plans(first["after_controls"],milestones,before,failed,first["after_form_plans"]))
+                    else:report["safeUntriedFollowups"]=0
+                    done, cdp, issues, err, routing = final_capture(browser, snap, entry, milestones)
+                    report.update(captureRouting=routing, captureWarnings=issues)
+                    emit(out, done, cdp, report)
+                    frames_ok = bool(done) and all(s["rawCDPFrames"] >= 1 for s in report["steps"])
+                    report["validation"] = {
+                        "recordedActionsKeptOneBrowserSession": bool(done),
+                        "twoDistinctLinkedResults": len(done) >= 2,
+                        "negativeMatchedForEveryMilestone": bool(done),
+                        "hasNativeIntermediateFramesForEveryMilestone": frames_ok,
+                        "approvedForFinalEncoder": len(done) >= 2 and frames_ok,
+                    }
+                    if len(done) == 2 and frames_ok:
+                        status(report, None, "two_linked_replay_verified_native_results", "verified")
+                    elif err:
+                        status(report, err["stage"], err["reason"], "partial" if done else "failed")
+                    elif not frames_ok:
+                        status(report, "capture", "continuous_native_intermediate_evidence_missing",
+                               "partial" if done else "failed")
+                    else:
+                        status(report, "result", "no_second_linked_replay_verified_result", "partial")
+                finally:
+                    browser.close()
+        finally:
+            snap.z.close()
+
+
+def worker(did, archive, out):
+    sys.path.insert(0, str(ROOT / ".runtime"))
+    report = blank(did)
+    try:
+        build(did, archive, out, report)
+    except (Stop, gate.Rejection) as x:
+        status(report, x.stage, x.reason, "partial" if report["steps"] else "failed")
+    except zipfile.BadZipFile:
+        status(report, "input", "invalid_zip")
+    except ImportError:
+        status(report, "startup", "local_browser_runtime_dependencies_missing")
+    except Exception as x:
+        status(report, "capture", "internal_" + type(x).__name__, "partial" if report["steps"] else "failed")
+    report["finishedAt"] = gate.timestamp()
+    gate.json_put(out / "narrative.json", report)
+    return int(report["status"] != "verified")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--diagnosis-id", "--run-id", dest="did", required=True)
+    p.add_argument("--archive", required=True)
+    p.add_argument("--capture-name",default="narrative")
+    p.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,43}[a-z0-9])?", a.did) or a.did == "input":
+        p.error("expected a local offline trial receipt identifier")
+    archive = Path(os.path.abspath(a.archive))
+    main_root = gate.job_storage.job_dir(a.did,new=True)
+    if not re.fullmatch(r"narrative(?:-attempt-[0-9a-f]{12})?",a.capture_name):p.error("unrecognized capture folder")
+    out = main_root / a.capture_name
+    if (not gate.inside(out, main_root) or not gate.job_storage.allowed_job(main_root,a.did) or not main_root.is_dir() or
+            not gate.job_storage.allowed_archive(archive) or
+            archive.suffix.lower() != ".zip" or not archive.is_file()):
+        p.error("expected a run directory and verified non-linked ZIP within the isolated workbench")
+    if os.name != "nt":
+        p.error("validated platform is Windows Edge")
+    if a.worker:
+        if not out.is_dir() or (out / "narrative.json").exists() or not gate.owned_worker_env(out):
+            p.error("worker must have its reserved empty output directory")
+        return worker(a.did, archive, out)
+    try:gate.media_budget.enough_for(ROOT,gate.media_budget.media_headroom())
+    except (ValueError,OSError):p.error("preserving local system/rendering disk reserves")
+    try:
+        out.mkdir(exist_ok=False)
+    except FileExistsError:
+        p.error("narrative already exists; use a new immutable diagnosis ID for a new trial")
+    scratch = gate.media_budget.workspace(out)
+    use = {"SYSTEMROOT", "WINDIR", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMSPEC",
+           "PATHEXT", "NUMBER_OF_PROCESSORS", "OS", "PROCESSOR_ARCHITECTURE"}
+    env = {k: v for k, v in os.environ.items() if k.upper() in use}
+    for k in ("TEMP", "TMP", "TMPDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+        env[k] = str(scratch)
+    cmd = [sys.executable, "-ISB", str(Path(__file__).resolve()), "--worker",
+           "--diagnosis-id", a.did, "--archive", str(archive),"--capture-name",a.capture_name]
+    why = "trusted_worker_stopped"
+    try:
+        subprocess.run(cmd, cwd=ROOT, env=env, timeout=120, check=False, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        why = "trusted_worker_deadline"
+    result = out / "narrative.json"
+    if not result.is_file():
+        report = blank(a.did)
+        status(report, "capture", why)
+        report["finishedAt"] = gate.timestamp()
+        gate.json_put(result, report)
+    report = read_json(result)
+    print(json.dumps({k: report.get(k) for k in ("id", "status", "failureStage", "reason", "filmPass")}))
+    return int(report["status"] != "verified")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
