@@ -65,7 +65,7 @@ def match_object(ref,roi,dest):
 
 def scene_type(r):
     value=clean(r.get('value',''))
-    if r.get('op') in ('drag','ink') or r.get('resultKind') in ('svg','canvas','ink-canvas'):return 'shape'
+    if r.get('op') in ('drag','ink','pixel_grid') or r.get('resultKind') in ('svg','canvas','ink-canvas','native-pixel-grid'):return 'shape'
     if r.get("resultKind")=="markup-preview":return "paper"
     if r.get('resultKind') in ('list','inventory'):return 'collection' 
     if len(value)>9 and ('#' in value or bool(re.search('[\u3400-\u9fff]{6}',value))) and not re.search('[{}<>]',value):return 'paper'
@@ -247,6 +247,10 @@ class Director:
         at=[mix(a,b,switch) for a,b in zip(start,goal)]
         s0=max(lead_span,.73 if r['op'] in ('drag','ink') else .47)
         s1=clamp(gwidth+.21,.39,.61) if self.type!='shape' else clamp(gwidth+.16,.58,.92)
+        if r['op']=='pixel_grid' and (r.get('surface') or {}).get('kind')=='native-pixel-grid':
+            # Tighten only the real pixel canvas; the existing native ROI
+            # projection/decode gate still decides the minimum valid crop.
+            s0,s1=.38,.32
         if r.get("resultROI"):
             rw,rh=(identity or r["resultROI"])[2:];sw,sh=im.size
             # Wide result grids or tall drawings need a real wider lens, not a cropped proof.
@@ -271,7 +275,7 @@ class Director:
         self.last_map=(p,vbox)
         d=ImageDraw.Draw(visual)
         ring=(k-(clock['actionFrame']-2))/(.21*FPS) if clock else (u-.14)/.20
-        if 0<ring<1 and r['op'] not in ('ink','drop_markup') and r.get('mediaSource')!='operator_recording_matched_to_verified_step':
+        if 0<ring<1 and r['op'] not in ('ink','drop_markup','pixel_grid') and r.get('mediaSource')!='operator_recording_matched_to_verified_step':
             a=ring;sw,sh=im.size
             cx=(r['point'][0]*sw-vbox[0])*W/vbox[2];cy=(r['point'][1]*sh-vbox[1])*H/vbox[3]
             if 20<cx<W-20 and 20<cy<H-20:
