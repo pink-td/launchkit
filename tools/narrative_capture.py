@@ -222,7 +222,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate"):
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
             return False
@@ -282,7 +282,8 @@ def restore_step(page, spec):
         allowed=bool(spec.get("dropKey")) and row.get("dropKey")==spec["dropKey"] and probe in SAMPLES
     elif op=="fill_markup":
         from tools.markup_proof import samples_for
-        allowed=bool(spec.get("markupId")) and row.get("markupId")==spec["markupId"] and probe in samples_for(row)
+        allowed=(bool(spec.get("markupId")) and all(row.get(k)==spec.get(k)
+                  for k in ("markupId","markupBasis","markupPreviewId")) and probe in samples_for(row))
     elif op == "ink":
         from tools.ink_surface import VALUES
         allowed=bool(row.get("inkKey")) and tag=="canvas" and probe in VALUES
@@ -573,7 +574,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                                   quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                   calendar_prior=older if older.get("kind")=="native-calendar" else None)
     if not observed:
-        raise Stop("result", "step_has_no_repeatable_non_echo_result_" + str(count))
+        failure=gate.rejection_after_replay(*[dict(r,errors={"page_error":r.get("routing",{}).get("page_error",0)}) for r in (control,real,replay)])
+        raise Stop("result", failure or "step_has_no_repeatable_non_echo_result_" + str(count))
     expected = set(required) if required is not None else set(observed["matched"])
     choices=[v for v in observed["matched"] if v in expected]
     if not choices:

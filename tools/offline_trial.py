@@ -558,7 +558,11 @@ def available_controls(page):
         if row.get("tag")!="textarea" or row.get("form"):continue
         peers=[x for x in editors if isinstance(x.get("box"),list) and len(x["box"])==4 and
                max(abs(a-b) for a,b in zip(x["box"],row["box"]))<=2]
-        if len(peers)==1:row["markupId"]=peers[0]["id"]
+        if len(peers)==1:
+            editor=peers[0]
+            row["markupId"]=editor["id"]
+            if editor.get("basis")=="paired-live-preview":
+                row.update(markupBasis=editor["basis"],markupPreviewId=editor.get("previewId"))
     from tools.native_timer_proof import candidate_rows as timer_rows
     timers=timer_rows(page)
     # Let the time-based proof own these controls rather than accepting any
@@ -678,8 +682,10 @@ def apply_action(page,row,el,op,probe):
         if not row.get("markupId") or probe not in M.samples_for(row):
             raise Rejection("action","markup_editor_not_explicitly_identified")
         editors=M.candidates(page)
-        if sum(1 for x in editors if x.get("id")==row["markupId"])!=1:
-            raise Rejection("action","markup_editor_identity_changed")
+        current=[x for x in editors if x.get("id")==row["markupId"]]
+        if (len(current)!=1 or current[0].get("basis")!=row.get("markupBasis")
+                or current[0].get("previewId")!=row.get("markupPreviewId")):
+            raise Rejection("action","markup_editor_or_rendered_region_identity_changed")
         text=M.sample_text(probe)
         el.fill(text,timeout=1700)
         if el.input_value(timeout=900)!=text:raise Rejection("action","native_markup_sample_not_accepted")
@@ -771,7 +777,7 @@ def plans(rows):
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -938,6 +944,16 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
     if native:return native,int(fn)
     checked,pixels=verify_text(negative,one,two,plan)
     return checked,max(pixels,int(n),int(fn))
+def rejection_after_replay(negative,first,replay):
+    """Distinguish reproducible app errors from merely unverified effects."""
+    def page_errors(sample):
+        facts=sample.get("errors",{}) if isinstance(sample,dict) else {}
+        n=facts.get("page_error",0) if isinstance(facts,dict) else 0
+        return n if type(n) is int and 0<=n<=10000 else 0
+    if min(page_errors(first),page_errors(replay))>page_errors(negative):
+        return "action_raised_repeatable_preview_error"
+    return None
+
 def may_need_reopen(states,plan):
     if not states or not plan:return False
     lab=plan[-1].get('row',{}).get('label','')
@@ -1232,7 +1248,8 @@ def observe(browser, snapshot, entry, plan, mode):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")
                     authorize_form_step(page,live,p["op"],p["value"])
-                if p["op"]=="fill_markup" and (not c.get("markupId") or c.get("markupId")!=live.get("markupId")):
+                if p["op"]=="fill_markup" and (not c.get("markupId") or any(
+                        c.get(k)!=live.get(k) for k in ("markupId","markupBasis","markupPreviewId"))):
                     raise Rejection("action","markup_editor_identity_changed")
                 if p["op"]=="raster_scene" and any(live.get(k)!=c.get(k) for k in ("rasterKey","rasterRole","pickerKey")):
                     raise Rejection("action","native_raster_surface_or_control_changed")
@@ -1487,7 +1504,7 @@ def handle_browser(args, out, snapshot, report):
                     attempt.update(pixels=pixels, intercepted=[r["intercepted"] for r in (n, a, b)],
                                    errors=[r["errors"] for r in (n, a, b)])
                     if not check:
-                        attempt.update(reason="no_repeatable_visible_business_result")
+                        attempt.update(reason=rejection_after_replay(n,a,b) or "no_repeatable_visible_business_result")
                         if inventory_actions(plan):
                             attempt["knownSampleResultObservations"]=[
                                 [{"complete":q.get("complete") is True,"cards":len(q.get("cards",[]))}

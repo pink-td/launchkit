@@ -56,30 +56,65 @@ OBSERVE_JS = r'''
      const hit=document.elementFromPoint(x+w*f,y+h/2);return hit&&(hit===e||e.contains(hit));
    });
  };
- const out=[];
+ const out=[],eligible=[];
+ const risk=/password|secret|token|login|credential|payment|address|email|account/i;
  for(const e of els.slice(0,12)){
    if(e.disabled||e.readOnly||e.form||e.closest("form,[role=dialog],[aria-hidden=true],[hidden],[inert]"))continue;
    const name=[e.getAttribute("aria-label"),...Array.from(e.labels||[]).map(l=>l.textContent),e.placeholder,e.name,e.id].join(" ");
    const b=rect(e.getBoundingClientRect());
-   if(!/\bmarkdown\b|(?:^|[^a-z])md[-_ ]editor(?:$|[^a-z])/i.test(name)||
-      /password|secret|token|login|credential|payment|address|email|account/i.test(name)||!visible(e,b))continue;
+   if(risk.test(name)||!visible(e,b))continue;
    const identity=key(e);
-   if(identity)out.push({kind:"markup-editor",id:identity,box:b,value:Object.keys(exact).find(n=>e.value===exact[n])||null});
+   if(!identity)continue;
+   const record={kind:"markup-editor",id:identity,box:b,value:Object.keys(exact).find(n=>e.value===exact[n])||null};
+   eligible.push({element:e,record});
+   if(/\bmarkdown\b|(?:^|[^a-z])md[-_ ]editor(?:$|[^a-z])/i.test(name))out.push(record);
  }
- if(!out.length&&!readerKey)return [];
- const previewGroups=[];
+ const pairedBad="form,dialog,nav,aside,footer,iframe,object,embed,[role=dialog],[role=menu],[role=tooltip],pre,code,template,[hidden],[inert],[aria-hidden=true],[contenteditable]:not([contenteditable=false])";
+ const pairedTitle=s=>{
+   s=String(s||"").trim().replace(/\s+/g," ");
+   return s.length<=54&&/^(?:(?:simple|minimal|plain|basic|offline|live) )?(?:markdown (?:live )?(?:editor(?: (?:and|&) preview)?|preview(?:er)?)|preview (?:for|of) markdown)$/i.test(s);
+ };
+ const eligiblePair=!readerKey&&!out.length&&location.origin==="https://preview.invalid"&&els.length<=12&&
+   eligible.length===1&&!eligible[0].element.closest(pairedBad)&&
+   !document.querySelector("form,input[type=password],[autocomplete*=password]")&&
+   (pairedTitle(document.title)||Array.from(document.querySelectorAll("h1,[role=heading][aria-level='1']")).slice(0,24).some(e=>
+     !e.closest(pairedBad)&&!e.children.length&&pairedTitle(e.innerText)&&visible(e,rect(e.getBoundingClientRect()))));
+ if(!out.length&&!readerKey&&!eligiblePair)return [];
+ const previewGroups=[],pairHosts=[];
  // Markup evidence cannot be generated from a fake textbox, source code, or
  // decorative element labelled as a preview outside normal rendered document flow.
  for(const host of Array.from(document.querySelectorAll("main,article,section,div,[role=region]")).slice(0,3000)){
    const hint=[host.id,host.getAttribute("class"),host.getAttribute("aria-label")].join(" ").slice(0,240);
    const identity=key(host),isReader=identity&&identity===readerKey;
-    if((!isReader&&!/(?:^|[^a-z])(?:preview|rendered(?:[-_ ]markdown)?|markdown[-_ ]body)(?:$|[^a-z])/i.test(hint))||
+    const pairedHint=eligiblePair?hint.replace(/([a-z])([A-Z])/g,"$1 $2"):hint;
+    if((!isReader&&!/(?:^|[^a-z])(?:preview|rendered(?:[-_ ]markdown)?|markdown[-_ ]body)(?:$|[^a-z])/i.test(pairedHint))||
        host.closest(bad)||host.querySelector("textarea,script,iframe")||!host.clientWidth||!host.clientHeight)continue;
-    if(!isReader&&previewGroups.some(p=>p.host.contains(host)))continue;
+    if(!eligiblePair&&!isReader&&previewGroups.some(p=>p.host.contains(host)))continue;
     const bounds=host.getBoundingClientRect();
     const b=isReader?(rect(bounds)||readerRect(bounds)):rect(bounds);
-    if(!b||!identity||b[2]<50||b[3]<10||previewGroups.length>=6)continue;
-   previewGroups.push({host,b,identity});
+    if(!b||!identity||b[2]<50||b[3]<10)continue;
+    if(eligiblePair){
+      const {element,record}=eligible[0];
+      const sep=record.box[0]+record.box[2]<=b[0]||b[0]+b[2]<=record.box[0]||
+                record.box[1]+record.box[3]<=b[1]||b[1]+b[3]<=record.box[1];
+      const commonY=Math.min(b[1]+b[3],record.box[1]+record.box[3])-Math.max(b[1],record.box[1]);
+      const commonX=Math.min(b[0]+b[2],record.box[0]+record.box[2])-Math.max(b[0],record.box[0]);
+      if(!sep||Math.max(commonX,commonY)<30||b[2]<100||b[3]<46||record.box[2]<100||record.box[3]<46||
+         identity===record.id||element.contains(host)||host.contains(element)||!visible(host,b)||host.closest(pairedBad)||
+         risk.test(hint)||host.querySelector("a[href],textarea,input,select,button,form,iframe,object,embed,script,[role=button],[role=link],[contenteditable]:not([contenteditable=false])"))continue;
+      pairHosts.push({host,b,identity});
+      if(pairHosts.length>24)return [];
+    } else if(previewGroups.length<6)previewGroups.push({host,b,identity});
+ }
+ if(eligiblePair){
+   // A qualified wrapper and its one descendant chain are one pane. Use
+   // the outer measured boundary so an initially empty child cannot retarget it.
+   const leaves=pairHosts.filter(p=>!pairHosts.some(q=>q!==p&&p.host.contains(q.host)));
+   const roots=pairHosts.filter(p=>!pairHosts.some(q=>q!==p&&q.host.contains(p.host)));
+   if(leaves.length!==1||roots.length!==1||pairHosts.some(q=>q!==leaves[0]&&!q.host.contains(leaves[0].host)))return [];
+   const pair=roots[0];
+   out.push({...eligible[0].record,basis:"paired-live-preview",previewId:pair.identity});
+   previewGroups.push(pair);
  }
  for(const {host,b,identity} of previewGroups){
    const marks=[];
@@ -119,7 +154,11 @@ def samples_for(row):
     if (not isinstance(row,dict) or row.get("tag")!="textarea" or row.get("form")
         or row.get("guard") is False or row.get("disabled") or row.get("readonly")):return ()
     label=" ".join(str(row.get(k) or "")[:160] for k in ("label","placeholder","id","name"))
-    return tuple(SAMPLES) if LABEL.search(label) and not SECRET.search(label) else ()
+    if SECRET.search(label):return ()
+    if row.get("markupBasis")=="paired-live-preview":
+        a=row.get("markupId"); b=row.get("markupPreviewId")
+        return tuple(SAMPLES) if all(isinstance(k,str) and KEY.fullmatch(k) for k in (a,b)) and a!=b else ()
+    return tuple(SAMPLES) if LABEL.search(label) else ()
 
 def sample_text(id):
     return SAMPLES.get(id)
@@ -249,6 +288,8 @@ def verify(negative,one,two,plan):
         facts={"dropKey":reader,"sample":probe,"delivery":"chromium-trusted-local-file-drop","sha256":probe_sha}
         if any(any((r.get("nativeDrop") or {}).get(k)!=v for k,v in facts.items()) for r in (one,two)):return None,0
     elif probe not in samples_for(row):return None,0
+    paired=not drop and row.get("markupBasis")=="paired-live-preview"
+    pinned_preview=row.get("markupPreviewId") if paired else reader
     rs=[n.get("surfaces") for n in (negative,one,two)]
     if any(not isinstance(r,list) or len(r)!=3 for r in rs):return None,0
     phases=rs[1][1]
@@ -256,7 +297,7 @@ def verify(negative,one,two,plan):
     candidates=[]
     for p in phases:
         if not isinstance(p,dict):continue
-        if p.get("kind")=="markup-preview" and (not drop or p.get("id")==reader) and (m:=_marks(p)) and tuple(x[0] for x in m)==_MARKS[probe]:
+        if p.get("kind")=="markup-preview" and (pinned_preview is None or p.get("id")==pinned_preview) and (m:=_marks(p)) and tuple(x[0] for x in m)==_MARKS[probe]:
             candidates.append(p.get("id"))
     if len(candidates)!=1 or not isinstance(candidates[0],str) or not KEY.fullmatch(candidates[0]):return None,0
     key=candidates[0]
@@ -273,6 +314,7 @@ def verify(negative,one,two,plan):
             item=_item(phase,"markup-preview",key);ms=_marks(item)
             native=item if drop else _item(phase,"markup-editor",editor)
             if ms is None or not native:return None,0
+            if paired and (native.get("basis")!="paired-live-preview" or native.get("previewId")!=key):return None,0
             eb=_rect(native.get("box"));pb=_rect(item.get("box"))
             if not eb or (not drop and _overlaps(eb,pb)):return None,0
             if editor_geom is None:editor_geom,preview_geom=eb,pb
