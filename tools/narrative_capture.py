@@ -129,7 +129,8 @@ def session(browser, snapshot, entry):
     ctx = browser.new_context(viewport={"width": W, "height": H}, locale="en-US",
                               accept_downloads=False, permissions=[], service_workers="block",
                               device_scale_factor=1, ignore_https_errors=False)
-    page_name = entry.rsplit("/", 1)[-1]
+    from tools.archive_route import route_path
+    page_name = entry
     intercepted = Counter()
     doc_served = False
     count, served = 0, 0
@@ -140,12 +141,12 @@ def session(browser, snapshot, entry):
             count += 1
             try:
                 u = urlsplit(req.url)
-                rel = unquote(u.path).lstrip("/") or page_name
+                rel = route_path(u.path)
                 if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
                         or count > 160 or served >= 18_000_000
                         or (req.resource_type == "document" and (doc_served or rel != page_name))
                         or req.resource_type not in ("document", "script", "stylesheet", "image", "font", "other")
-                        or not (p := snapshot.asset(entry, rel))):
+                        or not (p := snapshot.route_asset(entry, rel))):
                     intercepted["blocked_" + req.resource_type] += 1
                     if req.resource_type in ("document","xhr","fetch") or req.method!="GET":
                         intercepted["blocked_active_route"] += 1

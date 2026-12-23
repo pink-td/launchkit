@@ -212,6 +212,13 @@ class Snapshot:
         acceptable=('automatic','manual-only') if manual else ('automatic',)
         return [r['path'] for r in self.entry_triage()['rows'] if r['allow'] in acceptable][:limit]
 
+    def route_asset(self, entry, route):
+        # Browser routes are now archive-root-relative, not re-based on the
+        # selected HTML directory. No host files or external origins are used.
+        if not isinstance(route,str) or not path_ok(route):return None
+        if route in self.generated.get(entry,{}) or route in self.virtual.get(entry,{}):return route
+        return route if route in self.files and PurePosixPath(route).suffix.lower() in TYPES else None
+
     def asset(self, entry, rel):
         root = entry.rpartition("/")[0]
         p = (root + "/" + rel).lstrip("/")
@@ -220,6 +227,7 @@ class Snapshot:
         return p if p in self.virtual.get(entry,{}) or p in self.files and PurePosixPath(rel).suffix.lower() in TYPES else None
 
     def references(self, entry, *, registry_fetch=False):
+        from tools.archive_route import referenced_path
         rec=self.entry_record(entry)
         if rec is None:return "entry_not_preflighted"
         if rec["allow"]=="blocked":return rec["reason"]
@@ -252,8 +260,8 @@ class Snapshot:
             except ValueError:return "unsupported_script_reference"
             if u.scheme or u.netloc:return 'external_script_required'
             if PurePosixPath(u.path).suffix.lower() not in ('.ts','.tsx','.jsx'):continue
-            rel=unquote(u.path).lstrip('/').removeprefix('./');base=entry.rpartition('/')[0];p=(base+'/'+rel).lstrip('/')
-            if not path_ok(rel) or p not in self.files:return 'unbuilt_or_missing_script'
+            p=referenced_path(entry,u.path)
+            if not isinstance(p,str) or not path_ok(p) or p not in self.files:return 'unbuilt_or_missing_script'
         react_candidate=any(re.search(r'\.(?:tsx|jsx)(?:[?#]|$)',v,re.I) for v in h.refs)
         plain_candidate=False
         if not react_candidate and len(h.modules)==1:
@@ -265,7 +273,9 @@ class Snapshot:
                     react_candidate=isinstance(dep,dict) and {"react","react-dom"}<=dep.keys()
                     if not react_candidate and isinstance(dep,dict):
                         base=entry.rpartition("/")[0]
-                        rel=unquote(urlsplit(h.modules[0]).path).lstrip("/").removeprefix("./")
+                        physical=referenced_path(entry,urlsplit(h.modules[0]).path) or ""
+                        prefix=(base+"/") if base else ""
+                        rel=physical[len(prefix):] if physical.startswith(prefix) else ""
                         lock=(base+"/package-lock.json").lstrip("/")
                         conventional=bool(re.fullmatch(r"(?:src/)?(?:app|main|index|client)\.(?:js|mjs|ts)",rel,re.I))
                         dev=parsed.get("devDependencies",{})
@@ -314,14 +324,14 @@ class Snapshot:
                 return "unsupported_script_reference"
             if ref.scheme or ref.netloc:
                 return "external_script_required"
-            rel = unquote(ref.path).lstrip("/").removeprefix("./")
-            if self.asset(entry, rel) is None:
+            rel = referenced_path(entry,ref.path)
+            if self.route_asset(entry, rel) is None:
                 return "unbuilt_or_missing_script"
         from tools.module_preflight import preflight
         def archive_module(rel):
-            p=self.asset(entry,rel)
+            p=self.route_asset(entry,rel)
             return self.read(p,entry) if p else None
-        result=preflight(self.read(entry,entry),archive_module,entry=entry.rsplit("/",1)[-1])
+        result=preflight(self.read(entry,entry),archive_module,entry=entry)
         self.module_preflights[entry]=result["receipt"]
         return result["reason"]
 
@@ -1382,19 +1392,20 @@ def observe(browser, snapshot, entry, plan, mode):
     errors = Counter()
     bytes_sent = 0
     doc_served = False
-    subpath = entry.rsplit("/", 1)[-1]
+    from tools.archive_route import route_path
+    subpath = entry
     try:
         def serve(route):
             nonlocal bytes_sent, doc_served
             req = route.request
             try:
                 u = urlsplit(req.url)
-                rel = unquote(u.path).lstrip("/") or subpath
+                rel = route_path(u.path)
                 if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
                         or sum(intercepted.values()) >= 160 or bytes_sent >= 18_000_000
                         or (req.resource_type == "document" and (doc_served or rel != subpath))
                         or req.resource_type not in ("document", "script", "stylesheet", "image", "font", "other")
-                        or not (p := snapshot.asset(entry, rel))):
+                        or not (p := snapshot.route_asset(entry, rel))):
                     intercepted["blocked_" + req.resource_type] += 1
                     return route.abort()
                 if req.resource_type == "document":
