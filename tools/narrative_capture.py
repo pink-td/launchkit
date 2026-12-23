@@ -200,7 +200,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase"):
         if spec.get(name) and row.get(name) != spec[name]:
             return False
     return True
@@ -228,6 +228,9 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="board_play":
+        allowed=(bool(spec.get("boardKey")) and all(row.get(k)==spec.get(k) for k in ("boardKey","boardSlot","boardPhase"))
+                 and tag=="native-board-cell" and probe in ("board:reveal","board:turn") and probe==row.get("boardPhase"))
     elif op=="drop_markup":
         from tools.markup_proof import SAMPLES
         allowed=bool(spec.get("dropKey")) and row.get("dropKey")==spec["dropKey"] and probe in SAMPLES
@@ -277,10 +280,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -299,7 +302,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     actions = []
     live = []
     native_drop=None
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"]=="drop_markup" for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -325,7 +328,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                 frames.append(shot(page))
             live.append({"row": row, "op": s["op"], "value": s["probe"]})
         page.mouse.move(2, 2)
-        page.wait_for_timeout(385)
+        page.wait_for_timeout(980 if any(s["op"]=="board_play" and s["probe"]=="board:turn" for s in specs) else 385)
         now = gate.observed(page)
         surfaces.append(gate.surface_samples(page))
         if need_frames:
@@ -500,6 +503,7 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
         if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
         if ((prefix[-1].get("surface") or {}).get("kind")=="ink-canvas" and len(plan)==1
                 and last["op"]=="ink" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -6

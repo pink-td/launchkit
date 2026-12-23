@@ -102,6 +102,12 @@ def creative_premise(research,rows):
         return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,documentReference=source,
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
+    if (a.get("resultKind")==b.get("resultKind")=="native-board" and
+        a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
+        a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig") and
+        a.get("surface",{}).get("phase")=="board:reveal" and b.get("surface",{}).get("phase")=="board:turn"):
+        return pack("native-board-turn","What is under the next tile?","A real tile reveal leads to one recorded turn.",
+                    ref(r"memory|tile|board|turn|card"),[a["after"],b["after"]])
     if (a.get("resultKind")==b.get("resultKind")=="markup-preview" and
         a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
         a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig")):

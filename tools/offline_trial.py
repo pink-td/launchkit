@@ -524,6 +524,10 @@ def markdown_drop_rows(page):
 
 def available_controls(page):
     drops=markdown_drop_rows(page)
+    try:
+        from tools.native_board_proof import candidate_rows as board_rows
+    except ImportError:boards=[]
+    else:boards=board_rows(page)
     surfaces=surface_samples(page)
     rows=demo_inputs.choose_search_seeds(page.locator(SELECT).evaluate_all(CONTROLS_JS),surfaces)
     # Select a genuinely present, repeated field from the data we supplied, not a generic query or header.
@@ -555,14 +559,18 @@ def available_controls(page):
         peers=[x for x in editors if isinstance(x.get("box"),list) and len(x["box"])==4 and
                max(abs(a-b) for a,b in zip(x["box"],row["box"]))<=2]
         if len(peers)==1:row["markupId"]=peers[0]["id"]
-    return rows+pickers+ink+drops
+    return rows+pickers+ink+drops+boards
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
 def hover_action(page,row,el,op,value):
+    if op=="board_play":
+        from tools import native_board_proof as B
+        try:return B.hover(page,row,value)
+        except (RuntimeError,ValueError):raise Rejection("action","native_board_hover_not_available") from None
     if op=="drop_markup":
         from tools import native_markdown_drop as D
         try:return D.hover_drop(page,row,value)
@@ -576,6 +584,10 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="board_play":
+        from tools import native_board_proof as B
+        try:return B.apply(page,row,probe)
+        except (RuntimeError,ValueError):raise Rejection("action","native_board_action_not_available") from None
     if op=="drop_markup":
         from tools import native_markdown_drop as D
         spool=os.environ.get("TEMP")
@@ -605,9 +617,13 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[]
+    ink=[];markups=[];boards=[]
     for c in rows:
         if c.get("form"):continue
+        if c.get("boardKey"):
+            value=c.get("boardPhase")
+            if value in ("board:reveal","board:turn"):boards.append([{"row":c,"op":"board_play","value":value}])
+            continue
         if c.get("dropKey"):
             from tools.markup_proof import SAMPLES
             markups.extend([[{"row":c,"op":"drop_markup","value":probe}] for probe in SAMPLES])
@@ -664,13 +680,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -765,6 +781,11 @@ def surface_samples(page):
         except ImportError:reader=None
         else:reader=anchor_key(page)
         items.extend(markup_observe(page,reader))
+        try:
+            from tools.native_board_proof import observe as board_observe
+        except ImportError:board=None
+        else:board=board_observe(page)
+        if isinstance(board,dict):items.append(board)
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None):
@@ -777,6 +798,9 @@ def verify(negative,one,two,plan,*,ink_prior=None):
             result=[inventory_snapshot(x) for x in run.get("surfaces",[])]
             return dict(run,inventory=result)
         return prove_inventory(add(negative),add(one),add(two),source)
+    if any(s.get("op")=="board_play" for s in plan):
+        from tools.native_board_proof import verify as board_verify
+        return board_verify(negative,one,two,plan)
     if any(s.get("op") in ("fill_markup","drop_markup") for s in plan):
         from tools.markup_proof import verify as markup_verify
         return markup_verify(negative,one,two,plan)
@@ -830,6 +854,8 @@ def retention_if_needed(page,states,plan):
 def state_for(records,proof):
     if (proof or {}).get('kind')=='ink-canvas':
         from tools.ink_surface import state_at
+    elif (proof or {}).get("kind")=="native-board":
+        from tools.native_board_proof import state_at
     elif (proof or {}).get("kind")=="markup-preview":
         from tools.markup_proof import state_at
     elif (proof or {}).get("kind")=="inventory":
@@ -1051,7 +1077,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"]=="drop_markup" for p in plan))
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1066,6 +1092,8 @@ def observe(browser, snapshot, entry, plan, mode):
                     authorize_form_step(page,live,p["op"],p["value"])
                 if p["op"]=="fill_markup" and (not c.get("markupId") or c.get("markupId")!=live.get("markupId")):
                     raise Rejection("action","markup_editor_identity_changed")
+                if p["op"]=="board_play" and any(live.get(k)!=c.get(k) for k in ("boardKey","boardSlot","boardPhase")):
+                    raise Rejection("action","native_board_identity_changed")
                 if p["op"]=="drop_markup" and (not c.get("dropKey") or c["dropKey"]!=live.get("dropKey")):
                     raise Rejection("action","markdown_drop_region_changed")
                 if c.get("collectionKey") or c.get("inventoryQuantity"):
@@ -1079,7 +1107,9 @@ def observe(browser, snapshot, entry, plan, mode):
                 page.wait_for_timeout(110)
                 observed(page)
             page.mouse.move(2, 2)
-            page.wait_for_timeout(400)
+            # Give a documented board animation/move-settle window the same time
+            # in both positive and negative sessions. No state is skipped.
+            page.wait_for_timeout(980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             snap()
@@ -1266,7 +1296,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:
