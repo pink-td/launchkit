@@ -102,6 +102,10 @@ def creative_premise(research,rows):
         return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,documentReference=source,
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
+    from backend.cinema.timer_lens import select as verified_clock
+    if verified_clock(rows):
+        return pack('real-clock-transport','Make room to focus.','Start the timer. Pause when you need to.',
+                    ref(r'timer|focus|countdown|stopwatch|pomodoro'),[a['after'],b['after']])
     if (a.get("resultKind")==b.get("resultKind")=="native-board" and
         a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
         a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig") and

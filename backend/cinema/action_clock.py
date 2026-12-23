@@ -11,6 +11,24 @@ def markers(row,segment,bpm,fps=30):
     if not ref:return None
     x=float(ref['act']);y=float(ref['settle'])
     if not all(math.isfinite(n) for n in (x,y)) or not 0<=x<=y<=1:raise ValueError('Invalid measured action clock')
+    if row.get('resultKind')=='native-timer' and row.get('op')=='timer_transport':
+        span=float(ref['recordedSeconds'])
+        if not math.isfinite(span) or not 2.10<=span<=6.2 or fps!=30:
+            raise ValueError('A timer requires a measured, real-time transport interval')
+        motion_frames=max(1,round(span*fps))
+        # Two honest holds around a real-speed excerpt. An edit may add time,
+        # never speed up the clock being presented as the product's result.
+        lead=min(round(.55*fps),max(0,frames-motion_frames-round(1.02*fps)))
+        action=lead+round(x*motion_frames)
+        reveal=lead+round(y*motion_frames)
+        locked=lead+motion_frames
+        if not 0<=action<reveal<locked<=frames-round(.9*fps):
+            raise ValueError('A timer excerpt needs its full recorded motion and an intelligible result hold')
+        return dict(actionFrame=action,revealFrame=reveal,lockedFrame=locked,actionSource=x,
+                    firstStableSource=y,actionSec=round(start+action/fps,6),
+                    resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
+                    realTimeStartFrame=lead,realTimeFrameCount=motion_frames,
+                    role="original verified clock motion at recorded speed",fps=fps)
     # A real multi-control setup or a detail-heavy surface needs more establishing time.
     base=.205+min(.068,.02*max(0,len(row.get('actions',[]))-1))
     if row.get('resultKind') in ('list','svg','canvas'):base+=.035
@@ -35,6 +53,8 @@ def markers(row,segment,bpm,fps=30):
     return clock
 
 def position(mark,k):
+    if 'realTimeStartFrame' in mark:
+        return clamp((k-mark['realTimeStartFrame'])/mark['realTimeFrameCount'],0.,1.)
     t=mark['actionFrame'];r=mark['revealFrame'];end=mark['lockedFrame'];a=mark['actionSource'];b=mark['firstStableSource']
     if k<=t:return a*ease(k/max(1,t))
     if k<r:return a+(b-a)*ease((k-t)/max(1,r-t))

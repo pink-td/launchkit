@@ -112,6 +112,12 @@ def native_story_durations(rows,bpm,fps):
     spoken_title = any(len(str(r.get('after','')))>26 for r in rows)
     from backend.cinema.launch_art import counter_journey
     counter=counter_journey(rows)
+    timed=all(r.get('resultKind')=='native-timer' and r.get('op')=='timer_transport' for r in rows)
+    if timed:
+        spans=[float(r['sourceClock']['recordedSeconds']) for r in rows]
+        secs=[1.80,*[max(4.75,sp+1.73) for sp in spans],3.65]
+        if sum(secs)<15.45:secs[2]+=15.45-sum(secs)
+        return 'observed-clock-transport',[round(x*fps) for x in secs]
     family='proven-item-count' if counter else 'chromatic-reveal' if chromatic else 'instrument-setting' if numeric else 'object-journey'
     seconds=[snap(1.55 if chromatic else 2.05 if numeric else 2.5 if counter else 2.25)]
     for i,r in enumerate(rows):
@@ -220,12 +226,35 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 full=dict(rows[-1],resultROI=identity,resultKind="same-named-object-row",resultIsLiteralText=False)
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
+        m=director.map_overlay or {}
+        if s['role']=='hook' and m.get('kind')=='native-unstarted-timer' and k==round(s['frames']*.75):
+            from backend.cinema.frame_check import capture_layer
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or len(layers)!=1:raise ValueError('Timer opening has no verifiable original clock')
+            layer=layers[0]
+            if layer.get('sourceSample')!=0 or layer.get('row')!=0:raise ValueError('Timer opening did not use the original baseline')
+            reference=dict(rows[0],resultROI=layer['sourceResultROI'],after='',resultIsLiteralText=False)
+            from types import SimpleNamespace
+            anchor=SimpleNamespace(get=lambda _position:clips[0].get(0))
+            q=capture_layer(work,anchor,layer,reference,frame_count,num,0)
+            q['verificationRole']='timer-opening-native-baseline';native_checks.append(q)
         if s['role']=='end'  and director.compare and k in (round(s['frames']*.80),round(s['frames']*.94)):
             m=director.map_overlay or {}
             if not m.get('qualifiedForDecode') or len(m.get('layers',[]))!=2:raise ValueError('Comparison did not preserve both true outcomes')
             from backend.cinema.frame_check import capture_layer
             for side,layer in enumerate(m['layers']):
-                ri=layer.get('row');native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
+                ri=layer.get('row')
+                if (director.compare or {}).get('kind')=='native-timer-transport':
+                    from types import SimpleNamespace
+                    if m.get('kind')!='native-timer-before-and-held' or ri not in (0,1) or layer.get('sourceSample')!=ri:
+                        raise ValueError('Timer comparison failed to bind to the exact original clock frames')
+                    reference=dict(rows[ri],resultROI=layer['sourceResultROI'])
+                    if ri==0:reference.update(after='',resultIsLiteralText=False)
+                    original=SimpleNamespace(get=lambda _position:clips[ri].get(ri))
+                    q=capture_layer(work,original,layer,reference,frame_count,num,side)
+                    q['verificationRole']=('timer-comparison-native-baseline','timer-comparison-native-hold')[ri]
+                    native_checks.append(q)
+                else:native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
         if s['role']=='end' and (director.map_overlay or {}).get('kind')=='same-canvas-final-both-marks' and k in (round(s['frames']*.80),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_layer
             drawmap=director.map_overlay
