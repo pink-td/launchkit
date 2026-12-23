@@ -72,14 +72,16 @@ def _locked(rel, digest, limit):
         raise Unsupported("react_vendor_source_hash_mismatch")
     return raw
 
-def _run(binary,data,ext,deadline,vendor=False,*,production_vendor=False):
+def _run(binary,data,ext,deadline,vendor=False,*,production_vendor=False,jsx_source="react"):
     if time.monotonic()>=deadline:
         raise Unsupported("react_transform_deadline")
     cmd=[str(binary),"--loader="+ext.lstrip("."),"--format=esm","--target=es2020",
          "--charset=ascii","--log-level=error",
          '--tsconfig-raw={"compilerOptions":{"verbatimModuleSyntax":true}}']
     if ext in (".tsx",".jsx"):
-        cmd+=["--jsx=automatic","--jsx-import-source=react"]
+        if not isinstance(jsx_source,str) or not re.fullmatch(r"(?:@[a-z0-9][a-z0-9_.-]*/)?[a-z0-9][a-z0-9_.-]{0,75}",jsx_source):
+            raise Unsupported("invalid_static_jsx_import_source")
+        cmd+=["--jsx=automatic","--jsx-import-source="+jsx_source]
     if vendor:
         cmd+=["--minify","--legal-comments=inline"]
     if production_vendor:
@@ -674,6 +676,43 @@ def _rel_import(target,path):
     return url if url.startswith(".") else "./"+url
 
 
+def _declared_local_aliases(base,files,has):
+    # This does not evaluate Vite config or load its plugins. Reproduce only a
+    # declared, narrowly parsed TS source path mapping and literal JSX choice.
+    config_ts=posixpath.join(base,"tsconfig.json")
+    configs=[posixpath.join(base,x) for x in ("vite.config.ts","vite.config.js","vite.config.mjs","vite.config.mts")]
+    found=[x for x in configs if has(x)]
+    if not has(config_ts) or len(found)!=1:return None
+    from tools.declared_source_alias import parse_source_alias
+    compiler_bytes=ts._bytes(files,config_ts,48*1024)
+    vite_bytes=ts._bytes(files,found[0],32*1024)
+    aliases=parse_source_alias(compiler_bytes,vite_bytes)
+    if aliases is None:return None
+    return aliases,dict(mode="declarative-local-source-only",tsconfigSha256=_sha(compiler_bytes),
+                        viteConfigSha256=_sha(vite_bytes),pluginExecuted=False,packageResolutionWhenNoLocalMatch=True)
+
+
+def _declared_alias_target(aliases,owner,base,value,has,declared):
+    rel=aliases.mapped(value)
+    if rel is None:return None
+    # Existing project path rules, local browser-only graph, existing namespace.
+    # Resolve relative to the config directory, never to arbitrary host paths.
+    target=_resolve(posixpath.join(base,"index.html"),rel,base)
+    ext=PurePosixPath(target).suffix
+    if ext:candidate=[target] if has(target) else []
+    else:
+        candidate=[target+e for e in EXT if has(target+e)]
+        if not candidate and not has(posixpath.join(target,"package.json")):
+            candidate=[posixpath.join(target,"index"+e) for e in EXT if has(posixpath.join(target,"index"+e))]
+    if not candidate:return None
+    root="/".join(value.split("/")[:2]) if value.startswith("@") else value.split("/")[0]
+    if len(candidate)!=1 or root in declared:
+        error=Unsupported("declared_local_source_alias_ambiguous_with_project_or_package")
+        error.blockAt={"importer":owner,"requested":value}
+        raise error
+    return candidate[0]
+
+
 def _generic_profile(base,files):
     from tools.browser_vendor import LockedBrowserPackages
     manifest=posixpath.join(base,"package.json")
@@ -735,6 +774,14 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
     else:
         qualification,external_lock,project_manifest=_generic_profile(base,files)
         bare={};vendor={};versions={};locks={}
+    local_view=_declared_local_aliases(base,files,has) if react else None
+    manifest_deps=project_manifest.get("dependencies",{})
+    jsx_source="react"
+    if local_view is not None and local_view[0].jsx_import_source not in (None,"react"):
+        jsx_source=local_view[0].jsx_import_source
+        if not isinstance(manifest_deps,dict) or jsx_source not in manifest_deps or external_lock is None:
+            raise Unsupported("declared_jsx_source_requires_exact_package_lock")
+    local_links={}
     fixed_production_18=bool(react and versions.get("react")=="18.3.1"
               and home.name=="vendor_local_react18" and locks.get("PROVENANCE.json")==REACT18_LOCK["PROVENANCE.json"])
     binary=ts._trusted_bin()
@@ -792,19 +839,20 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         if not react and ext not in (".js",".mjs",".ts"):
             raise Unsupported("plain_browser_esm_does_not_assume_jsx_runtime")
         loader=(".jsx" if react else ".js") if ext in (".js",".mjs") else ext
-        out=_run(binary,source,loader,deadline)
+        out=_run(binary,source,loader,deadline,jsx_source=jsx_source)
         if len(out)>ts.MAX_OUTPUT:
             raise Unsupported("react_module_output_budget")
         ascii_text,links=_named_links(out,deadline);patches=[];imports=[]
         for dep,lo,hi,side_effect,names in links:
-            if dep in bare:
-                vendor_used.add(dep)
-                target=posixpath.join(base,PREFIX+bare[dep])
-            elif not dep.startswith(('./','../')):
-                target=enrolled(dep,names=names)
-                direct_public.add(dep)
-            else:
-                target=_dependency(path,base,dep,has)
+            is_relative=dep.startswith(('./','../'))
+            mapped=(_declared_alias_target(local_view[0],path,base,dep,has,set(manifest_deps)|set(bare))
+                    if local_view is not None and not is_relative and dep!=jsx_source+"/jsx-runtime" else None)
+            if mapped is not None:
+                if len(local_links)>=96 and (path,dep) not in local_links:
+                    raise Unsupported("declared_local_source_alias_budget")
+                local_links[(path,dep)]=mapped
+            if is_relative or mapped is not None:
+                target=mapped if mapped is not None else _dependency(path,base,dep,has)
                 if target.endswith(".css"):
                     if not side_effect or target.endswith(".module.css"):
                         raise Unsupported("only_side_effect_local_css_supported")
@@ -828,6 +876,12 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
                             reports.append(dict(path=source_name,inputSha256=_sha(sheet),outputSha256=_sha(processed),
                                                 outputPath=target,inputBytes=len(sheet),outputBytes=len(processed),imports=[]))
                 elif target not in found and target not in pending:pending.append(target)
+            elif dep in bare:
+                vendor_used.add(dep)
+                target=posixpath.join(base,PREFIX+bare[dep])
+            else:
+                target=enrolled(dep,names=names)
+                direct_public.add(dep)
             patches.append((lo,hi,json.dumps(_rel_import(target,path))))
             imports.append(target)
         for lo,hi,replacement in reversed(patches):
@@ -978,7 +1032,9 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         mode="fixed-react-client-stdin" if react else "fixed-browser-esm-client",
         entry=entry,moduleEntry=head,htmlSha256=_sha(html),sourceFiles=reports,packageQualification=qualification,
         compilerSha256=ts.DIGEST,compilerVersion=ts.VERSION,staticImportParser="typescript-5.9.3-ast" if _ast_tool() else "conservative-normalized-token-scan",hostExecutedProjectCode=False,
-        projectConfigRead=False,networkFetch=False,repositoryScriptsExecuted=False,
+        projectConfigRead=local_view is not None,networkFetch=False,repositoryScriptsExecuted=False,
+        declarativeLocalAliases=(dict(local_view[1],links=[dict(importer=owner,declared=value,target=target)
+             for (owner,value),target in local_links.items()],jsxImportSource=jsx_source) if local_view is not None else None),
         trustedRegistryPreflight=bool(registry_fetch),publicBrowserDependencyGraph=packages.receipt() if packages else None,
         verifiedStaticReExports=slices,browserCommonJsWrappers=cjs_receipts,qualifiedStyles=style_receipts,
         verifiedFunctionProjections=visibility,
