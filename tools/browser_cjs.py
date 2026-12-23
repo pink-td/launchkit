@@ -18,7 +18,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 AST_PATH = ROOT / "tools" / "browser_cjs_ast.cjs"
-AST_SHA = "37397ed8f95e501ef4babcfd9d5679816c42ccc4e51f333ad6a8c05fad46486d"
+AST_SHA = "a1c96d6a8921975e560a830766d06ca11937c43c47d54912fea80fc9ac6d5956"
 MAX_SOURCE = 256 * 1024
 NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,127}")
 REL = re.compile(r"(?:\./|(?:\.\./)+)(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")
@@ -60,8 +60,9 @@ def source_bytes(source):
 
 
 @functools.lru_cache(maxsize=16)
-def analyze(source):
+def analyze(source, *, isolated_dom_feature=False):
     """Analyze once before dependency resolution with the fixed local parser."""
+    need(type(isolated_dom_feature) is bool,"cjs_invalid_isolation_profile")
     data = source_bytes(source)
     from tools.offline_react import _ast_tool
     node_info=_ast_tool()
@@ -70,14 +71,16 @@ def analyze(source):
     temporary=ROOT/"workbench"/"tmp"
     need(temporary.resolve(strict=True)==temporary and temporary.is_dir(),"cjs_copy_temp_required")
     try:
-        need(AST_PATH.resolve(strict=True) == AST_PATH and AST_PATH.is_file() and AST_PATH.stat().st_size < 16_384 and
+        need(AST_PATH.resolve(strict=True) == AST_PATH and AST_PATH.is_file() and AST_PATH.stat().st_size == 17_596 and
              all(not p.is_symlink() and not getattr(p, "is_junction", lambda: False)()
                  for p in (ROOT, AST_PATH.parent, AST_PATH)) and
              not (getattr(AST_PATH.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) and
              digest(AST_PATH.read_bytes()) == AST_SHA, "cjs_ast_identity_changed")
         env = {k:v for k,v in os.environ.items() if k.upper() in ("WINDIR","SYSTEMROOT")}
         env.update({k:str(temporary) for k in ("TEMP","TMP","TMPDIR")})
-        run = subprocess.run([str(node), str(AST_PATH)], input=data, capture_output=True, shell=False,
+        cmd=[str(node),str(AST_PATH)]
+        if isolated_dom_feature:cmd.append("--isolated-dom-feature-probe")
+        run = subprocess.run(cmd, input=data, capture_output=True, shell=False,
                              cwd=AST_PATH.parent, env=env, timeout=7,
                              creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -121,7 +124,7 @@ def verify_graph(graph, module_id, direct):
     visit(module_id)
 
 
-def wrap(source, resolved_map, exported_named_requests, *, graph=None, module_id=None):
+def wrap(source,resolved_map,exported_named_requests,*,graph=None,module_id=None,isolated_dom_feature=False):
     """Return wrapped browser ESM bytes and receipt.
 
     resolved_map exactly covers analyze(source).requires; each row uses path/kind.
@@ -131,7 +134,7 @@ def wrap(source, resolved_map, exported_named_requests, *, graph=None, module_id
     trusted row, not from caller spelling alone.
     """
     data = source_bytes(source)
-    a = analyze(data)
+    a = analyze(data,isolated_dom_feature=isolated_dom_feature)
     deps = a["requires"]
     need(type(resolved_map) is dict and set(resolved_map)==set(deps),"cjs_resolved_edges_mismatch")
     need(type(exported_named_requests) in (list,tuple) and len(exported_named_requests)<=100 and
@@ -192,5 +195,5 @@ def wrap(source, resolved_map, exported_named_requests, *, graph=None, module_id
         "productionRedirect":redirect, "hostExecutedPackageCode":False, "liveNamedExports":False,
         "sourceSha256":digest(data), "outputSha256":digest(encoded), "parserSha256":AST_SHA,
         "requires":[dict(specifier=n,path=p,kind=k) for n,p,k,_s in rows],
-        "exportedNamed":requested, "browserIsolationRequired":True,
+        "exportedNamed":requested, "browserIsolationRequired":True,"exactNativeDomFeatureProbe":isolated_dom_feature,
     }

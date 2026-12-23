@@ -45,9 +45,11 @@ function local(target, reason) {
   }
   return direct;
 }
+const WORKER_ARG='--framed-worker';
 function environment() {
+  const worker=process.argv.length===3&&process.argv[2]===WORKER_ARG;
   check(!process.env.NODE_PATH && !process.env.NODE_OPTIONS &&
-        process.execArgv.length === 0 && process.argv.length === 2, 'invalid_module_map_process_environment');
+        process.execArgv.length===0&&(process.argv.length===2||worker),'invalid_module_map_process_environment');
   for (const k of ['TEMP', 'TMP', 'TMPDIR']) {
     const tmp = local(process.env[k], 'invalid_local_temp_environment');
     try {
@@ -75,7 +77,77 @@ function compiler() {
         'pinned_typescript_version_changed');
   return ts;
 }
-function analyze(ts, text, limit = MAX_EDGES) {
+// Classify two known syntax roles, never a network operation. Returned nodes
+// are object identities from this very SourceFile, not supplied spans. The
+// original verifier still visits all enclosing expressions and function bodies.
+function localMethodFetchTokens(ts, sf) {
+  const no = () => new Set();
+  const fetches = [], queue = [sf];
+  let count = 0;
+  while (queue.length) {
+    const n = queue.pop();
+    if (++count > MAX_NODES) return no();
+    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === 'fetch') return no();
+    if (ts.isIdentifier(n) && n.text === 'fetch') {
+      if (n.getText(sf) !== 'fetch' || fetches.length >= 2) return no();
+      fetches.push(n);
+    }
+    ts.forEachChild(n, c => { queue.push(c); });
+  }
+  if (fetches.length !== 2) return no();
+  const binding = fetches.find(n => ts.isFunctionDeclaration(n.parent) && n.parent.name === n);
+  const shorthand = fetches.find(n => ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n);
+  if (!binding || !shorthand) return no();
+  const fn = binding.parent, body = fn.parent, owner = body.parent, prop = shorthand.parent, object = prop.parent;
+  if (!fn.body || fn.asteriskToken || fn.modifiers?.length || !ts.isBlock(body) ||
+      !ts.isFunctionDeclaration(owner) || owner.parent !== sf || owner.body !== body ||
+      prop.objectAssignmentInitializer || !ts.isObjectLiteralExpression(object) ||
+      object.properties.length > 128) return no();
+  const keys = new Set();
+  for (const item of object.properties) {
+    if (!ts.isShorthandPropertyAssignment(item) && !ts.isPropertyAssignment(item) && !ts.isGetAccessorDeclaration(item))
+      return no();
+    const key = item.name;
+    if (!key || (!ts.isIdentifier(key) && !ts.isStringLiteral(key) && !ts.isNumericLiteral(key)) ||
+        (key.text === 'fetch' && item !== prop) || keys.has(key.text)) return no();
+    keys.add(key.text);
+  }
+  const consumer = object.parent;
+  if (ts.isReturnStatement(consumer) && consumer.parent === body && consumer.expression === object)
+    return new Set(fetches);
+  // The only other permitted carrier is one simple, uninitialized direct-body
+  // let, written exactly once to the literal and otherwise used only by bare
+  // returns. Extra declarations, aliases, property reads and writes disqualify.
+  if (!ts.isBinaryExpression(consumer) || consumer.right !== object ||
+      consumer.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+      !ts.isIdentifier(consumer.left) || consumer.left.getText(sf) !== consumer.left.text ||
+      !ts.isExpressionStatement(consumer.parent) || consumer.parent.parent !== body)
+    return no();
+  const carrier = consumer.left.text;
+  const descendants = [owner];
+  let foundDecl = false, foundReturn = false, inBody = 0;
+  while (descendants.length) {
+    const n = descendants.pop();
+    if (++inBody > MAX_NODES) return no();
+    if (ts.isIdentifier(n) && n.text === carrier && n !== consumer.left) {
+      const decl = n.parent;
+      if (n.getText(sf) !== carrier) return no();
+      if (ts.isVariableDeclaration(decl) && decl.name === n && !decl.initializer && !decl.exclamationToken &&
+          !decl.type && ts.isVariableDeclarationList(decl.parent) && decl.parent.declarations.length === 1 &&
+          (decl.parent.flags & ts.NodeFlags.Let) && ts.isVariableStatement(decl.parent.parent) &&
+          decl.parent.parent.parent === body && decl.end <= consumer.getStart(sf)) {
+        if (foundDecl) return no();
+        foundDecl = true;
+      } else if (ts.isReturnStatement(decl) && decl.expression === n) {
+        if (decl.parent === body && consumer.end <= decl.getStart(sf)) foundReturn = true;
+      } else return no();
+    }
+    ts.forEachChild(n, c => { descendants.push(c); });
+  }
+  return foundDecl && foundReturn ? new Set(fetches) : no();
+}
+
+function analyze(ts, text, limit = MAX_EDGES, localFetchBinding = false) {
   let sf;
   try {
     sf = ts.createSourceFile('input.js', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
@@ -84,6 +156,7 @@ function analyze(ts, text, limit = MAX_EDGES) {
   }
   check(Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length === 0,
         'module_map_parse_failed');
+  const localFetchTokens = localFetchBinding ? localMethodFetchTokens(ts,sf) : new Set();
   const pending = [sf], result = [];
   let count = 0;
   while (pending.length) {
@@ -95,7 +168,7 @@ function analyze(ts, text, limit = MAX_EDGES) {
         (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
       throw new Refuse('runtime_import_not_supported');
     }
-    if (ts.isIdentifier(n) && DENIED.has(n.text)) {
+    if (ts.isIdentifier(n) && DENIED.has(n.text) && !localFetchTokens.has(n)) {
       throw new Refuse('host_or_remote_runtime_dependency');
     }
     if (ts.isElementAccessExpression(n) && n.argumentExpression &&
@@ -137,15 +210,21 @@ function readRequest() {
     len += n;
     check(len <= MAX_WIRE, 'export_slice_wire_budget');
   }
-  for (let i=0;i<len;i++) check(b[i]>0 && b[i]<127,'export_slice_ascii_required');
+  return validateRequest(b.subarray(0,len));
+}
+function validateRequest(b) {
+  check(Buffer.isBuffer(b)&&b.length>0&&b.length<=MAX_WIRE,'export_slice_wire_budget');
+  for (let i=0;i<b.length;i++) check(b[i]>0 && b[i]<127,'export_slice_ascii_required');
   let q;
-  try { q=JSON.parse(b.toString('ascii',0,len)); }
+  try { q=JSON.parse(b.toString('ascii')); }
   catch (_) { throw new Refuse('export_slice_invalid_request'); }
   check(q && typeof q==='object' && !Array.isArray(q) &&
-        Object.keys(q).every(k=>['source','mode','names','sources'].includes(k)), 'export_slice_invalid_request');
+        Object.keys(q).every(k=>['source','mode','names','sources','localFetchBinding'].includes(k)), 'export_slice_invalid_request');
   check(typeof q.source==='string' && q.source.length<=MAX_INPUT &&
         /^[\t\r\n\x20-\x7e]*$/.test(q.source), 'export_slice_ascii_or_source_budget');
   const mode=q.mode===undefined?'slice':q.mode;
+  check(q.localFetchBinding===undefined || (mode==='links' && typeof q.localFetchBinding==='boolean'),
+        'export_slice_invalid_request');
   if (mode==='links'||mode==='star-index') {
     check(q.names===undefined && q.sources===undefined,'export_slice_invalid_request');
   } else {
@@ -161,7 +240,7 @@ function readRequest() {
       check(Object.values(q.sources).reduce((s,x)=>s+x.length,0)<=STAR_BYTES,'export_star_source_budget');
     }
   }
-  return {source:q.source, mode, names:q.names, sources:q.sources};
+  return {source:q.source, mode, names:q.names, sources:q.sources, localFetchBinding:q.localFetchBinding===true};
 }
 function word(ts, node) {
   check(node && ts.isIdentifier(node) && NAME.test(node.text), 'unsupported_module_export_name');
@@ -313,14 +392,72 @@ function reduceStars(ts,source,analysis,requested,sources) {
   };
 }
 
-try {
-  environment();
-  const q=readRequest(), ts=compiler(), result=analyze(ts,q.source,q.mode==='links'?MAX_EDGES:4096);
-  const output=q.mode==='links'?result.links.map(({node,...link})=>link):
+function outputFor(ts,q) {
+  const result=analyze(ts,q.source,q.mode==='links'?MAX_EDGES:4096,q.localFetchBinding);
+  return q.mode==='links'?result.links.map(({node,...link})=>link):
     q.mode==='star-index'?starBarrel(ts,result).map(x=>x.value):
     q.mode==='star-select'?reduceStars(ts,q.source,result,q.names,q.sources):
     reduceBarrel(ts,q.source,q.names,result);
-  process.stdout.write(JSON.stringify(output)+'\n');
+}
+
+const MAX_WORKER_CALLS=400, MAX_WORKER_IN=128*1024**2, MAX_WORKER_OUT=32*1024**2;
+const MAX_FRAMED_RESULT=1500001; // one status byte + unchanged caller's bounded JSON
+function readExact(count,allowBoundaryEof) {
+  const out=Buffer.allocUnsafe(count);
+  let offset=0;
+  while(offset<count){
+    const n=fs.readSync(0,out,offset,count-offset,null);
+    if(!n){
+      if(!offset&&allowBoundaryEof)return null;
+      throw new Refuse('export_worker_truncated_frame');
+    }
+    offset+=n;
+  }
+  return out;
+}
+function writeExact(buffer){
+  let offset=0;
+  while(offset<buffer.length){
+    const n=fs.writeSync(1,buffer,offset,buffer.length-offset,null);
+    check(n>0,'export_worker_output_failed');
+    offset+=n;
+  }
+}
+function worker(ts) {
+  let count=0, received=0, sent=0;
+  for(;;){
+    const head=readExact(4,true);
+    if(!head)return;
+    const size=head.readUInt32BE(0);
+    check(size>0&&size<=MAX_WIRE,'export_worker_frame_budget');
+    received+=4+size;
+    check(++count<=MAX_WORKER_CALLS&&received<=MAX_WORKER_IN,'export_worker_input_budget');
+    // Invalid request syntax/schema is a protocol failure, not a refusal frame.
+    const q=validateRequest(readExact(size,false));
+    let status=0, data;
+    try{
+      data=JSON.stringify(outputFor(ts,q));
+    } catch(e){
+      if(!(e instanceof Refuse)||!/^([a-z][a-z0-9_]{1,100})$/.test(e.message)||e.message.includes('_budget'))throw e;
+      status=1;data=e.message;
+    }
+    check(typeof data==='string','export_worker_internal_failure');
+    const bytes=Buffer.from(data,'utf8'), length=bytes.length+1;
+    sent+=4+length;
+    check(length<=MAX_FRAMED_RESULT&&sent<=MAX_WORKER_OUT,'export_worker_output_budget');
+    const header=Buffer.allocUnsafe(5);
+    header.writeUInt32BE(length,0);header[4]=status;
+    writeExact(header);writeExact(bytes);
+  }
+}
+
+try {
+  environment();
+  if(process.argv[2]===WORKER_ARG)worker(compiler());
+  else {
+    const q=readRequest(),output=outputFor(compiler(),q);
+    process.stdout.write(JSON.stringify(output)+'\n');
+  }
 } catch (e) {
   process.stderr.write((e instanceof Refuse?e.message:'export_slice_internal_failure')+'\n');
   process.exitCode=1;

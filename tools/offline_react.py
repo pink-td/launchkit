@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import functools
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -71,7 +72,7 @@ def _locked(rel, digest, limit):
         raise Unsupported("react_vendor_source_hash_mismatch")
     return raw
 
-def _run(binary,data,ext,deadline,vendor=False):
+def _run(binary,data,ext,deadline,vendor=False,*,production_vendor=False):
     if time.monotonic()>=deadline:
         raise Unsupported("react_transform_deadline")
     cmd=[str(binary),"--loader="+ext.lstrip("."),"--format=esm","--target=es2020",
@@ -81,6 +82,9 @@ def _run(binary,data,ext,deadline,vendor=False):
         cmd+=["--jsx=automatic","--jsx-import-source=react"]
     if vendor:
         cmd+=["--minify","--legal-comments=inline"]
+    if production_vendor:
+        if vendor or ext!=".js":raise Unsupported("conflicting_trusted_transform_profiles")
+        cmd+=['--define:process.env.NODE_ENV="production"',"--ignore-annotations","--tree-shaking=false"]
     env={k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT","WINDIR")}
     env.update(GOMAXPROCS="2",GOMEMLIMIT="96MiB")
     try:
@@ -500,7 +504,8 @@ def _imports(raw,deadline):
     return text,result
 
 
-EXPORT_TOOL_SHA256='3f31f5884d307fb90c69038d6614d80ee61d980b46baedd9ff4abfe00918dd69'
+EXPORT_TOOL_SHA256='92af1183fac45a98270d3516f96451f96d506e2dcd75e451e848cda75a315392'
+LINK_SCOPE=ContextVar('studio_trusted_browser_link_scope',default=None)
 
 
 @functools.lru_cache(1)
@@ -508,12 +513,12 @@ def _export_tools():
     shared=_ast_tool()
     if not shared:return None
     tool=ts.ROOT/'tools'/'react_export_slice.cjs'
-    if tool.resolve(strict=True)!=tool or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
+    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=21_380 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
         raise Unsupported('react_export_tool_hash_mismatch')
     return shared[0],tool
 
 
-def _export_check(text,mode,deadline,names=None,sources=None):
+def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False):
     route=_export_tools()
     if not route:return None
     node,script=route
@@ -522,27 +527,41 @@ def _export_check(text,mode,deadline,names=None,sources=None):
     env={k:v for k,v in os.environ.items() if k.upper() in ('SYSTEMROOT','WINDIR','SYSTEMDRIVE')}
     env.update({k:str(scratch) for k in ('TEMP','TMP','TMPDIR')})
     data={'mode':mode,'source':text}
+    if local_fetch_binding:
+        if mode!='links':raise Unsupported('local_method_classification_requires_link_mode')
+        data['localFetchBinding']=True
     if names is not None:data['names']=sorted(names)
     if sources is not None:data['sources']=sources
     wire=json.dumps(data,ensure_ascii=True).encode('ascii')
     if len(wire)>7*1024**2:raise Unsupported('public_browser_static_link_request_budget')
     if time.monotonic()>=deadline:raise Unsupported('react_transform_deadline')
+    from tools.react_link_worker import LinkWorkerError
+    budget=max(.04,min(6. if mode=='star-select' else 4.,deadline-time.monotonic()))
+    scope=LINK_SCOPE.get()
     try:
-        proc=subprocess.run([str(node),str(script)],cwd=ts.ROOT,env=env,input=wire,
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=max(.04,min(6. if mode=='star-select' else 4.,deadline-time.monotonic())),
-            shell=False,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
-    except (OSError,subprocess.TimeoutExpired) as exc:raise Unsupported('qualified_export_parser_unavailable') from None
-    if proc.returncode:
+        if scope is not None:
+            status,out=scope.request(node,script,ts.ROOT,env,wire,budget)
+            if status and not re.fullmatch(rb'[a-z][a-z0-9_]{1,100}',out):
+                scope.close(abort=True)
+                raise LinkWorkerError('invalid semantic refusal')
+        else:
+            proc=subprocess.run([str(node),str(script)],cwd=ts.ROOT,env=env,input=wire,
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=budget,
+                shell=False,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            status,out=proc.returncode,proc.stdout
+    except (OSError,subprocess.TimeoutExpired,LinkWorkerError):
+        raise Unsupported('qualified_export_parser_unavailable') from None
+    if status:
         if mode in ('slice','star-index','star-select'):return None
         raise Unsupported('browser_module_static_link_analysis_rejected')
-    if len(proc.stdout)>1500000:raise Unsupported('browser_module_link_analysis_budget')
-    try:return json.loads(proc.stdout)
+    if len(out)>1500000:raise Unsupported('browser_module_link_analysis_budget')
+    try:return json.loads(out)
     except ValueError:raise Unsupported('browser_module_link_analysis_invalid') from None
 
 
-def _named_links(raw,deadline):
+def _named_links(raw,deadline,*,local_fetch_binding=False):
     text=raw.decode('ascii')
-    data=_export_check(text,'links',deadline)
+    data=_export_check(text,'links',deadline,local_fetch_binding=local_fetch_binding)
     if data is None:
         t,links=_imports(raw,deadline)
         return t,[(spec,lo,hi,side,('*',)) for spec,lo,hi,side in links]
@@ -561,12 +580,13 @@ def _named_links(raw,deadline):
     return text,out
 
 
-VISIBILITY_TOOL_SHA256='fe843f0a2823b494260ff9644698fbd426ebee8c94bd81cbd212c4a8e584f7d0'
+VISIBILITY_TOOL_SHA256='1b5ae41fe5970b5e0f182590a6a5c69e9947ea95f4356265073bb7e2f2f26da4'
 
-def _visible_exports(raw,names,deadline):
+def _visible_exports(raw,names,deadline,*,production=False):
     # Only a bounded, already transformed module reaches this pure parser.
     # The usual strict scan then checks every node remaining in the closed graph.
-    if not names or '*' in names or len(names)>100 or len(raw)>384*1024:return None
+    mode_only='*' in names
+    if not names or (mode_only and not production) or len(names)>100 or len(raw)>384*1024:return None
     tools=_ast_tool()
     if tools is None:return None
     node=tools[0];script=ts.ROOT/'tools'/'browser_export_visibility.cjs'
@@ -578,7 +598,10 @@ def _visible_exports(raw,names,deadline):
     env.update({k:str(scratch) for k in ('TEMP','TMP','TMPDIR')})
     remaining=deadline-time.monotonic()
     if remaining<.15:raise Unsupported('react_transform_deadline')
-    payload=json.dumps({'text':raw.decode('ascii'),'names':sorted(names)},ensure_ascii=True).encode('ascii')
+    request={'text':raw.decode('ascii'),'names':['*'] if mode_only else sorted(names)}
+    if mode_only:request['modeGuardOnly']=True
+    if production:request['productionReactForwardRef']=True
+    payload=json.dumps(request,ensure_ascii=True).encode('ascii')
     if len(payload)>1_000_000:return None
     try:
         proc=subprocess.run([str(node),str(script)],cwd=ts.ROOT,env=env,input=payload,
@@ -588,17 +611,27 @@ def _visible_exports(raw,names,deadline):
     if proc.returncode or not 0<len(proc.stdout)<=1_050_000:return None
     try:
         doc=json.loads(proc.stdout)
-        if type(doc) is not dict or set(doc)!={'source','removedFunctions','removedExports'}:return None
+        required_keys={'source','removedFunctions','removedExports'}
+        if production:required_keys.update(('removedFactories','removedFalseGuards','foldedBundlerModeGuards'))
+        if type(doc) is not dict or set(doc)!=required_keys:return None
         filtered=doc['source'].encode('ascii')
-        removed=doc['removedFunctions']; removed_exports=doc['removedExports']
+        removed=doc['removedFunctions']; removed_exports=doc['removedExports']; factories=doc.get('removedFactories',[])
+        guards=doc.get('removedFalseGuards',0); folds=doc.get('foldedBundlerModeGuards',0)
         valid=lambda a: type(a) is list and len(a)<=250 and all(isinstance(k,str) and re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$]{0,100}',k) for k in a) and len(set(a))==len(a)
-        if (not 0<len(filtered)<=384*1024 or not valid(removed) or not removed or not valid(removed_exports)
-            or names.intersection(removed_exports) or filtered==raw):
+        if (not 0<len(filtered)<=384*1024 or not valid(removed) or not valid(factories)
+            or type(guards) is not int or not 0<=guards<=250 or type(folds) is not int or not 0<=folds<=128
+            or not (removed or factories or guards or folds)
+            or (mode_only and (removed or removed_exports or factories or guards or folds<1))
+            or not valid(removed_exports) or names.intersection(removed_exports) or filtered==raw):
             return None
     except (ValueError,TypeError,UnicodeError,AttributeError):return None
-    return filtered,dict(removedFunctions=removed,removedExports=removed_exports,normalizedSourceSha256=_sha(raw),
-                         projectedSourceSha256=_sha(filtered),projectionToolSha256=VISIBILITY_TOOL_SHA256,
-                         declaredSideEffectsFalse=True)
+    policy={"process.env.NODE_ENV":"production","sourceAnnotationsTrusted":False,
+            "fixedFactory":"audited production React 18.3.1 forwardRef"} if production else None
+    return filtered,dict(removedFunctions=removed,removedExports=removed_exports,removedFactories=factories,
+                         removedFalsePrimitiveWrites=guards,foldedBundlerModeGuards=folds,
+                         normalizedSourceSha256=_sha(raw),projectedSourceSha256=_sha(filtered),
+                         projectionToolSha256=VISIBILITY_TOOL_SHA256,modeGuardOnly=mode_only,
+                         authorStaticCondition=policy,declaredSideEffectsFalse=True)
 
 
 def _slice_barrel(raw,names,deadline,*,package=None):
@@ -662,6 +695,17 @@ def _generic_profile(base,files):
 
 
 def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"):
+    from tools.react_link_worker import LinkScope
+    scope=LinkScope()
+    restore=LINK_SCOPE.set(scope)
+    try:
+        return _compile_react(entry,files,exists,registry_fetch=registry_fetch,profile=profile)
+    finally:
+        LINK_SCOPE.reset(restore)
+        scope.close()
+
+
+def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"):
     """Return (transformed ZIP source map, reserved assets, qualification receipt).
 
     Only named and bounded ZIP bytes can reach the transformer's stdin. The
@@ -691,13 +735,17 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
     else:
         qualification,external_lock,project_manifest=_generic_profile(base,files)
         bare={};vendor={};versions={};locks={}
+    fixed_production_18=bool(react and versions.get("react")=="18.3.1"
+              and home.name=="vendor_local_react18" and locks.get("PROVENANCE.json")==REACT18_LOCK["PROVENANCE.json"])
     binary=ts._trusted_bin()
     deadline=time.monotonic()+(40 if registry_fetch else SECONDS)
     found={};style_inputs={};seen_case=set();vendor_used=set();reports=[];pending=[head]
     packages=None;package_modules={};package_pending=[];direct_public=set();demands={};completed={};slices={};visibility={};visibility_runs=0
 
+    locked_module_limit=224 if fixed_production_18 else 112
+    locked_module_bytes=0
     def enrolled(dep,importer=None,names=("*",)):
-        nonlocal packages
+        nonlocal packages,locked_module_bytes
         from tools.browser_vendor_link import BrowserLink,virtual_name
         if external_lock is None:raise Unsupported('browser_runtime_dependency_requires_exact_npm_lock')
         try:
@@ -716,7 +764,9 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
             raise fail from None
         target=posixpath.join(base,PREFIX+virtual_name(module))
         if target not in package_modules:
-            if len(package_modules)>=112:raise Unsupported('browser_package_module_count_budget')
+            if len(package_modules)>=locked_module_limit:raise Unsupported('browser_package_module_count_budget')
+            locked_module_bytes+=len(module.data)
+            if locked_module_bytes>12*1024**2:raise Unsupported('locked_browser_graph_module_bytes_budget')
             package_modules[target]=module;demands[target]=set()
         union=demands[target]|set(names)
         union={'*'} if '*' in union or len(union)>120 else union
@@ -802,7 +852,18 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
             if target in active or len(active)>=12:raise Unsupported("cjs_dependency_cycle_or_depth")
             if target in done:return done[target]
             active.add(target);edges[target]=[]
-            facts=bridge.analyze(data.data);links={}
+            probe=False
+            try:facts=bridge.analyze(data.data)
+            except bridge.Refuse as exc:
+                if (exc.code!="cjs_runtime_reference_not_supported" or not fixed_production_18 or
+                        not data.pin.resolved.startswith("https://registry.npmjs.org/") or _sha(data.data)!=data.sha256):
+                    raise
+                # A published bytes-verified module may keep one audited typeof
+                # feature-test in the existing no-network isolated browser. The
+                # parser still refuses every broader use of browser/host globals.
+                facts=bridge.analyze(data.data,isolated_dom_feature=True)
+                probe=True
+            links={}
             for dep in facts["requires"]:
                 if dep=="react" and dep in bare:
                     # Only the fixed React singleton is an eligible ESM bridge
@@ -813,7 +874,7 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
                 other=enrolled(dep,data,("default",))
                 child=package_modules[other]
                 if child.basis!=strict_kind:raise Unsupported("unqualified_cjs_to_esm_dependency")
-                verified,_=collect(other,child)
+                verified,_,_=collect(other,child)
                 links[dep]={"path":_rel_import(other,target),"kind":"cjs-default","moduleId":other,
                             "verifiedNamedExports":sorted(verified)}
                 if other not in edges[target]:edges[target].append(other)
@@ -823,11 +884,12 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
                 row=links.get(selector) or {}
                 if row.get("kind")!="cjs-default":raise Unsupported("cjs_selector_target_not_cjs")
                 known=set(row["verifiedNamedExports"])
-            active.remove(target);done[target]=(known,links)
+            active.remove(target);done[target]=(known,links,probe)
             return done[target]
         try:
-            _,resolved=collect(root,module)
-            out,proof=bridge.wrap(module.data,resolved,sorted(requested),graph=edges,module_id=root)
+            _,resolved,probe=collect(root,module)
+            out,proof=bridge.wrap(module.data,resolved,sorted(requested),graph=edges,module_id=root,
+                                  isolated_dom_feature=probe)
         except bridge.Refuse as exc:raise Unsupported(exc.code) from None
         return out,proof
     lib_budget=0;passes=0
@@ -836,7 +898,7 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
         required=set(demands[target])
         if completed.get(target)==required:continue
         passes+=1
-        if passes>145:raise Unsupported('public_browser_module_link_pass_budget')
+        if passes>(300 if fixed_production_18 else 145):raise Unsupported('public_browser_module_link_pass_budget')
         module=package_modules[target]
         if not 0<len(module.data)<=350*1024:
             raise Unsupported('public_browser_module_byte_budget')
@@ -859,24 +921,31 @@ def compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react"
             del slices[target]
         emitted=_run(binary,cut or module.data,'.js',deadline)
         visibility.pop(target,None)
-        try:normalized,edges=_named_links(emitted,deadline)
+        local_method=(fixed_production_18 and cut is None and packages.declared_side_effect_free(module))
+        try:normalized,edges=_named_links(emitted,deadline,local_fetch_binding=local_method)
         except Unsupported as initial:
-            if (cut is None and initial.reason in ('browser_module_static_link_analysis_rejected','host_or_remote_runtime_dependency')
-                    and packages.declared_side_effect_free(module) and required and '*' not in required and visibility_runs<8):
+            eligible=(cut is None and initial.reason in ('browser_module_static_link_analysis_rejected','host_or_remote_runtime_dependency')
+                and packages.declared_side_effect_free(module) and required and ('*' not in required or fixed_production_18) and visibility_runs<8)
+            validated=None;failure=initial
+            if eligible:
                 visibility_runs+=1
-                projected=_visible_exports(emitted,required,deadline)
-            else:projected=None
-            if projected is None:
-                if not getattr(initial,'blockAt',None):
-                    initial.blockAt={'importer':module.pin.name+'@'+module.pin.version,'requested':module.path}
-                raise
-            admitted,proof=projected
-            try:normalized,edges=_named_links(admitted,deadline)
-            except Unsupported as err:
-                err.blockAt={'importer':module.pin.name+'@'+module.pin.version,'requested':module.path}
-                raise
+                mode_options=(True,) if '*' in required else (False,True) if fixed_production_18 else (False,)
+                for prod in mode_options:
+                    baseline=_run(binary,module.data,'.js',deadline,production_vendor=True) if prod else emitted
+                    projected=_visible_exports(baseline,required,deadline,production=prod)
+                    if projected is None:continue
+                    admitted,proof=projected
+                    try:normalized,edges=_named_links(admitted,deadline,local_fetch_binding=local_method)
+                    except Unsupported as err:
+                        failure=err
+                        continue
+                    validated=proof
+                    break
+            if validated is None:
+                failure.blockAt={'importer':module.pin.name+'@'+module.pin.version,'requested':module.path}
+                raise failure
             visibility[target]=dict(package=module.pin.name,version=module.pin.version,path=module.path,
-                     officialModuleSha256=module.sha256,demand=sorted(required),retainedGraphPassedStrictLink=True,**proof)
+                 officialModuleSha256=module.sha256,demand=sorted(required),retainedGraphPassedStrictLink=True,**validated)
         fix=[]
         for dep,lo,hi,only_effect,names in edges:
             if dep in bare:

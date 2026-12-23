@@ -76,14 +76,153 @@ function compiler() {
  * unmodified strict browser graph verifier. */
 const NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,119}$/;
 const refuse = (reason) => { throw new Refuse('export_visibility_' + reason); };
-function project(ts, text, names) {
+const PRODUCTION_REACT18 = Object.freeze({
+  'react.mjs': '0b697bc60e6244effe551851fd7bc0a7f75ddbd83d841e55da392a962bd0871c',
+  'react-runtime.mjs': '9d95f54fb2bb7ef36fb2d560a9cb3d0b5080c99cb982fcef5a8ff75990f2cfb1',
+  'react-dom.mjs': '563c2e164468b29220ddcbd2908e5373f2e49462acef3dc87916ed834c06e042',
+  'react-runtime-dom.mjs': 'd5946acd5543cfaf97f06fdd7669d5c2f82be51027b7f68d8ad8982aa933eb97',
+  'PROVENANCE.json': 'd4f2212df00144098b874b6ca39dc28c52a71041cc4beb943d5d83f63f404572'
+});
+function verifyProductionReact18() {
+  for (const [file, expected] of Object.entries(PRODUCTION_REACT18)) {
+    const full = local(path.join(ROOT, 'tools', 'vendor_local_react18', file), 'export_visibility_unpinned_react_runtime');
+    const meta = fs.statSync(full);
+    if (!meta.isFile() || !meta.size || meta.size > 1024 * 1024) refuse('unpinned_react_runtime');
+    const bytes = fs.readFileSync(full);
+    if (bytes.length !== meta.size || createHash('sha256').update(bytes).digest('hex') !== expected)
+      refuse('unpinned_react_runtime');
+  }
+}
+function compactBundlerMode(ts, text) {
+  const sf = ts.createSourceFile('before-mode.js', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  if (sf.parseDiagnostics.length || !ts.isExternalModule(sf)) refuse('not_unambiguous_esm');
+  const bareName = (node, name) => ts.isIdentifier(node) && node.text === name && node.getText(sf) === name;
+  const access = (node, name) => ts.isPropertyAccessExpression(node) && !node.questionDotToken && bareName(node.name, name);
+  function modeEnv(node) {
+    return access(node, 'env') && ts.isMetaProperty(node.expression) &&
+      node.expression.keywordToken === ts.SyntaxKind.ImportKeyword && bareName(node.expression.name, 'meta');
+  }
+  function matches(node) {
+    if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+        !ts.isStringLiteral(node.right) || node.right.text !== 'production' ||
+        !/^(['"])production\1$/.test(node.right.getText(sf)) ||
+        !ts.isParenthesizedExpression(node.left)) return false;
+    const a = node.left.expression;
+    if (!ts.isConditionalExpression(a) || !modeEnv(a.condition) ||
+        !access(a.whenTrue, 'MODE') || !modeEnv(a.whenTrue.expression)) return false;
+    return bareName(a.whenFalse, 'undefined') || (ts.isVoidExpression(a.whenFalse) &&
+      ts.isNumericLiteral(a.whenFalse.expression) && a.whenFalse.expression.getText(sf) === '0');
+  }
+  const edits = [], queue = [sf];
+  let visits = 0;
+  while (queue.length) {
+    if (++visits > MAX_NODES) refuse('node_budget');
+    const n = queue.pop();
+    if (matches(n)) {
+      if (edits.length >= 128) refuse('bundler_mode_guard_budget');
+      const lo = n.getStart(sf), hi = n.end;
+      edits.push({lo, hi, replacement: ' false ' + text.slice(lo, hi).replace(/[^\r\n]/g, ' ')});
+      continue;
+    }
+    ts.forEachChild(n, child => { queue.push(child); });
+  }
+  if (!edits.length) return {text, count: 0};
+  edits.sort((a,b) => a.lo-b.lo);
+  let cursor = 0;
+  const parts = [];
+  for (const e of edits) {
+    if (!(cursor <= e.lo && e.lo < e.hi && e.hi <= text.length)) refuse('invalid_spans');
+    parts.push(text.slice(cursor,e.lo),e.replacement);
+    cursor = e.hi;
+  }
+  parts.push(text.slice(cursor));
+  const out = parts.join('');
+  const expected = [];
+  let i = 0;
+  for (const st of sf.statements) {
+    const begin = st.getStart(sf);
+    let at = begin;
+    const bits = [];
+    while (i < edits.length && edits[i].lo < st.end) {
+      const e = edits[i++];
+      if (!(at <= e.lo && e.hi <= st.end)) refuse('invalid_spans');
+      bits.push(text.slice(at,e.lo),e.replacement);at=e.hi;
+    }
+    bits.push(text.slice(at,st.end));
+    expected.push(bits.join('').trim());
+  }
+  const checkFile = ts.createSourceFile('after-mode.js', out, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+  if (i !== edits.length || checkFile.parseDiagnostics.length || !ts.isExternalModule(checkFile) ||
+      checkFile.statements.length !== expected.length ||
+      checkFile.statements.some((st,n) => st.getText(checkFile) !== expected[n]))
+    refuse('retained_statement_boundary_changed');
+  return {text:out,count:edits.length};
+}
+function project(ts, text, names, productionReactForwardRef) {
+  let folded = 0;
+  if (productionReactForwardRef) {
+    const guard = compactBundlerMode(ts, text);
+    text = guard.text;
+    folded = guard.count;
+  }
   const sf = ts.createSourceFile('input.js', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
   if (sf.parseDiagnostics.length || !ts.isExternalModule(sf)) refuse('not_unambiguous_esm');
+  // A bare external star prevents proving the complete export-use closure. It
+  // does not affect the earlier independent expression/statement parity check.
+  // Return that prepass only; do not remove any declaration, edge, or metadata.
+  if (folded && sf.statements.some(st => ts.isExportDeclaration(st) &&
+      !st.exportClause && !st.isTypeOnly && !st.attributes && !st.assertClause &&
+      st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier))) {
+    return {source: text, removedFunctions: [], removedExports: [], removedFactories: [],
+      removedFalseGuards: 0, foldedBundlerModeGuards: folded};
+  }
   const takeName = x => {
     if (!x || !ts.isIdentifier(x) || !NAME.test(x.text)) refuse('unsupported_export_binding');
     return x.text;
   };
   const demand = new Set(names), known = new Set(), functions = new Map(), named = [], roots = [], held = new Set();
+  const falseGuards = [];
+  function isInertFalseAssignment(st) {
+    if (!productionReactForwardRef || !ts.isIfStatement(st) || st.expression.kind !== ts.SyntaxKind.FalseKeyword ||
+        st.elseStatement) return false;
+    const body = ts.isBlock(st.thenStatement) && st.thenStatement.statements.length === 1
+      ? st.thenStatement.statements[0] : st.thenStatement;
+    if (!ts.isExpressionStatement(body) || !ts.isBinaryExpression(body.expression) ||
+        body.expression.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+    const {left, right} = body.expression;
+    return ts.isPropertyAccessExpression(left) && !left.questionDotToken &&
+      ts.isIdentifier(left.expression) && ts.isIdentifier(left.name) &&
+      (ts.isStringLiteral(right) || ts.isNumericLiteral(right) || ts.isBigIntLiteral(right) ||
+       [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(right.kind));
+  }
+  const namespaces = sf.statements.filter(st => ts.isImportDeclaration(st) &&
+    ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text === 'react' &&
+    !st.attributes && !st.assertClause && !st.importClause?.isTypeOnly &&
+    st.importClause?.namedBindings && ts.isNamespaceImport(st.importClause.namedBindings));
+  const namespace = productionReactForwardRef && namespaces.length === 1
+    ? takeName(namespaces[0].importClause.namedBindings.name) : null;
+  function factory(st, mods) {
+    if (!namespace || !ts.isVariableStatement(st) || !(st.declarationList.flags & ts.NodeFlags.Const) ||
+        st.declarationList.declarations.length !== 1 ||
+        mods.some(m => m.kind !== ts.SyntaxKind.ExportKeyword)) return null;
+    const d = st.declarationList.declarations[0], call = d.initializer;
+    if (!ts.isIdentifier(d.name) || d.name.text === namespace || d.type || d.exclamationToken ||
+        !call || !ts.isCallExpression(call) || call.questionDotToken || call.typeArguments ||
+        call.arguments.length !== 1) return null;
+    const callee = call.expression;
+    if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken ||
+        !ts.isIdentifier(callee.expression) || callee.expression.text !== namespace ||
+        callee.name.text !== 'forwardRef') return null;
+    const cb = call.arguments[0];
+    if (!(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb) && !cb.name) ||
+        cb.modifiers?.length || cb.asteriskToken || cb.typeParameters || cb.type ||
+        !cb.body || !ts.isBlock(cb.body) ||
+        cb.parameters.some(p => !ts.isIdentifier(p.name) || p.initializer || p.type ||
+          p.dotDotDotToken || p.questionToken || p.modifiers?.length) ||
+        new Set(cb.parameters.map(p => p.name.text)).size !== cb.parameters.length)
+      return null;
+    return takeName(d.name);
+  }
   const introduce = label => {
     if (known.has(label)) refuse('duplicate_export');
     known.add(label);
@@ -94,6 +233,7 @@ function project(ts, text, names) {
     return node.elements.flatMap(x => ts.isOmittedExpression(x) ? [] : binds(x.name));
   }
   for (const st of sf.statements) {
+    if (isInertFalseAssignment(st)) { falseGuards.push(st); continue; }
     const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) || [] : [];
     const isExport = mods.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
     const isDefault = mods.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
@@ -148,7 +288,14 @@ function project(ts, text, names) {
         for (const d of st.declarationList.declarations) for (const k of binds(d.name)) introduce(k);
       } else refuse('unsupported_export_statement');
     }
-    roots.push(st); // declarations with initializers, classes, statements are never removed
+    const candidateFactory = factory(st, mods);
+    if (candidateFactory) {
+      if (functions.has(candidateFactory)) refuse('duplicate_function');
+      functions.set(candidateFactory, {st, isExport, factory: true});
+      if (isExport && demand.has(candidateFactory)) held.add(candidateFactory);
+      continue;
+    }
+    roots.push(st); // every other initializer, class and statement is retained
   }
   if (names.some(x => !known.has(x))) refuse('demand_not_explicitly_exported');
   for (const x of named) for (const m of x.members) if (demand.has(m.label) && functions.has(m.local)) held.add(m.local);
@@ -173,20 +320,23 @@ function project(ts, text, names) {
   for (const root of roots) observe(root);
   for (let i = 0; i < queue.length; i++) observe(functions.get(queue[i]).st);
   const gone = new Set([...functions.keys()].filter(n => !held.has(n)));
-  if (!gone.size) refuse('no_proven_removal');
+  if (!gone.size && !falseGuards.length && !folded) refuse('no_proven_removal');
   const removedExports = [], edits = [];
+  function mask(st) {
+    const lo = st.getStart(sf), hi = st.end;
+    edits.push({lo, hi, statement: st, mask: true, replacement: text.slice(lo, hi).replace(/[^\r\n]/g, ' ')});
+  }
+  for (const st of falseGuards) mask(st);
   for (const label of gone) {
     const {st, isExport} = functions.get(label);
     if (isExport) removedExports.push(label);
-    // Preserve surrounding token separation and line breaks.
-    const lo = st.getStart(sf), hi = st.end;
-    edits.push({lo, hi, replacement: text.slice(lo, hi).replace(/[^\r\n]/g, ' ')});
+    mask(st);
   }
   for (const {clause, members} of named) {
     if (!members.some(m => gone.has(m.local))) continue;
     const chosen = members.filter(m => !gone.has(m.local));
     for (const m of members) if (gone.has(m.local)) removedExports.push(m.label);
-    edits.push({lo: clause.getStart(sf), hi: clause.end,
+    edits.push({lo: clause.getStart(sf), hi: clause.end, statement: clause.parent,
       replacement: '{ ' + chosen.map(m => m.e.getText(sf)).join(', ') + ' }'});
   }
   edits.sort((a, b) => b.lo - a.lo);
@@ -198,7 +348,28 @@ function project(ts, text, names) {
   }
   const checkFile = ts.createSourceFile('projected.js', projected, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
   if (checkFile.parseDiagnostics.length || !ts.isExternalModule(checkFile)) refuse('invalid_projection');
-  return {source: projected, removedFunctions: [...gone].sort(), removedExports: removedExports.sort()};
+  // An otherwise valid parse can silently join retained neighbors via ASI.
+  // Check precisely that every unmasked top-level statement still has its
+  // original isolated token span, including the one permitted alias edit.
+  const byStatement = new Map(edits.map(e => [e.statement, e]));
+  const expected = [];
+  for (const st of sf.statements) {
+    const edit = byStatement.get(st);
+    if (edit?.mask) continue;
+    const begin = st.getStart(sf);
+    expected.push(edit ? text.slice(begin, edit.lo) + edit.replacement + text.slice(edit.hi, st.end) : text.slice(begin, st.end));
+  }
+  if (checkFile.statements.length !== expected.length ||
+      checkFile.statements.some((st, i) => st.getText(checkFile) !== expected[i]))
+    refuse('retained_statement_boundary_changed');
+  const result = {source: projected,
+    removedFunctions: [...gone].filter(n => !functions.get(n).factory).sort(), removedExports: removedExports.sort()};
+  if (productionReactForwardRef) {
+    result.removedFactories = [...gone].filter(n => functions.get(n).factory).sort();
+    result.removedFalseGuards = falseGuards.length;
+    result.foldedBundlerModeGuards = folded;
+  }
+  return result;
 }
 function request() {
   const buf = Buffer.allocUnsafe(MAX_INPUT + 1);
@@ -213,17 +384,33 @@ function request() {
   try {
     r = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(buf.subarray(0, length)));
   } catch (_) { refuse('invalid_request'); }
-  if (!r || Object.keys(r).sort().join(',') !== 'names,text' || typeof r.text !== 'string' ||
+  const keys = r && Object.keys(r).sort().join(',');
+  const guardOnly = keys === 'modeGuardOnly,names,productionReactForwardRef,text' &&
+    r.modeGuardOnly === true && r.productionReactForwardRef === true;
+  const ordinary = keys === 'names,text' ||
+    (keys === 'names,productionReactForwardRef,text' && r.productionReactForwardRef === true);
+  if (!r || (!ordinary && !guardOnly) || typeof r.text !== 'string' ||
       !r.text || Buffer.byteLength(r.text) > 384 * 1024 || r.text.includes('\0') ||
       !Array.isArray(r.names) || r.names.length < 1 || r.names.length > 100 ||
-      !r.names.every(n => typeof n === 'string' && NAME.test(n)) || new Set(r.names).size !== r.names.length)
+      (guardOnly ? !(r.names.length === 1 && r.names[0] === '*') :
+       (!r.names.every(n => typeof n === 'string' && NAME.test(n)) || new Set(r.names).size !== r.names.length)))
     refuse('invalid_request');
   return r;
 }
 try {
   environment();
   const r = request();
-  const out = project(compiler(), r.text, r.names);
+  if (r.productionReactForwardRef) verifyProductionReact18();
+  const ts = compiler();
+  let out;
+  if (r.modeGuardOnly) {
+    const folded = compactBundlerMode(ts, r.text);
+    if (!folded.count) refuse('no_proven_removal');
+    // Open export graph: the only admissible change is the independently
+    // parity-checked environment expression prepass. Never examine liveness.
+    out = {source:folded.text, removedFunctions:[], removedExports:[], removedFactories:[],
+           removedFalseGuards:0, foldedBundlerModeGuards:folded.count};
+  } else out = project(ts, r.text, r.names, r.productionReactForwardRef === true);
   process.stdout.write(JSON.stringify(out) + '\n');
 } catch (e) {
   process.stderr.write((e instanceof Refuse ? e.message : 'export_visibility_internal_failure') + '\n');

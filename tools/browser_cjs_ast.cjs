@@ -41,9 +41,11 @@ function local(target, reason) {
   }
   return direct;
 }
+const DOM_PROBE_OPTION='--isolated-dom-feature-probe';
 function environment() {
+  const hosted=process.argv.length===3&&process.argv[2]===DOM_PROBE_OPTION;
   check(!process.env.NODE_PATH && !process.env.NODE_OPTIONS &&
-        process.execArgv.length === 0 && process.argv.length === 2, 'invalid_module_map_process_environment');
+        process.execArgv.length===0&&(process.argv.length===2||hosted),'invalid_module_map_process_environment');
   for (const k of ['TEMP', 'TMP', 'TMPDIR']) {
     const tmp = local(process.env[k], 'invalid_local_temp_environment');
     try {
@@ -136,41 +138,132 @@ function productionRedirect(ts,st,text,sf){
     const call=s.expression.right;
     if(!required(ts,call)||call.arguments.length!==1||!exactString(ts,call.arguments[0],text,sf))return null;
     const v=call.arguments[0].text;
-    return /^\.\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:c?js)$/.test(v)?v:null;
+    const direct=/^\.\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:c?js)$/.test(v);
+    if(direct)return {direct:true,path:v};
+    // Some published shims are one directory beneath their paired CJS entry
+    // files. Recognize just that layout; the caller still resolves it inside
+    // the same verified archive and analyzes the selected CJS module.
+    const m=v.length<=165 && /^(\.\.\/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)\.(production|development)\.(c?js)$/.exec(v);
+    const left=s.expression.left;
+    if(!m || call.typeArguments || call.expression.getText(sf)!=='require' ||
+       left.expression.getText(sf)!=='module' || left.name.getText(sf)!=='exports')return null;
+    return {direct:false,path:v,stem:m[1],mode:m[2],ext:m[3]};
   }
   const a=branch(top.thenStatement), b=branch(top.elseStatement);
   if(!a || !b)return null;
-  return k===ts.SyntaxKind.EqualsEqualsEqualsToken?a:b;
+  const forward=k===ts.SyntaxKind.EqualsEqualsEqualsToken, prod=forward?a:b, dev=forward?b:a;
+  if(a.direct&&b.direct)return prod.path;
+  if(a.direct||b.direct||prod.mode!=='production'||dev.mode!=='development'||
+     prod.stem!==dev.stem||prod.ext!==dev.ext||
+     e.left.expression.expression.getText(sf)!=='process'||e.left.expression.name.getText(sf)!=='env'||
+     e.left.name.getText(sf)!=='NODE_ENV')return null;
+  return prod.path;
 }
-function main(ts,text){
+function writesOrDeclaresBinding(ts,n) {
+  for(let child=n, p=n.parent;p;child=p,p=p.parent){
+    if((ts.isVariableDeclaration(p)||ts.isParameter(p)||ts.isBindingElement(p)||
+        ts.isFunctionLike(p)||ts.isClassLike(p)) && p.name===child)return true;
+    if(ts.isBinaryExpression(p)&&p.left===child &&
+       p.operatorToken.kind>=ts.SyntaxKind.FirstAssignment&&p.operatorToken.kind<=ts.SyntaxKind.LastAssignment)
+      return true;
+    if(((ts.isPrefixUnaryExpression(p)||ts.isPostfixUnaryExpression(p))&&p.operand===child &&
+        [ts.SyntaxKind.PlusPlusToken,ts.SyntaxKind.MinusMinusToken].includes(p.operator)) ||
+       (ts.isDeleteExpression(p)&&p.expression===child))return true;
+    if((ts.isForOfStatement(p)||ts.isForInStatement(p))&&p.initializer===child)return true;
+  }
+  return false;
+}
+// Preserve source and classify exactly one isolated-browser feature probe.
+// Property reads are not asserted pure: the caller must retain its sandbox.
+function isolatedDomFeatureProbe(ts,sf,text){
+  const ordered=[['window'],['window','document'],['window','document','createElement']];
+  const labels=new Set(ordered[2]), topFns=new Map();
+  for(const st of sf.statements)if(ts.isFunctionDeclaration(st)&&st.name){
+    const key=word(ts,st.name);
+    if(key)topFns.set(key,(topFns.get(key)||0)+1);
+  }
+  const ordinary=(n,key)=>word(ts,n)===key&&n.getText(sf)===key;
+  const results=[];
+  for(const st of sf.statements){
+    if(!ts.isVariableStatement(st)||st.modifiers?.length||st.declarationList.declarations.length!==1||
+       st.declarationList.getFirstToken(sf)?.kind!==ts.SyntaxKind.VarKeyword)continue;
+    const d=st.declarationList.declarations[0],e=d.initializer;
+    if(!word(ts,d.name)||d.type||d.exclamationToken||!e||!ts.isConditionalExpression(e))continue;
+    const branches=[e.whenTrue,e.whenFalse].map(n=>word(ts,n));
+    if(!branches.every((v,i)=>v&&ordinary(i?e.whenFalse:e.whenTrue,v)&&topFns.get(v)===1)||branches[0]===branches[1])
+      continue;
+    const split=n=>ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.BarBarToken;
+    const root=e.condition;
+    if(!split(root)||!split(root.left))continue;
+    const leaves=[root.left.left,root.left.right,root.right], refs=new Set();
+    function compare(leaf,path){
+      if(!ts.isBinaryExpression(leaf)||leaf.operatorToken.kind!==ts.SyntaxKind.EqualsEqualsEqualsToken||
+         !exactString(ts,leaf.left,text,sf)||leaf.left.text!=='undefined'||!ts.isTypeOfExpression(leaf.right))
+        return false;
+      let node=leaf.right.expression;
+      for(let i=path.length-1;i>0;i--){
+        if(!ts.isPropertyAccessExpression(node)||node.questionDotToken||!ordinary(node.name,path[i]))return false;
+        refs.add(node.name);node=node.expression;
+      }
+      if(!ordinary(node,path[0]))return false;
+      refs.add(node);
+      return true;
+    }
+    if(leaves.every((leaf,i)=>compare(leaf,ordered[i])))results.push(refs);
+  }
+  check(results.length===1,'cjs_isolated_dom_probe_unproven');
+  const approved=results[0], pending=[sf];
+  let count=0;
+  while(pending.length){
+    const n=pending.pop();
+    check(++count<=MAX_NODES,'cjs_ast_budget');
+    if((ts.isIdentifier(n)||ts.isStringLiteral(n)||ts.isNoSubstitutionTemplateLiteral(n))&&labels.has(n.text))
+      check(approved.has(n),'cjs_isolated_dom_probe_unproven');
+    ts.forEachChild(n,c=>{pending.push(c);});
+  }
+  return approved;
+}
+function main(ts,text,hosted=false){
   check(!text.includes('__studioCjs_'),'reserved_wrapper_identifier');
   const sf=ts.createSourceFile('input.js',text,ts.ScriptTarget.ES2022,true,ts.ScriptKind.JS);
   check(!sf.parseDiagnostics.length,'cjs_parse_failed');
+  const allowedDom=hosted?isolatedDomFeatureProbe(ts,sf,text):new Set();
   const st=sf.statements, redirect=productionRedirect(ts,st,text,sf);
   if(redirect)return {requires:[redirect],namedExports:[],selectors:[],wholeExport:true,
                        productionRedirect:redirect};
   check(st.length && ts.isExpressionStatement(st[0]) && exactString(ts,st[0].expression,text,sf) &&
         st[0].expression.text==='use strict','cjs_strict_directive_required');
   const allow=new Set(), requires=[], named=new Set(), selectors=[], seenRequire=new Set();
+  const leadNames=new Set(), groupedNames=new Set(), leadBindingNodes=new Set();
   let prologue=true, whole=false, exportWrite=false;
   for(let i=1;i<st.length;i++){
     const s=st[i], e=ts.isExpressionStatement(s)?s.expression:null;
-    let call=required(ts,e)?e:null;
-    if(ts.isVariableStatement(s)&&s.declarationList.declarations.length===1){
-      const dec=s.declarationList.declarations[0], init=dec.initializer;
-      if(required(ts,init)){
-        const name=word(ts,dec.name);
-        check(name && !['require','module','exports'].includes(name),'cjs_invalid_require_binding');
-        call=init;
+    const calls=required(ts,e)?[e]:[];
+    if(ts.isVariableStatement(s)&&s.declarationList.declarations.some(d=>required(ts,d.initializer))){
+      const group=s.declarationList.declarations, bundled=group.length>1;
+      check(group.length<=4 && (!bundled || (!s.modifiers?.length &&
+            [ts.SyntaxKind.VarKeyword,ts.SyntaxKind.ConstKeyword].includes(
+                s.declarationList.getFirstToken(sf)?.kind))), 'cjs_unsupported_require_group');
+      for(const dec of group){
+        const init=dec.initializer,name=word(ts,dec.name);
+        check(required(ts,init) && (!bundled || (init.expression.getText(sf)==='require' && !init.typeArguments &&
+             !dec.type && !dec.exclamationToken && dec.name.getText(sf)===name)) &&
+             name && !DENIED.has(name) && !EXTRAS.has(name) && !['process','exports'].includes(name) &&
+             !leadNames.has(name), 'cjs_invalid_require_binding');
+        leadNames.add(name);leadBindingNodes.add(dec.name);
+        if(bundled)groupedNames.add(name);
+        calls.push(init);
       }
     }
-    if(call){
-      check(prologue && call.arguments.length===1 && exactString(ts,call.arguments[0],text,sf),
-            'cjs_require_not_literal_prologue');
-      allow.add(call.expression);
-      const value=call.arguments[0].text;
-      if(!seenRequire.has(value)){seenRequire.add(value);requires.push(value);}
-      check(requires.length<=MAX_EDGES,'cjs_dependency_budget');
+    if(calls.length){
+      for(const call of calls){
+        check(prologue && call.arguments.length===1 && exactString(ts,call.arguments[0],text,sf),
+              'cjs_require_not_literal_prologue');
+        allow.add(call.expression);
+        const value=call.arguments[0].text;
+        if(!seenRequire.has(value)){seenRequire.add(value);requires.push(value);}
+        check(requires.length<=MAX_EDGES,'cjs_dependency_budget');
+      }
       continue;
     }
     prologue=false;
@@ -223,7 +316,9 @@ function main(ts,text){
       allow.add(n.expression.expression);
       selectors.push({lo:n.getStart(sf),hi:n.end});
     }
-    if(ts.isIdentifier(n)&&!allow.has(n)){
+    if(ts.isIdentifier(n)&&groupedNames.has(n.text)&&!leadBindingNodes.has(n))
+      check(n.getText(sf)===n.text&&!writesOrDeclaresBinding(ts,n),'cjs_grouped_require_binding_reassigned');
+    if(ts.isIdentifier(n)&&!allow.has(n)&&!(n.text==='window'&&allowedDom.has(n))){
       const a=n.text;
       check(!DENIED.has(a)&&!EXTRAS.has(a)&&!['process','exports'].includes(a),'cjs_runtime_reference_not_supported');
     }
@@ -241,7 +336,7 @@ try {
   environment();
   const text=input();
   check(/^[\t\n\r\x20-\x7e]*$/.test(text),'cjs_source_ascii_required');
-  process.stdout.write(JSON.stringify(main(compiler(),text))+'\n');
+  process.stdout.write(JSON.stringify(main(compiler(),text,process.argv[2]===DOM_PROBE_OPTION))+'\n');
 } catch(e) {
   process.stderr.write((e instanceof Refuse?e.message:'cjs_ast_invalid_input')+'\n');
   process.exitCode=1;
