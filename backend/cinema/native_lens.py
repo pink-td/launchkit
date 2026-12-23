@@ -110,10 +110,14 @@ class Director:
                 raise ValueError('The completed workflow lacks a readable original ending')
         from backend.cinema.palette_lens import select as native_palette
         self.palette_design=native_palette(rows,clips) if self.native else None
-        if self.palette_design:self.compare=None
+        from backend.cinema.readout_lens import select as native_readout
+        self.readout_design=native_readout(rows,clips) if self.native else None
+        if self.palette_design or self.readout_design:self.compare=None
         self.default_hook=None
         if self.palette_design:
             self.art["openingStyle"]="native-palette-context-before-generation"
+        elif self.readout_design:
+            self.art["openingStyle"]="native-readout-context-before-adjustment"
         elif self.single_ending:
             self.art["openingStyle"]="original-native-workspace-into-action"
         elif self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
@@ -137,6 +141,13 @@ class Director:
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
+        if self.readout_design and role in ('hook','end'):
+            from backend.cinema.readout_lens import opening,ending
+            if role=='hook':
+                visual,self.map_overlay=opening(self.clips,self.rows,self.readout_design,u)
+            else:
+                visual,self.map_overlay=ending(self.clips,self.rows,self.readout_design,u,product=self.product)
+            return visual
         if self.palette_design and role in ('hook','end'):
             from backend.cinema.palette_lens import opening,ending
             if role=='hook':
@@ -224,8 +235,9 @@ class Director:
             journey=self.art.get("journey") or {}
             identity=journey.get("identityROI")
             counter=journey.get("variant")=="native-inventory-counter"
+        readout=self.readout_design['jointROIs'][idx] if self.readout_design else None
         if r.get("resultROI"):
-            src=identity or r["resultROI"];goal=list(src[:2])
+            src=identity or readout or r["resultROI"];goal=list(src[:2])
         gwidth=(src or box)[2]
         if self.type=='shape':
             goal=r['effect'][:2];gwidth=clamp(r['effect'][2],.44,.7)
@@ -288,7 +300,7 @@ class Director:
             # projection/decode gate still decides the minimum valid crop.
             s0,s1=.38,.32
         if r.get("resultROI"):
-            rw,rh=(identity or r["resultROI"])[2:];sw,sh=im.size
+            rw,rh=(identity or readout or r["resultROI"])[2:];sw,sh=im.size
             # Wide result grids or tall drawings need a real wider lens, not a cropped proof.
             s1=max(s1,min(1.25,max(rw*1.17,rh*(sh/sw)*(W/H)*1.23)+.045))
         span=mix(s0,s1,switch)*(1.035-.026*ease(u))
@@ -298,7 +310,7 @@ class Director:
         if self.art:
             from backend.cinema.launch_art import bound_extent,compose_action
             x,y,w,h=vbox
-            protected=dict(r,resultROI=identity) if identity else r
+            protected=dict(r,resultROI=identity or readout) if identity or readout else r
             if counter:
                 protected=dict(protected,control=identity)
                 h0=h;h=mix(h*.68,h*.58,ease(u));y+=(h0-h)*.39
@@ -320,6 +332,6 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

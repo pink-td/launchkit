@@ -230,7 +230,9 @@ def render(work,folder,j,intent,rows,tool,min_free):
     director=Director(j,intent,clips,rows,primary,secondary)
     native_checks=[]
     segments[0]['text']=director.hook
-    if director.palette_design:
+    if director.readout_design:
+        segments[0].update(row=0,text='Original calculator workspace before changing any input')
+    elif director.palette_design:
         segments[0].update(row=0,text='Original palette workspace before generating colors')
     elif director.single_ending:
         segments[0].update(row=0,text='Original workspace before any recorded action')
@@ -244,12 +246,43 @@ def render(work,folder,j,intent,rows,tool,min_free):
         if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in (round(s['frames']*.78),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_reference
             native_checks.append(capture_reference(work,clips[s["row"]],director.last_map,rows[s["row"]],frame_count,num))
+            if director.readout_design:
+                i=s["row"]
+                label=director.readout_design["labelROIs"][i]
+                named=dict(rows[i],resultROI=label,after='',resultKind='native-number-associated-label',resultIsLiteralText=False)
+                q=capture_reference(work,clips[i],director.last_map,named,frame_count,num,identity=True)
+                q["verificationRole"]=f'readout-original-action-label-{i+1}';native_checks.append(q)
             identity=((director.art or {}).get("journey") or {}).get("identityROI")
             if identity and s["role"]=="result" and s["row"]==len(rows)-1 and k==round(s["frames"]*.94):
                 full=dict(rows[-1],resultROI=identity,resultKind="same-named-object-row",resultIsLiteralText=False)
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
+        if director.readout_design and s['role'] in ('hook','end') and k in (round(s['frames']*.24),round(s['frames']*.84)):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            side=s['role']=='hook';i=0 if side else 1
+            target=rows[i]
+            native_index=target['sourceFrames'][0 if side else 1]
+            if (m.get('kind')!=('native-readout-original-opening' if side else 'native-readout-original-ending') or
+                len(layers)!=1 or layers[0].get('sourceFrame')!=native_index or layers[0].get('row')!=i):
+                raise ValueError('Numerical lens lost its original source boundary')
+            source=(SimpleNamespace(get=lambda u:clips[0].get(0)) if side else clips[i])
+            if side:
+                roi=m.get('sourceNativeContextROI')
+                if not roi:raise ValueError('Numerical opening lost original context')
+                target=dict(target,resultROI=roi,after='',resultKind='native-readout-pre-action',resultIsLiteralText=False)
+            q=capture_layer(work,source,layers[0],target,frame_count,num,0)
+            q['verificationRole']='readout-original-before' if side else 'readout-original-result';native_checks.append(q)
+            if not side:
+                label=m.get('labelLayer') or m.get('identityLayer')
+                label_roi=director.readout_design["labelROIs"][i]
+                if not label or not label_roi or label.get('row')!=1:
+                    raise ValueError('Numerical ending lost its associated native label')
+                named=dict(target,resultROI=label_roi,after='',resultKind='native-number-associated-label',resultIsLiteralText=False)
+                q=capture_layer(work,source,label,named,frame_count,num,1)
+                q['verificationRole']='readout-original-end-label';native_checks.append(q)
         if director.palette_design and s['role'] in ('hook','end') and k in (round(s['frames']*.24),round(s['frames']*.84)):
             from backend.cinema.frame_check import capture_layer
             from types import SimpleNamespace
