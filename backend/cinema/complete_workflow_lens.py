@@ -226,7 +226,7 @@ def _title(value):
     return value
 
 
-def frame(clip,row,plan,u,product=''):
+def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
     """Return the same legible native terminal frame at any point in the hold."""
     basis=_compatible(row,clip)
     if (not basis or not isinstance(plan,dict) or plan.get('kind')!=KIND
@@ -255,10 +255,12 @@ def frame(clip,row,plan,u,product=''):
     x,y,w,h=rect
     base.paste(_view(image,crop,rect),(x,y))
     title=_title(product)
-    if title:
-        # Both label and contrast are outside the genuine UI rectangle.
+    if title and signoff_alpha>0.:
+        # Only the wordmark fades, in the matte. Never blend the native plate.
         tone=tuple(round(.17*v+191) for v in plan['palette'][2])
-        ImageDraw.Draw(base).text((x+w//2,y+h+29),title,font=_font(26),fill=tone,anchor='mt')
+        opacity=round(255*min(1.,signoff_alpha))
+        ImageDraw.Draw(base,'RGBA').text((x+w//2,y+h+29),title,font=_font(26),
+                                        fill=(*tone,opacity),anchor='mt')
     result=dict(kind=KIND,qualifiedForDecode=True,holdSec=HOLD_SEC,layers=[layer],identityLayer=identity_layer)
     if witnesses:result['witnessLayers']=_witness_layers(image,row,fr,crop,rect,witnesses)
     return base,result

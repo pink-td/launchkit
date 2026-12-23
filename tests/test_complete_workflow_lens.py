@@ -96,3 +96,32 @@ class Outcome(unittest.TestCase):
         changed=deepcopy(row)
         changed['verifiedIdentityROI']=first
         self.assertIsNone(lens.select(changed,Clip(deepcopy(changed))))
+
+    def test_director_signoff_keeps_native_terminal_and_all_witnesses(self):
+        from backend.cinema.native_lens import Director
+        witness=[.76,.46,.12,.08]
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
+                 sourceFrames=[2,7],resultROI=[.95,.5,.1,.14],identityVerified=True,
+                 verifiedIdentityROI=witness,
+                 singleNativeWitnesses=[dict(role='source-label',roi=witness,literalText=True,value='Words')])
+        clip=Clip(deepcopy(row))
+        d=Director.__new__(Director)
+        d.readout_design=d.palette_design=None
+        d.rows=[row];d.clips=[clip];d.product='Studio'
+        d.single_ending=lens.select(row,clip)
+        self.assertIsNotNone(d.single_ending)
+        segment=dict(role='end',row=0,frames=150,nativeHoldFrames=109)
+        first=d.frame(segment,108)
+        expected=d.map_overlay
+        for k in (109,125,149):
+            final=d.frame(segment,k)
+            self.assertEqual(d.map_overlay,expected)
+            self.assertEqual(d.map_overlay['kind'],lens.KIND)
+            self.assertTrue(d.map_overlay['qualifiedForDecode'])
+            self.assertEqual(d.map_overlay['witnessLayers']['source-label']['sourceFrame'],7)
+            x,y,w,h=d.map_overlay['layers'][0]['targetRect']
+            diff=ImageChops.difference(first,final)
+            self.assertIsNone(diff.crop((x,y,x+w,y+h)).getbbox())
+            if k==149:
+                self.assertIsNotNone(diff.getbbox())
+                self.assertGreaterEqual(diff.getbbox()[1],y+h)

@@ -163,20 +163,19 @@ class Director:
                 visual,self.map_overlay=ending(self.clips,self.rows,self.palette_design,u,product=self.product)
             return visual
         if self.single_ending and role in ('hook','end'):
-            from backend.cinema.complete_workflow_lens import opening,frame as completion,signoff
+            from backend.cinema.complete_workflow_lens import opening,frame as completion
             if role=='hook':
                 visual,self.map_overlay=opening(clip,r,self.single_ending,u)
                 return visual
             hold=int(s.get('nativeHoldFrames',s['frames']))
+            title='';alpha=0.
             if k>=hold:
-                # A brief named close is separate from, and cannot replace,
-                # the three-and-a-half seconds of readable native result.
+                # Preserve native terminal evidence; place the name only in the exterior matte.
                 title=re.split(r'\s+[—–|]\s+',self.product,maxsplit=1)[0]
-                tail=signoff(self.single_ending,(k-hold)/max(1,s['frames']-hold),title)
-                if tail:
-                    visual,self.map_overlay=tail
-                    return visual
-            visual,self.map_overlay=completion(clip,r,self.single_ending,min(1.,k/max(1,hold-1)))
+                u_tail=min(1.,(k-hold)/max(1,s['frames']-hold-1))
+                alpha=u_tail*u_tail*(3.-2.*u_tail)
+            visual,self.map_overlay=completion(clip,r,self.single_ending,min(1.,k/max(1,hold-1)),
+                                                product=title,signoff_alpha=alpha)
             return visual
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame

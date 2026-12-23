@@ -158,10 +158,10 @@ def edit(j,intent,rows):
     if n==1 and j.get('nativeProduction') and j.get('completeWorkflow'):
         raw=max(.75,min(12.,float(rows[0]['sourceClock']['recordedSeconds'])))
         settings=sum(q.get('setupOnly') is True for q in rows[0]['actions'])
-        sequential=max(7.05,min(17.,raw*.85+3.+min(4,settings)*.6))
+        sequential=max(7.56,min(17.,raw*.85+3.+min(4,settings)*.6))
         chosen_timing=('single-complete-native-workflow',
-                       [round(3.23*FPS),round(sequential*FPS),round(5.05*FPS)])
-        seg[-1]['nativeHoldFrames']=round(3.62*FPS)
+                       [round(2.03*FPS),round(sequential*FPS),round(5.42*FPS)])
+        seg[-1]['nativeHoldFrames']=round((5.42-.94)*FPS)
     if chosen_timing:
         rhythm,counts=chosen_timing
         for s,count in zip(seg,counts):s.update(frames=count,visibleStoryPacing=rhythm)
@@ -359,7 +359,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
             q=capture_layer(work,SimpleNamespace(get=lambda u:clips[0].get(0)),layers[0],ref,frame_count,num,0)
             q['verificationRole']='single-complete-workflow-original-baseline';native_checks.append(q)
         hold=s.get('nativeHoldFrames',s['frames'])
-        if s['role']=='end' and j.get('completeWorkflow') and k in (round(hold*.13),round(hold*.91)):
+        if s['role']=='end' and j.get('completeWorkflow') and k in (round(hold*.13),s['frames']-1):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
             if m.get('kind')!='native-complete-workflow-ending' or not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:
