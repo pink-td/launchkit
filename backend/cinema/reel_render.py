@@ -220,6 +220,10 @@ def render(work,folder,j,intent,rows,tool,min_free):
     director=Director(j,intent,clips,rows,primary,secondary)
     native_checks=[]
     segments[0]['text']=director.hook
+    if director.default_hook:
+        segments[0].update(row=0,text='Verified result preview, then original operation')
+    elif director.native and not director.compare and not director.art.get('journey') and not director.art.get('ink'):
+        segments[0].update(row=0,text='Original application before the recorded operation')
     def frame(s,k,num):
         nonlocal poster
         visual=director.frame(s,k)
@@ -232,6 +236,13 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
+        if s['role']=='hook' and m.get('kind')=='native-default-result-preview' and k==min(round(s['frames']*.64),round(FPS*1.1)):
+            from backend.cinema.frame_check import capture_layer
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:
+                raise ValueError('The teaser must retain the verified original result')
+            q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
+            q['verificationRole']='default-opening-original-result';native_checks.append(q)
         if s['role']=='hook' and m.get('kind')=='native-raster-color-opening' and k==round(s['frames']*.75):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
