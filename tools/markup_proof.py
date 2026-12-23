@@ -272,24 +272,35 @@ def _roi(boxes):
     r=max(b[0]+b[2] for b in boxes);d=max(b[1]+b[3] for b in boxes)
     return [(x+r)/3200,(y+d)/2000,(r-x)/1600,(d-y)/1000]
 
+def _native_editor(records,key):
+    if not isinstance(records,list) or len(records)>120:return None
+    found=[r for r in records if isinstance(r,dict) and r.get("kind")=="native-markdown-editor" and r.get("key")==key]
+    return found[0] if len(found)==1 else None
+
+
 def verify(negative,one,two,plan):
     """Require genuine native source-to-rendered structure, never source echo."""
     if not isinstance(plan,list) or len(plan)!=1:return None,0
     op=plan[0]
-    if not isinstance(op,dict) or op.get("op") not in ("fill_markup","drop_markup"):return None,0
+    if not isinstance(op,dict) or op.get("op") not in ("fill_markup","drop_markup","fill_native_markup"):return None,0
     row=op.get("row")
     probe=op.get("value")
     if not isinstance(row,dict) or probe not in SAMPLES:return None,0
     drop=op["op"]=="drop_markup"
+    codemirror=op["op"]=="fill_native_markup"
     reader=row.get("dropKey") if drop else None
     if drop:
         if not isinstance(reader,str) or not KEY.fullmatch(reader) or negative.get("nativeDrop"):return None,0
         probe_sha=hashlib.sha256(SAMPLES[probe].encode("utf8")).hexdigest()
         facts={"dropKey":reader,"sample":probe,"delivery":"chromium-trusted-local-file-drop","sha256":probe_sha}
         if any(any((r.get("nativeDrop") or {}).get(k)!=v for k,v in facts.items()) for r in (one,two)):return None,0
+    elif codemirror:
+        e=row.get("markupKey"); p=row.get("markupPreviewKey")
+        if not all(isinstance(k,str) and KEY.fullmatch(k) for k in (e,p)) or e==p or (
+            row.get("tag")!="native-markup-surface" or row.get("type")!="native-markup-surface"):return None,0
     elif probe not in samples_for(row):return None,0
-    paired=not drop and row.get("markupBasis")=="paired-live-preview"
-    pinned_preview=row.get("markupPreviewId") if paired else reader
+    paired=not drop and not codemirror and row.get("markupBasis")=="paired-live-preview"
+    pinned_preview=row.get("markupPreviewKey") if codemirror else row.get("markupPreviewId") if paired else reader
     rs=[n.get("surfaces") for n in (negative,one,two)]
     if any(not isinstance(r,list) or len(r)!=3 for r in rs):return None,0
     phases=rs[1][1]
@@ -301,18 +312,18 @@ def verify(negative,one,two,plan):
             candidates.append(p.get("id"))
     if len(candidates)!=1 or not isinstance(candidates[0],str) or not KEY.fullmatch(candidates[0]):return None,0
     key=candidates[0]
-    editor=reader if drop else row.get("markupId")
+    editor=reader if drop else row.get("markupKey") if codemirror else row.get("markupId")
     if not isinstance(editor,str) or not KEY.fullmatch(editor):
         raw=row.get("id")
         editor="id:"+raw if isinstance(raw,str) else ""
     if not KEY.fullmatch(editor):return None,0
     before=settle_geom=editor_geom=preview_geom=old_ep=None
-    proof=[]
+    proof=[]; stamps=set(); source_baseline=None
     for k,run in enumerate(rs):
-        stack=[]
+        stack=[]; stamp=None
         for j,phase in enumerate(run):
             item=_item(phase,"markup-preview",key);ms=_marks(item)
-            native=item if drop else _item(phase,"markup-editor",editor)
+            native=item if drop else _native_editor(phase,editor) if codemirror else _item(phase,"markup-editor",editor)
             if ms is None or not native:return None,0
             if paired and (native.get("basis")!="paired-live-preview" or native.get("previewId")!=key):return None,0
             eb=_rect(native.get("box"));pb=_rect(item.get("box"))
@@ -321,7 +332,24 @@ def verify(negative,one,two,plan):
             if not _near(editor_geom,eb,height=not drop) or not _near(preview_geom,pb,height=False):return None,0
             pairs=tuple(x[0] for x in ms)
             active=k!=0 and j!=0
-            ep=native.get("value")
+            ep=native.get("matchedSample") if codemirror else native.get("value")
+            if codemirror:
+                now=native.get("stamp"); empty=native.get("empty"); demo=native.get("demo")
+                if (native.get("previewKey")!=key or not _near(_rect(native.get("previewBox")),pb,3) or
+                    type(now) not in (int,float) or not math.isfinite(now) or now<=0 or
+                    type(empty) is not bool or type(demo) is not bool or empty and demo or
+                    ep not in (None,*SAMPLES)):return None,0
+                if j==0:
+                    if now in stamps:return None,0
+                    stamp=now; stamps.add(now)
+                elif now!=stamp:return None,0
+                if active:
+                    if empty or ep!=probe:return None,0
+                else:
+                    if not (empty or demo or (ep in SAMPLES and ep!=probe)):return None,0
+                    flags=(empty,demo,ep)
+                    if k==j==0:source_baseline=flags
+                    if flags!=source_baseline:return None,0
             if k==j==0:
                 before=pairs;old_ep=ep
                 if before==_MARKS[probe] or ep==probe:return None,0
@@ -357,7 +385,7 @@ def verify(negative,one,two,plan):
     before_sig=_sig(key,proof[0][0]);after_sig=_sig(key,proof[2][-1])
     s={"kind":"markup-preview","key":key,"editorKey":editor if not drop else None,"probe":probe,
        "beforeSig":before_sig,"afterSig":after_sig,"scope":"native-semantic-heading-and-emphasis-or-list",
-       "inputKind":"trusted-local-markdown-drop" if drop else "native-markdown-editor"}
+       "inputKind":"trusted-local-markdown-drop" if drop else "native-codemirror-markdown-editor" if codemirror else "native-markdown-editor"}
     if drop:s["builtInProbeSha256"]=facts["sha256"]
     return {"matched":[x[1] for x in _MARKS[probe]],"visibleResult":LABELS[probe],"resultIsLiteralText":False,
             "surface":s,"region":roi,"effect":roi,"resultROI":roi,"targetROI":roi,

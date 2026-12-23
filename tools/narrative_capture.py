@@ -202,6 +202,8 @@ def session(browser, snapshot, entry):
         try:gate.verify_document(page)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         gate.observed(page)
+        from tools.native_markdown_editor import bind_declared as declared_markdown_workspace
+        declared_markdown_workspace(page,snapshot.raw(entry))
         gate.markdown_drop_rows(page)
         yield page, intercepted
     finally:
@@ -224,7 +226,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate"):
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
             return False
@@ -282,6 +284,11 @@ def restore_step(page, spec):
     elif op=="drop_markup":
         from tools.markup_proof import SAMPLES
         allowed=bool(spec.get("dropKey")) and row.get("dropKey")==spec["dropKey"] and probe in SAMPLES
+    elif op=="fill_native_markup":
+        from tools.markup_proof import SAMPLES
+        allowed=(tag==typ=="native-markup-surface" and bool(spec.get("markupKey"))
+                 and bool(spec.get("markupPreviewKey")) and probe in SAMPLES
+                 and all(row.get(k)==spec.get(k) for k in ("markupKey","markupPreviewKey")))
     elif op=="fill_markup":
         from tools.markup_proof import samples_for
         allowed=(bool(spec.get("markupId")) and all(row.get(k)==spec.get(k)
@@ -329,10 +336,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -364,7 +371,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -627,7 +634,7 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-quiz" and 2<=len(plan)<=3
                 and last["op"]=="quiz_step" and last["probe"]=="quiz:next"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
-        if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
+        if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup","fill_native_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
         if ((prefix[-1].get("surface") or {}).get("kind")=="ink-canvas" and len(plan)==1
                 and last["op"]=="ink" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -6
         if (prefix[-1].get("surface") or {}).get("evidence")=="known_synthetic_rows_with_native_cell_pixels" and re.search(r"filter|search|sort|筛选|过滤|搜索|排序",last["label"],re.I) and last["op"] in ("fill","select","click"):return -4

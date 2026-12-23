@@ -60,3 +60,43 @@ class PairDiscoveryTest(unittest.TestCase):
         self.assertEqual(M.samples_for(row),tuple(M.SAMPLES))
         for bad in (dict(row,markupPreviewId=edit['id']),dict(row,markupPreviewId=''),dict(row,label='login')):
             self.assertEqual(M.samples_for(bad),())
+
+
+class NativeEditorProofTest(unittest.TestCase):
+    def test_same_preview_stamp_and_real_glyphs(self):
+        import io
+        from PIL import Image,ImageDraw
+        key='id:editor'; preview='id:preview'; sample='markup:heading'
+        eb=[50,100,360,360]; pb=[450,100,450,360]
+        boxes=[[470,115,118,28],[470,169,121,25]]
+        marks=[dict(tag=tag,text=text,box=b) for (tag,text),b in zip(M._MARKS[sample],boxes)]
+        def frame(active):
+            im=Image.new('L',(1600,1000),255)
+            if active:
+                draw=ImageDraw.Draw(im)
+                for x,y,w,h in boxes:
+                    for q in range(9,w-9,12):
+                        draw.rectangle((x+q,y+5,x+q+4,y+h-6),fill=15)
+                        draw.rectangle((x+q,y+h//2,x+q+7,y+h//2+2),fill=15)
+            o=io.BytesIO(); im.save(o,'PNG'); return o.getvalue()
+        before,after=map(frame,(False,True))
+        def run(stamp,active,wrong=None):
+            states=[]
+            for i in range(3):
+                result=bool(i and active)
+                native=dict(kind='native-markdown-editor',key=key,previewKey=preview,stamp=stamp,box=eb,
+                            previewBox=pb,empty=not result,demo=False,matchedSample=sample if result else None)
+                if i==2 and wrong:native.update(wrong)
+                states.append([native,dict(kind='markup-preview',id=preview,box=pb,nodes=marks if result else [])])
+            return dict(surfaces=states,frames=[(0,before),(1,after if active else before),(2,after if active else before)])
+        row={'tag':'native-markup-surface','type':'native-markup-surface','markupKey':key,'markupPreviewKey':preview}
+        plan=[dict(op='fill_native_markup',row=row,value=sample)]
+        negative,one,two=run(1,False),run(2,True),run(3,True)
+        verified,n=M.verify(negative,one,two,plan)
+        self.assertGreater(n,0)
+        self.assertEqual(verified['surface']['inputKind'],'native-codemirror-markdown-editor')
+        for state in (dict(stamp=8),dict(previewKey='id:other'),dict(matchedSample='markup:list')):
+            self.assertEqual(M.verify(negative,one,run(3,True,state),plan),(None,0))
+        self.assertEqual(M.verify(negative,one,one,plan),(None,0))
+        self.assertEqual(M.verify(negative,one,dict(two,frames=negative['frames']),plan),(None,0))
+        self.assertEqual(M.verify(run(1,True),one,two,plan),(None,0))

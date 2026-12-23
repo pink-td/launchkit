@@ -35,7 +35,8 @@ def select(rows):
         return None
     inputs = (s.get("probe"), t.get("probe"))
     style = s.get("inputKind")
-    ops = {"trusted-local-markdown-drop": "drop_markup", "native-markdown-editor": "fill_markup"}
+    ops = {"trusted-local-markdown-drop": "drop_markup", "native-markdown-editor": "fill_markup",
+           "native-codemirror-markdown-editor": "fill_native_markup"}
     if (not all(isinstance(x, str) for x in inputs)
         or set(inputs) != {"markup:heading", "markup:list"} or not isinstance(style, str)
         or style not in ops or style != t.get("inputKind")):

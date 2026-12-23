@@ -588,14 +588,20 @@ def available_controls(page):
         rows=[r for r in rows if not (r.get("id") in used_ids or current_quiz and r.get("type")=="radio")]
     from tools.native_calendar_scene import candidate_rows as calendar_rows
     calendars=calendar_rows(page)
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars
+    from tools.native_markdown_editor import candidate_rows as native_editor_rows
+    native_editors=native_editor_rows(page)
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("imagePicker"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
 def hover_action(page,row,el,op,value):
+    if op=="fill_native_markup":
+        from tools import native_markdown_editor as M
+        try:return M.hover(page,row,value)
+        except (RuntimeError,ValueError):raise Rejection("action","native_markdown_editor_control_not_available") from None
     if op=="calendar_step":
         from tools import native_calendar_scene as C
         try:return C.hover(page,row,value)
@@ -633,6 +639,10 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="fill_native_markup":
+        from tools import native_markdown_editor as M
+        try:return M.apply(page,row,probe)
+        except (RuntimeError,ValueError):raise Rejection("action","native_markdown_editor_control_not_available") from None
     if op=="calendar_step":
         from tools import native_calendar_scene as C
         try:return C.apply(page,row,probe)
@@ -703,6 +713,10 @@ def plans(rows):
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("markupKey"):
+            from tools.markup_proof import SAMPLES
+            markups.extend([[{"row":c,"op":"fill_native_markup","value":v}] for v in SAMPLES])
+            continue
         if c.get("rasterKey") and c.get("rasterRole") in ("import","grayscale"):
             rasters.append([{"row":c,"op":"raster_scene","value":"raster:"+c["rasterRole"]}])
             continue
@@ -777,7 +791,7 @@ def plans(rows):
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -874,7 +888,12 @@ def surface_samples(page):
             from tools.native_markdown_drop import anchor_key
         except ImportError:reader=None
         else:reader=anchor_key(page)
-        items.extend(markup_observe(page,reader))
+        from tools.native_markdown_editor import observe as observe_native_editor
+        native=observe_native_editor(page) if not reader else None
+        if isinstance(native,dict) and not SECRET.search(json.dumps(native,ensure_ascii=False)):
+            items.append(native)
+        else:native=None
+        items.extend(markup_observe(page,reader or (native or {}).get("previewKey")))
         try:
             from tools.native_board_proof import observe as board_observe
         except ImportError:board=None
@@ -922,7 +941,7 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
     if any(s.get("op")=="board_play" for s in plan):
         from tools.native_board_proof import verify as board_verify
         return board_verify(negative,one,two,plan)
-    if any(s.get("op") in ("fill_markup","drop_markup") for s in plan):
+    if any(s.get("op") in ("fill_markup","drop_markup","fill_native_markup") for s in plan):
         from tools.markup_proof import verify as markup_verify
         return markup_verify(negative,one,two,plan)
     if any(s.get("op")=="ink" for s in plan):
@@ -1163,6 +1182,8 @@ def observe(browser, snapshot, entry, plan, mode):
         verify_document(page)
         details = {"entry": entry, "intercepted": dict(intercepted)}
         baseline = observed(page)
+        from tools.native_markdown_editor import bind_declared as declared_markdown_workspace
+        declared_markdown_workspace(page,snapshot.raw(entry))
         locator = page.locator(SELECT)
         available = available_controls(page)
         if mode == "inspect":
@@ -1237,7 +1258,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None;native_raster=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for p in plan))
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1250,6 +1271,9 @@ def observe(browser, snapshot, entry, plan, mode):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")
                     authorize_form_step(page,live,p["op"],p["value"])
+                if p["op"]=="fill_native_markup" and (not c.get("markupKey") or any(
+                        c.get(k)!=live.get(k) for k in ("markupKey","markupPreviewKey"))):
+                    raise Rejection("action","native_markdown_editor_or_preview_identity_changed")
                 if p["op"]=="fill_markup" and (not c.get("markupId") or any(
                         c.get(k)!=live.get(k) for k in ("markupId","markupBasis","markupPreviewId"))):
                     raise Rejection("action","markup_editor_identity_changed")
@@ -1480,7 +1504,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

@@ -171,7 +171,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
     if soundtrack not in SCORES:raise ValueError('Unknown project score')
     score=dict(soundtrack=soundtrack,bpm=j['finalPlan'].get('bpm') or SCORES[soundtrack]['bpm'],studio={'arrangement':theme.get('arrangement','chamber')},
       shots=[dict(start=s['start'],end=s['end'],role='peak' if s['role']=='result' else s['role'],energy=.7 if s['role']=='result' else .5,device='screen') for s in segments],
-      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
+      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup','fill_native_markup') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
     if j.get('nativeProduction'):
         from backend.cinema.action_clock import position
         from backend.cinema.brush_sound import cue as brush_cue
