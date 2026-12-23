@@ -226,7 +226,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget"):
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
             return False
@@ -255,6 +255,13 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="dated_record":
+        from tools.native_dated_form import PROBES,TAG
+        allowed=(tag==typ==TAG and probe in PROBES and bool(spec.get("datedFormKey"))
+                 and row.get("datedFormKey")==spec["datedFormKey"])
+    elif op=="local_tab":
+        allowed=(tag==typ=="native-local-tab" and bool(spec.get("localTabKey")) and probe==row.get("value")
+                 and all(row.get(k)==spec.get(k) for k in ("localTabKey","localTabSlot","localTabTarget")))
     elif op=="numeric_panel":
         from tools.native_numeric_panel import PROBES,TAG
         allowed=(tag==typ==TAG and probe in PROBES and spec.get("numericSlot")=="calculate"
@@ -340,10 +347,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -371,16 +378,21 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
             if s["op"]=="calendar_step" and s["probe"]=="calendar:commit":
                 surfaces[0]=gate.surface_samples(page)
+            if s["op"]=="dated_record":
+                try:dated_anchor=gate.prepare_dated_camera(page,lambda:shot(page) if need_frames else None)
+                except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+                surfaces[0]=dated_anchor["surface"]
+                if need_frames:frames.append(dated_anchor["frame"])
             act = time.monotonic();delivered=None
             if negative and i == len(specs) - 1:
                 try:delivered=gate.hover_action(page,row,el,s["op"],s["probe"])
@@ -390,8 +402,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
-            if s["op"]=="numeric_panel" and isinstance(delivered,dict):
-                numeric_receipt=delivered
+            if s["op"] in ("numeric_panel","dated_record") and isinstance(delivered,dict):
+                if s["op"]=="numeric_panel":numeric_receipt=delivered
+                else:dated=gate.dated_receipt(delivered,dated_anchor)
                 act=delivered["at"]
                 for point in delivered["setup"]:
                     x,y,w,h=point["box"]
@@ -411,6 +424,9 @@ def one_group(page, specs, negative=False, need_frames=True):
             if need_frames and i != len(specs) - 1:
                 frames.append(shot(page))
             live.append({"row": row, "op": s["op"], "value": s["probe"]})
+        if dated:
+            try:dated["datedViewportShift"]=gate.position_dated_camera(page,dated_anchor)
+            except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
         page.mouse.move(2, 2)
         # Both the control and positives may show a numeric count-up animation.
         page.wait_for_timeout(1250 if numeric_receipt else 1150 if temporal else 980 if any(s["op"]=="board_play" and s["probe"]=="board:turn" for s in specs) else 385)
@@ -428,9 +444,13 @@ def one_group(page, specs, negative=False, need_frames=True):
     finally:
         remote_form_attempt=end_form_watch()
     if remote_form_attempt:raise Stop("action","local_form_attempted_service_or_navigation")
+    if dated:
+        try:gate.position_dated_camera(page,dated_anchor,return_to_form=True)
+        except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt}
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,
+            **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else {})}
 
 
 def outcome_text(run, when=-1):
@@ -489,6 +509,14 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-dated-record" in ((surface or {}).get("kind"),old.get("kind")):
+            now=surface or {}
+            if (now.get("kind")==old.get("kind")=="native-dated-record" and
+                    all(now.get(k)==old.get(k) for k in ("key","unit","datedFormKey")) and
+                    now.get("date")!=old.get("date") and old.get("afterSig")==now.get("beforeSig")
+                    and now.get("beforeSig")!=now.get("afterSig") and shows(run,0,prior)):
+                return "same_native_history_retains_the_first_synthetic_record"
+            return None
         if "native-numeric-panel" in ((surface or {}).get("kind"),old.get("kind")):
             now=surface or {}
             if (now.get("kind")==old.get("kind")=="native-numeric-panel" and
@@ -640,9 +668,14 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     def was_tried(p):
         # The other established input vector for this exact bound calculator
         # remains a distinct replay candidate; never repeat either identical spec.
-        if len(p)==1 and p[0]["op"]=="numeric_panel":return False
+        if len(p)==1 and p[0]["op"] in ("numeric_panel","dated_record"):return False
         return (tuple(s["op"] for s in p),p[-1]["label"]) in avoid
     schedule = [p for p in schedule if not was_tried(p)]
+    used_dates={old["specs"][-1]["probe"] for old in prefix if old["specs"][-1]["op"]=="dated_record"}
+    if used_dates:
+        # Do not upsert the first synthetic date while trying to show a
+        # second added record; the linked test requires retaining both.
+        schedule=[p for p in schedule if p[-1]["op"]!="dated_record" or p[-1]["probe"] not in used_dates]
     known = {s["label"] for s in seed_before}
     prior = {signature(p["specs"]) for p in prefix}
     seed_label = prefix[-1]["specs"][-1]["label"]
@@ -650,6 +683,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-dated-record" and len(plan)==1
+                and last["op"]=="dated_record" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-numeric-panel" and len(plan)==1
                 and last["op"]=="numeric_panel" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-raster" and len(plan)==1

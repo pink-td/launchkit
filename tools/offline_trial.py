@@ -599,10 +599,14 @@ def available_controls(page):
         handled=[binding["button"]["box"],*(f["box"] for f in binding["fields"])]
         rows=[r for r in rows if not (len(r.get("box",[]))==4 and any(
             max(abs(a-b) for a,b in zip(r["box"],q))<=2 for q in handled))]
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric
+    from tools.native_local_tabs import candidate_rows as local_tabs
+    from tools.native_dated_form import candidate_rows as dated_forms
+    date_actions=dated_forms(page)
+    routes=local_tabs(page)
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -612,7 +616,38 @@ def numeric_panel_action(page,row,value,*,control):
     except Rejected as e:raise Rejection("action",str(e)) from None
 
 
+def dated_record_action(page,row,value,*,control):
+    from tools.native_dated_form import perform
+    try:return perform(page,row,value,control=control)
+    except (ValueError,RuntimeError):raise Rejection("action","native_dated_form_no_longer_safe_or_valid") from None
+
+
+def local_tab_action(page,row,value,*,control):
+    from tools import native_local_tabs as T
+    try:return (T.hover if control else T.apply)(page,row,value)
+    except T.TabRejected:raise Rejection("action","bound_local_tab_did_not_stay_in_original_document") from None
+
+
+def prepare_dated_camera(page, snap):
+    from tools.dated_record_flow import anchor_history,Rejected
+    try:return anchor_history(page,surface_samples,snap)
+    except Rejected as exc:raise Rejection("result",str(exc)) from None
+
+
+def position_dated_camera(page, anchor, *, return_to_form=False):
+    from tools.dated_record_flow import restore_form_view,view_history,Rejected
+    try:return (restore_form_view if return_to_form else view_history)(page,anchor)
+    except Rejected as exc:raise Rejection("result",str(exc)) from None
+
+
+def dated_receipt(result,anchor):
+    x,y=anchor["formScroll"];u,v=anchor["historyScroll"]
+    return dict(result,historyKey=anchor["key"],datedViewportShift=[x-u,y-v])
+
+
 def hover_action(page,row,el,op,value):
+    if op=="dated_record":return dated_record_action(page,row,value,control=True)
+    if op=="local_tab":return local_tab_action(page,row,value,control=True)
     if op=="numeric_panel":return numeric_panel_action(page,row,value,control=True)
     if op=="fill_native_markup":
         from tools import native_markdown_editor as M
@@ -655,6 +690,8 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="dated_record":return dated_record_action(page,row,probe,control=False)
+    if op=="local_tab":return local_tab_action(page,row,probe,control=False)
     if op=="numeric_panel":return numeric_panel_action(page,row,probe,control=False)
     if op=="fill_native_markup":
         from tools import native_markdown_editor as M
@@ -723,13 +760,18 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("localTabKey"):continue  # navigation alone never qualifies as an outcome.
+        if c.get("datedFormKey"):
+            from tools.native_dated_form import PROBES
+            dated.extend([[{"row":c,"op":"dated_record","value":v}] for v in PROBES])
+            continue
         if c.get("numericPanelKey"):
             from tools.native_numeric_panel import PROBES
             numbers.extend([[{"row":c,"op":"numeric_panel","value":v}] for v in PROBES])
@@ -806,13 +848,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -897,7 +939,10 @@ def surface_samples(page):
         from tools.native_numeric_result import OBSERVE_JS as RESULT_NUMBERS
         numeric=page.evaluate(RESULT_NUMBERS)
         if not isinstance(numeric,list) or len(numeric)>8:return []
-        items+=fields+numeric
+        from tools.native_dated_record_proof import OBSERVE_JS as DATED
+        rows=page.evaluate(DATED)
+        if not isinstance(rows,list) or len(rows)>8:return []
+        items+=fields+numeric+rows
         wire=json.dumps(items,ensure_ascii=False)
         if len(wire)>52000 or SECRET.search(wire):return []
         try:
@@ -941,6 +986,35 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None):
+    if any(s.get("op") in ("dated_record","local_tab") for s in plan):
+        from tools.native_dated_record_proof import verify as dated_verify
+        if tuple(s.get("op") for s in plan) not in (("dated_record",),("local_tab","dated_record")):
+            return None,0
+        needed=plan[-1]
+        facts=[r.get("datedReceipt") for r in (negative,one,two)]
+        key=needed["row"].get("datedFormKey")
+        if not all(isinstance(x,dict) and x.get("sameDocument") is True and
+                   x.get("key")==key and x.get("control") is (i==0)
+                   for i,x in enumerate(facts)):
+            return None,0
+        ref=facts[0]
+        keys=("fields","intent","historyKey")
+        if any(x.get(k)!=ref.get(k) for x in facts[1:] for k in keys) or not ref.get("historyKey"):
+            return None,0
+        form_bounds=list(ref["fields"].values())
+        action=dict(needed,row=dict(needed["row"],datedRecordKey=ref["historyKey"]),
+                    datedIntent=ref["intent"],datedFieldBoxes=form_bounds)
+        shifts=[]
+        for r in facts:
+            shift=r.get("datedViewportShift")
+            if not isinstance(shift,list) or len(shift)!=2:return None,0
+            if shift not in shifts:shifts.append(shift)
+        for shift in shifts:
+            result,count=dated_verify(negative,one,two,[dict(action,datedViewportShift=shift)])
+            if not result:return None,count
+        result["surface"]["datedFormKey"]=key
+        result["surface"]["syntheticInputs"]=True
+        return result,count
     if any(s.get("op")=="numeric_panel" for s in plan):
         from tools.native_numeric_result import verify as numeric_verify
         if len(plan)!=1:return None,0
@@ -1060,7 +1134,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-numeric-panel':
+    if (proof or {}).get('kind')=='native-dated-record':
+        from tools.native_dated_record_proof import state_at
+    elif (proof or {}).get('kind')=='native-numeric-panel':
         from tools.native_numeric_result import state_at
     elif (proof or {}).get('kind')=='native-calendar':
         from tools.native_calendar_proof import state_at
@@ -1263,8 +1339,26 @@ def observe(browser, snapshot, entry, plan, mode):
                 if remote_attempt:raise Rejection("action","calendar_form_exploration_attempted_navigation")
                 return {**details,"available":available,"discoveredRoutes":cal_plans,"errors":dict(errors),"visibleNodes":len(baseline)}
             from scene_route import discover,click_allowed
+            # Alternate native tab exploration is inert setup on this disposable
+            # page. No date/measurement is submitted until replay from a fresh page.
+            from tools.dated_record_flow import enabled_scout
             groups=local_inventory_plans(page,available)
             root_forms=native_form_plans(page,available)
+            tab_routes=[]
+            if not groups and not root_forms and enabled_scout(available) and not any(
+                    r.get("datedFormKey") for r in available):
+                from tools.dated_record_flow import scout
+                watch=monitor_form_requests(page,True)
+                try:tab_routes=scout(page,available,observed)
+                finally:remote_attempt=watch()
+                if remote_attempt:raise Rejection("action","passive_tab_exploration_attempted_navigation")
+                if tab_routes:
+                    return {**details,"available":available,"discoveredRoutes":tab_routes,
+                            "errors":dict(errors),"visibleNodes":len(baseline)}
+                # A rejected scout may have switched panes. Never plan a new
+                # direct root action from an unbound alternate workspace.
+                return {**details,"available":available,"discoveredRoutes":[],
+                        "errors":dict(errors),"visibleNodes":len(baseline)}
             lead=discover(page,lambda p:p.locator(SELECT).evaluate_all(CONTROLS_JS),route_step,route_allowed,observed,
                           forms=native_form_plans) if not groups and not root_forms and any(click_allowed(r) and not r.get("form") for r in available) else []
             return {**details, "available": available, "discoveredRoutes":groups+root_forms+lead, "errors": dict(errors),
@@ -1317,8 +1411,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;numeric_receipt=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel") for p in plan))
+        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1331,6 +1425,10 @@ def observe(browser, snapshot, entry, plan, mode):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")
                     authorize_form_step(page,live,p["op"],p["value"])
+                if p["op"]=="local_tab" and any(c.get(k)!=live.get(k) for k in ("localTabKey","localTabSlot","localTabTarget")):
+                    raise Rejection("action","bound_local_tab_identity_changed")
+                if p["op"]=="dated_record" and (i!=len(plan)-1 or not c.get("datedFormKey") or c.get("datedFormKey")!=live.get("datedFormKey")):
+                    raise Rejection("action","native_dated_form_identity_changed")
                 if p["op"]=="numeric_panel" and (not c.get("numericPanelKey") or any(
                         c.get(k)!=live.get(k) for k in ("numericPanelKey","numericSlot"))):
                     raise Rejection("action","numeric_panel_identity_changed")
@@ -1361,16 +1459,25 @@ def observe(browser, snapshot, entry, plan, mode):
                 el = actual_locator(page,live)
                 if p["op"]=="calendar_step" and p["value"]=="calendar:commit":
                     surface_states[0]=surface_samples(page)
+                if p["op"]=="dated_record":
+                    def history_snap():
+                        snap()
+                        return frames[-1]
+                    dated_anchor=prepare_dated_camera(page,history_snap)
+                    surface_states[0]=dated_anchor["surface"]
                 if i == len(plan) - 1 and mode == "control":
                     native=hover_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="numeric_panel":numeric_receipt=native
+                    if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                 else:
                     native=apply_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="numeric_panel":numeric_receipt=native
+                    if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
                 page.wait_for_timeout(110)
                 observed(page)
+            if dated:dated["datedViewportShift"]=position_dated_camera(page,dated_anchor)
             page.mouse.move(2, 2)
             # Give a documented board animation/move-settle window the same time
             # in both positive and negative sessions. No state is skipped.
@@ -1399,7 +1506,8 @@ def observe(browser, snapshot, entry, plan, mode):
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
-                "calendarBefore":calendar_before}
+                "calendarBefore":calendar_before,"datedReceipt":dated,
+                **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else {})}
     finally:
         ctx.close()
 
@@ -1570,7 +1678,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:
