@@ -24,6 +24,21 @@ OBSERVE_JS=r"""
  const context=/\b(?:word(?:s)? (?:and character(?:s)? )?counter|character(?:s)? (?:and word(?:s)? )?counter|(?:word|character|text) (?:count(?:er|ing)?|statistics|metrics|analysis)|count (?:words|characters)|wordCounter)\b/i;
  const inputDescribed=/^(?:(?:input |source |original |your )?(?:text|string)(?: input| to (?:count|analy[sz]e))?|(?:enter|paste|type) (?:or paste )?(?:your )?text(?: here)?|start typing(?: here)?(?: or paste (?:your )?text(?: here)?)?|type or paste (?:your )?text(?: here)?)[ .:!?]*$/i;
  const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
+ function safePlaceholder(raw){
+   if(typeof raw!=='string'||!raw||raw.length>192||avoid.test(raw)||/\b(?:html|script|url|link|browser permission)\b/i.test(raw)||
+      !/^[A-Za-z0-9 ,.:!?\r\n\t\u2022\u00b7\u2728\ufe0f-]+$/.test(raw))return null;
+   const normalized=raw.replace(/\r\n/g,'\n');
+   if(normalized.includes('\r'))return null;
+   const lines=normalized.split('\n').map(clean).filter(Boolean);
+   if(!lines.length||lines.length>3||lines.some(l=>l.length>85))return null;
+   const ordinary=/^(?:type or paste|paste or type|start typing(?: here)? or paste|enter or paste) (?:your )?(?:text|content|string)(?: here)?[ .:!?]*$/i;
+   if(!inputDescribed.test(lines[0])&&!ordinary.test(lines[0]))return null;
+   for(const line of lines.slice(1)){
+     const s=line.replace(/^(?:[\u2022\u00b7-]|\u2728\ufe0f?)\s*/,'');
+     if(!/^(?:(?:live )?stats|(?:live )?statistics|counts|word and character counts) update(?:s)? as you type[ .!?]*$/i.test(s))return null;
+   }
+   return lines[0].replace(/[.:!?]+$/,'').trim();
+ }
  function kind(x){
    const t=clean(x);
    if(/^(?:words?|word count|total words)\s*[:.]?$/i.test(t))return 'words';
@@ -108,7 +123,9 @@ OBSERVE_JS=r"""
  if(!k||!b||e.form||e.closest('form')||e.matches(':disabled')||!allowed.includes(e.value)||
     e.maxLength>=0&&e.maxLength<allowed[2].length||!['','off'].includes(e.getAttribute('autocomplete')||'')||
     avoid.test([e.name,e.id,e.getAttribute('aria-label'),e.getAttribute('placeholder')].join(' ')))return null;
- const names=[clean(e.getAttribute('aria-label'))];
+ const aria=clean(e.getAttribute('aria-label'));
+ if(aria&&!inputDescribed.test(aria))return null;
+ const names=[aria];
  const linked=[...e.labels||[]];
  for(const vk of (e.getAttribute('aria-labelledby')||'').trim().split(/\s+/).filter(Boolean)){
    const n=document.getElementById(vk);if(n)linked.push(n);
@@ -116,8 +133,10 @@ OBSERVE_JS=r"""
  for(const n of linked){const t=ink(n);if(t)names.push(clean(t.s));}
  const labels=[...new Set(names.filter(x=>x&&inputDescribed.test(x)).map(x=>x.replace(/[.:!?]+$/,'').trim()))];
  if(labels.length>1)return null;
- const ph=clean(e.getAttribute('placeholder'));
- const inputLabel=labels[0]||(inputDescribed.test(ph)?ph:'');
+ const phr=e.getAttribute('placeholder');
+ const ph=phr?safePlaceholder(phr):null;
+ if(phr&&!ph)return null;
+ const inputLabel=labels[0]||ph;
  if(!inputLabel)return null;
  const input={key:k,box:b,label:inputLabel,value:e.value,tag:e.tagName==='TEXTAREA'?'textarea':'input'};
  const found=[];

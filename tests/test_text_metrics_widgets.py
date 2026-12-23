@@ -62,3 +62,18 @@ if(choosePair([w,c,duplicate])!==null)throw Error('non-passive metric panel');
         # Declarations in rules are evaluated before mocked pair calls.
         shell="new Function('return ('+"+json.dumps(w.OBSERVE_JS)+"+')');const choosePair=function(candidates){"+body+";"+rules
         subprocess.run(['node','-e',shell],check=True)
+
+    def test_multiline_placeholder_has_strict_statistical_tail(self):
+        body=w.OBSERVE_JS.split(' function safePlaceholder(raw){',1)[1].split(' function kind(',1)[0]
+        keep='\n'.join(s for s in w.OBSERVE_JS.splitlines() if s.strip().startswith(('const avoid=','const inputDescribed=','const clean=')))
+        checks=r"""
+const check=(x)=>{if(!x)throw Error('multiline hint contract');};
+check(safePlaceholder('Paste or type your content here...\n\n\u2728 Live stats update as you type...')==='Paste or type your content here');
+check(safePlaceholder('Type or paste your string here\r\n\u2022 Counts update as you type.')==='Type or paste your string here');
+check(safePlaceholder('Paste or type your content here...\n\u2728 Upload to update as you type...')===null);
+check(safePlaceholder('Paste or type your content here...\n<em>Live stats update as you type</em>')===null);
+check(safePlaceholder('Paste or type your content here...\nAnother unrelated instruction')===null);
+check(safePlaceholder('Paste or type your content here...\nCounts update as you type.\nLive stats update as you type.\nCounts update as you type.')===null);
+"""
+        js=keep+';const safePlaceholder=function(raw){'+body+';'+checks
+        subprocess.run(['node','-e',js],check=True)
