@@ -226,7 +226,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase"):
         if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
@@ -256,6 +256,10 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="palette_step":
+        from tools.native_palette_action import PROBES,TAG
+        allowed=(tag==typ==TAG and bool(spec.get("paletteKey")) and probe in PROBES and
+                 all(row.get(k)==spec.get(k) for k in ("paletteKey","palettePhase")))
     elif op=="interval_task":
         from tools.native_interval_action import PROBES,TAG
         allowed=(tag==typ==TAG and bool(spec.get("intervalChartKey")) and probe in PROBES and
@@ -356,10 +360,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001)) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001)) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -387,11 +391,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -419,6 +423,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="palette_step" and isinstance(delivered,dict):palette_receipt=delivered
             if s["op"]=="interval_task" and isinstance(delivered,dict):
                 interval_receipt=delivered
                 act=delivered["at"]
@@ -476,7 +481,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -495,6 +500,11 @@ def shows(run, index, milestone):
     if surface.get('kind')=='native-calendar':
         from tools.native_calendar_proof import shows as calendar_shows
         return calendar_shows(run["surfaces"][index],surface)
+    if surface.get('kind')=='native-palette':
+        # A random-generating tool repeats the observed action/invariant,
+        # not the same RGB values. A still cannot prove that it generated.
+        from tools.native_palette_proof import claim_replay
+        return index!=0 and claim_replay(run,surface)==surface.get('claimSig') and bool(surface.get('claimSig'))
     if surface.get('kind')=='native-quiz':
         from tools.native_quiz_proof import shows as quiz_shows
         return quiz_shows(run,index,surface)
@@ -537,6 +547,19 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-palette" in ((surface or {}).get("kind"),old.get("kind")):
+            from tools.native_palette_proof import claim_at,state_at
+            now=surface or {}
+            if (now.get("kind")==old.get("kind")=="native-palette" and now.get("key")==old.get("key") and
+                now.get("probe")=="palette:resize" and old.get("probe")=="palette:generate" and
+                old.get("claimStateSig")==now.get("beforeClaimSig")==claim_at(run["surfaces"][0],old)):
+                # The actual continuous shot must keep the identical native
+                # starting palette, not just its shape; independent trial
+                # runs can contain different generated RGB values.
+                if prior.get("actual") is not None and state_at(run["surfaces"][0],old)!=old.get("afterSig"):
+                    return None
+                return "same_native_palette_values_precede_a_real_count_transition"
+            return None
         if "native-interval-chart" in ((surface or {}).get("kind"),old.get("kind")):
             now=surface or {}
             if (now.get("kind")==old.get("kind")=="native-interval-chart" and
@@ -607,7 +630,7 @@ def continuity(run, prior, region, text, surface=None):
 
 def reapply(page, milestones, frames=False, raster_state=None):
     for m in milestones:
-        visual=(m.get("surface") or {}).get("kind")=="native-raster"
+        visual=(m.get("surface") or {}).get("kind") in ("native-raster","native-palette")
         # Replaying a prefix also needs its original screenshots when a
         # backed raster state is the thing being carried into the next shot.
         bio = one_group(page, m["specs"], need_frames=frames or visual)
@@ -680,7 +703,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                                   quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                   calendar_prior=older if older.get("kind")=="native-calendar" else None,
                                   pixel_prior=older if older.get("kind")=="native-pixel-grid" else None,
-                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None)
+                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None,
+                                  palette_prior=older if older.get("kind")=="native-palette" else None)
     from tools.business_outcome import bound
     if not observed or not bound(observed.get("surface")):
         failure=gate.rejection_after_replay(*[dict(r,errors={"page_error":r.get("routing",{}).get("page_error",0)}) for r in (control,real,replay)])
@@ -737,6 +761,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-palette" and len(plan)==1
+                and last["op"]=="palette_step" and last["probe"]=="palette:resize"):return -11
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-interval-chart" and len(plan)==1
                 and last["op"]=="interval_task" and last["probe"]=="interval:extend"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-pixel-grid" and len(plan)==1
@@ -861,7 +887,8 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                                           quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                           calendar_prior=older if older.get("kind")=="native-calendar" else None,
                                   pixel_prior=older if older.get("kind")=="native-pixel-grid" else None,
-                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None)
+                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None,
+                                  palette_prior=older if older.get("kind")=="native-palette" else None)
                     if not check or m["text"] not in check["matched"]:
                         raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
                     layout = result_layout(actual,check,m["text"])
@@ -1078,6 +1105,10 @@ def build(did, archive, out, report):
                             from tools.ink_surface import compatible
                             if not compatible(recorded_seed,fresh_seed):
                                 raise Stop("result","replayed_drawing_seed_changed_shape_or_color")
+                        elif recorded_seed.get("kind")=="native-palette" and fresh_seed.get("kind")=="native-palette":
+                            if not all(recorded_seed.get(k) and recorded_seed.get(k)==fresh_seed.get(k) for k in
+                                ("key","probe","claimSig","beforeClaimSig","claimStateSig")):
+                                raise Stop("result","replayed_palette_operation_or_structure_changed")
                         elif any(fresh_seed.get(k)!=recorded_seed.get(k) for k in invariant):
                             raise Stop("result","recording_seed_component_or_state_identity_changed")
                         first['beforeControls']=before
