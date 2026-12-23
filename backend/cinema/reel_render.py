@@ -231,7 +231,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
     native_checks=[]
     segments[0]['text']=director.hook
     if director.readout_design:
-        segments[0].update(row=0,text='Original workspace before changing any input')
+        segments[0].update(row=0,text='Original workspace before the first recorded example')
     elif director.palette_design:
         segments[0].update(row=0,text='Original palette workspace before generating colors')
     elif director.single_ending:

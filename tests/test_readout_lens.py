@@ -37,7 +37,7 @@ def data(family):
                resultROI=result,labelROI=label,beforeSig=str(i+1)*64,afterSig=str(i+2)*64,probe=probes[i])
         if family=='native-live-numeric':
             s.update(resultKey='id:result',labelKey='id:title')
-        elif family=='native-live-text':
+        elif family in ('native-live-text','native-text-metrics'):
             s.update(inputKey='id:original',resultKey='id:result',labelKey='id:title',resultLabel=s.pop('label'))
         else:
             s.update(calculatorKey='panel',slot=0,textKey='id:result')

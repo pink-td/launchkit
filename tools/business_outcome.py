@@ -4,7 +4,7 @@ _NATIVE=frozenset((
     'svg','canvas','list','native-field','inventory','markup-preview',
     'ink-canvas','native-board','native-timer','native-raster',
     'native-quiz','native-calendar','native-numeric-panel','native-dated-record',
-    'native-pixel-grid','native-interval-chart','native-palette','native-live-numeric','native-live-text',
+    'native-pixel-grid','native-interval-chart','native-palette','native-live-numeric','native-live-text','native-text-metrics',
 ))
 
 def bound(surface):

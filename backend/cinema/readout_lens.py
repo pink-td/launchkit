@@ -19,6 +19,8 @@ HOLD_SEC=3.4
 _HASH=re.compile(r'[a-f0-9]{64}\Z')
 _CLEAN_LABEL=re.compile(r"[\w][\w .%()/'&+\-]{0,44}\Z",re.UNICODE)
 _FAMILIES={
+    'native-text-metrics':('text_metrics_step',('text-metrics:first','text-metrics:contrast'),
+                           'same_text_metrics_update_for_a_new_example',('inputKey','resultKey','labelKey')),
     'native-live-text':('live_text_step',('live-text:first','live-text:contrast'),
                         'same_native_output_transforms_a_new_example',('inputKey','resultKey','labelKey')),
     'native-live-numeric':('live_numeric_step',('live-numeric:first','live-numeric:contrast'),
@@ -48,7 +50,7 @@ def _scope(row):
     kind=s.get('kind')
     if kind not in _FAMILIES or s.get('scope')!=kind+'/v1' or s.get('literalText') is not True:
         return None
-    label=s.get('resultLabel' if kind=='native-live-text' else 'label')
+    label=s.get('resultLabel' if kind in ('native-live-text','native-text-metrics') else 'label')
     if not isinstance(label,str) or not _CLEAN_LABEL.fullmatch(label):return None
     label_roi, result_roi=_safe_roi(s.get('labelROI')),_safe_roi(s.get('resultROI'))
     if (label_roi is None or result_roi is None or _safe_roi(ctx.get('roi'))!=label_roi
@@ -88,7 +90,7 @@ def _basis(rows,clips):
     _,expected,link,_=_FAMILIES[sa[0]]
     if (a[0][:2]!=b[0][:2] or a[0][3]>b[0][2] or a[1][1]>b[1][0]+1e-8
             or sa[6]!=sb[5] or {sa[7],sb[7]}!=set(expected) or rows[1].get('linkage')!=link
-            or sa[0] in ('native-live-numeric','native-live-text') and (sa[7],sb[7])!=expected
+            or sa[0] in ('native-live-numeric','native-live-text','native-text-metrics') and (sa[7],sb[7])!=expected
             or max(abs(x-y) for x,y in zip(sa[3],sb[3]))>.02
             or max(abs(x-y) for x,y in zip(sa[4],sb[4]))>.06):
         return None
