@@ -62,7 +62,7 @@ def brief(archive,repo,revision,entry=None):
                 documentedFriction=(why[0] if why else None),documentedUseCases=uses[:3],documentedAudience=(audience[0] if audience else None),
                 confidence='documented-not-yet-observed' if claims else 'repository-identity-only',customerSegment=None,
                 unverified=['customer demand','commercial rights','production deployment','narrative quality'])
-def relate(b,steps):
+def relate(b,steps,*,complete_one=False):
     def unique(items):
         out=[]
         for x in items:
@@ -75,7 +75,10 @@ def relate(b,steps):
     for s in steps:
         actions=[{k:plain(a.get(k,''),75) for k in ('op','label','probe')} for a in s.get('actions',[])]
         structured.append(dict(actions=actions,observedBefore=plain(s.get('visibleBefore'),120) or None,observedOutput=result(s),observedMedium=s.get('resultKind','native-text'),literalText=s.get('resultIsLiteralText',True),resultTime=s.get('resultSec'),resultROI=s.get('resultROI')))
-    if len(structured)<2 or any(not s['actions'] or not s['observedOutput'] for s in structured):raise ValueError('Research cannot associate this product with two observed outcomes')
+    count=len(structured)
+    if ((complete_one and (count!=1 or len(structured[0]['actions'])<2)) or
+            (not complete_one and count<2) or any(not s['actions'] or not s['observedOutput'] for s in structured)):
+        raise ValueError('Research cannot associate captured actions with a complete observed workflow')
     b['verifiedWorkflow']=structured
     b['mainStory']={'source':'same session with independent action/result controls','startingState':structured[0]['observedBefore'],
                     'operationSequence':[[a['label'] for a in s['actions']] for s in structured],'endingState':structured[-1]['observedOutput'],
@@ -88,6 +91,26 @@ def creative_premise(research,rows):
     """Write a viewing question only when both source language and native outcomes support it.
     It is editorial framing, never an extra claim about users, speed, standards, or saving.
     """
+    if len(rows)==1:
+        r=rows[0];s=r.get('surface') or {};kind=s.get('kind')
+        if not r.get('proved') or len(r.get('actions',[]))<2:return None
+        stories={
+            'native-interval-chart':('native-interval-created','Where does this task fit?',
+                'A real named task appears at its original place on the timeline.',r'chart|gantt|timeline|schedule'),
+            'native-numeric-panel':('native-calculated-result','How do these settings add up?',
+                'The verified result appears beside the actual values used to calculate it.',r'calculat|input|result'),
+            'native-dated-record':('native-dated-record-created','Give the reading a date.',
+                'A real dated example appears in the application history.',r'measure|history|log|track'),
+        }
+        if kind not in stories:return None
+        motif,question,payoff,pat=stories[kind]
+        context=next(({k:v[k] for k in ('source','line','kind','excerpt') if k in v} for v in research.get('sources',[])
+                      if v.get('kind') in ('document_claim','meta_description','title','document_title')
+                      and re.search(pat,str(v.get('excerpt','')),re.I)),None)
+        return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,
+            documentReference=context,nativeBasis=[r['after']],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),
+                'region':r['resultROI'],'visibleResult':r['after']}],externalClaims=False,
+            followupsNotImplied=['persistence','benchmark performance','certification','rights'])
     if len(rows)<2:return None
     a,b=rows[0],rows[-1]
     if not a.get('proved') or not b.get('proved'):return None

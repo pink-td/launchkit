@@ -1157,15 +1157,25 @@ def build(did, archive, out, report):
                         raise Stop("action","narrative_rejected_unsafe_route_attempt")
                     emit(out, done, cdp, report)
                     frames_ok = bool(done) and all(s["rawCDPFrames"] >= 1 for s in report["steps"])
+                    from tools.single_outcome_story import qualify as one_complete
+                    single=None
+                    if (len(done)==len(chosen.proof["milestones"])==1 and not err and
+                            frames_ok and chosen.routing_clean and routing_clean([routing])):
+                        single=one_complete(report["steps"][0],report["clip"])
+                    if single:
+                        report["singleOutcomeContract"]=single
                     report["validation"] = {
                         "recordedActionsKeptOneBrowserSession": bool(done),
                         "twoDistinctLinkedResults": len(done) >= 2,
                         "negativeMatchedForEveryMilestone": bool(done),
                         "hasNativeIntermediateFramesForEveryMilestone": frames_ok,
-                        "approvedForFinalEncoder": len(done) >= 2 and frames_ok,
+                        "singleCompleteWorkflow": bool(single),
+                        "approvedForFinalEncoder": frames_ok and (len(done)>=2 or bool(single)),
                     }
                     if len(done) == 2 and frames_ok:
                         status(report, None, "two_linked_replay_verified_native_results", "verified")
+                    elif single:
+                        status(report,None,"single_complete_replay_verified_workflow","verified")
                     elif err:
                         status(report, err["stage"], err["reason"], "partial" if done else "failed")
                     elif not frames_ok:

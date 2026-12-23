@@ -102,6 +102,12 @@ class Director:
         self.compare=(raster(rows) or quiz(rows) or calendar(rows) or timer(rows) or board(rows) or reading(rows) or select(rows)) if self.native else None
         from backend.cinema.launch_art import prepare
         self.art=prepare(j,intent,rows,clips) if self.native else None
+        self.single_ending=None
+        if self.native and j.get('completeWorkflow'):
+            from backend.cinema.complete_workflow_lens import select as completion
+            if len(rows)==1:self.single_ending=completion(rows[0],clips[0])
+            if not self.single_ending:
+                raise ValueError('The completed workflow lacks a readable original ending')
         self.default_hook=None
         if self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
             from backend.cinema.default_native_hook import select as true_preview
@@ -124,6 +130,10 @@ class Director:
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
+        if role=='end' and self.single_ending:
+            from backend.cinema.complete_workflow_lens import frame as completion
+            visual,self.map_overlay=completion(clip,r,self.single_ending,u,product=self.product)
+            return visual
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame
             visual,self.map_overlay=drawing_frame(self.art,self.clips[-1],self.rows,u,role)

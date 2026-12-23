@@ -89,9 +89,11 @@ def module_status(d):
     failed=d.get('status') in ('partial','failed');st=d.get('stage');candidate=bool(d.get('nativeCandidate') and d.get('filmSha256'))
     gate=bool(d.get('singleActionVerified'));captures=int(d.get('capturedSteps') or 0)
     research=d.get('understanding') or {};observed=bool(research.get('verifiedWorkflow') and research.get('sources'))
+    capture_complete=bool(d.get('narrativeSha256') and (
+        captures>=2 or (captures==1 and d.get('workflowMode')=='one-complete-result')))
     stages=(('source',('pin','download'),bool(d.get('archiveSha256')),d.get('archiveSha256')),
             ('research',('research',),observed, research.get('confidence')),
-            ('demo_builder',('build','startup','action','result','capture'),bool(d.get('narrativeSha256') and captures>=2),{'singleAction':gate,'connectedSteps':captures,'trialReceipt':d.get('receiptSha256')}),
+            ('demo_builder',('build','startup','action','result','capture'),capture_complete,{'singleAction':gate,'connectedSteps':captures,'workflowMode':d.get('workflowMode'),'trialReceipt':d.get('receiptSha256')}),
             ('director',('director',),bool(d.get('narrativeSha256') and candidate),d.get('narrativeSha256')),
             ('edit_and_sound',('edit',),candidate,{'duration':d.get('duration'),'codecCheckInMediaReceipt':candidate}),
             ('screening_and_delivery',('screening','delivery'),candidate and int(d.get('nativeDecodedCount',0))>=4,{'decodedNativeSamples':d.get('nativeDecodedCount',0),'filmSha256':d.get('filmSha256')}))
@@ -107,7 +109,7 @@ def history():
             d=read(secure(reports_root(),f.name),100000)
             if d.get('id')==f.stem:
                 overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
-                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease')}})
+                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
@@ -284,7 +286,10 @@ def finish_campaign(doc,archive,update):
         stage=proof.get('failureStage') or 'capture'
         update(stage,'partial' if proof.get('steps') else 'failed',proof.get('reason') or 'continuous_proof_missing',capturedSteps=len(proof.get('steps',[])),narrativeStatus=proof.get('status'),gapPlansRemaining=min(5,int(proof.get('safeUntriedFollowups',0))),filmPass=False)
         return
-    update('director',reason='continuous_raw_proof_verified',capturedSteps=len(proof.get('steps',[])),narrativeSha256=sha(nar))
+    single=bool(proof.get('validation',{}).get('singleCompleteWorkflow') is True and
+                proof.get('reason')=='single_complete_replay_verified_workflow' and len(proof.get('steps',[]))==1)
+    update('director',reason='continuous_raw_proof_verified',capturedSteps=len(proof.get('steps',[])),narrativeSha256=sha(nar),
+           workflowMode='one-complete-result' if single else 'two-linked-results')
     update('edit',reason='cut_recorded_actions_and_results')
     env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1'}
     proc=subprocess.run([sys.executable,'-B','-S','-m','backend.product_campaign',did],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=600,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))

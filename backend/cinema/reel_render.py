@@ -152,6 +152,12 @@ def edit(j,intent,rows):
         seg.append(dict(role=last if i==n-1 else first if not i else 'turn',row=i,frames=round(secs*FPS),text=choose_caption(row,'','')))
     seg.append(dict(role='end',row=n-1,frames=round(at[4]*FPS),text=ending))
     chosen_timing=native_story_durations(rows,j['finalPlan'].get('bpm',100),FPS) if j.get('nativeProduction') else None
+    if n==1 and j.get('nativeProduction') and j.get('completeWorkflow'):
+        raw=max(.75,min(12.,float(rows[0]['sourceClock']['recordedSeconds'])))
+        settings=sum(q.get('setupOnly') is True for q in rows[0]['actions'])
+        sequential=max(9.2,min(17.6,raw*.82+3.+min(4,settings)*.72))
+        chosen_timing=('single-complete-native-workflow',
+                       [round(1.8*FPS),round(sequential*FPS),round(4.65*FPS)])
     if chosen_timing:
         rhythm,counts=chosen_timing
         for s,count in zip(seg,counts):s.update(frames=count,visibleStoryPacing=rhythm)
@@ -236,6 +242,13 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
+        if s['role']=='end' and j.get('completeWorkflow') and k in (round(s['frames']*.21),round(s['frames']*.84)):
+            from backend.cinema.frame_check import capture_layer
+            layers=m.get('layers',[])
+            if m.get('kind')!='native-complete-workflow-ending' or not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:
+                raise ValueError('The ending must retain the authentic verified result')
+            q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
+            q['verificationRole']='single-complete-workflow-original-result';native_checks.append(q)
         if s['role']=='hook' and m.get('kind')=='native-default-result-preview' and k==min(round(s['frames']*.64),round(FPS*1.1)):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])

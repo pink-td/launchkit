@@ -29,7 +29,7 @@ def prepare(did):
     proof['recognizedCaptureVersion']=ver
     if proof.get('repo')!=gate['repo'] or proof.get('revision')!=gate['revision'] or proof.get('archiveSha256')!=gate['archiveSha256']:raise Blocked('capture','narrative_provenance_mismatch')
     flags=proof.get('validation') or {}
-    if not all(flags.get(k) is True for k in ('recordedActionsKeptOneBrowserSession','twoDistinctLinkedResults','negativeMatchedForEveryMilestone','hasNativeIntermediateFramesForEveryMilestone','approvedForFinalEncoder')):raise Blocked('capture','control_replay_and_native_frame_gate_required')
+    if not all(flags.get(k) is True for k in ('recordedActionsKeptOneBrowserSession','negativeMatchedForEveryMilestone','hasNativeIntermediateFramesForEveryMilestone','approvedForFinalEncoder')):raise Blocked('capture','control_replay_and_native_frame_gate_required')
     info=proof.get('clip') or {}
     if not isinstance(bundle,list) or len(bundle)!=1:raise Blocked('capture','ambiguous_source_recording')
     raw=E.valid_row(nar,bundle[0])
@@ -41,7 +41,22 @@ def prepare(did):
     result=E.secure(nar,final['file'])
     if E.sha(result)!=final['sha256']:raise Blocked('capture','original_result_frame_hash_mismatch')
     st=proof.get('steps',[]);prepared=[]
-    if not 2<=len(st)<=8:raise Blocked('capture','two_connected_outcomes_required')
+    if not isinstance(st,list):raise Blocked('capture','invalid_workflow_receipt')
+    if len(st)==1:
+        from tools.single_outcome_story import matches_contract
+        existing=proof.get('singleOutcomeContract')
+        if (flags.get('singleCompleteWorkflow') is not True or flags.get('twoDistinctLinkedResults') is not False or
+                proof.get('reason')!='single_complete_replay_verified_workflow' or not matches_contract(st[0],info,existing)):
+            raise Blocked('capture','one_outcome_missing_complete_native_workflow')
+        # Re-check the original independent negative/positive witnesses, not
+        # only the flags, and keep the same hash-bound continuous source clip.
+        for key in ('controlFrame','replayFrame'):
+            ev=st[0]['proof'][key]
+            source=E.secure(nar,ev['file'])
+            if not source.is_file() or E.sha(source)!=ev['sha256']:
+                raise Blocked('capture','single_workflow_independent_frame_hash_mismatch')
+    elif not 2<=len(st)<=8 or flags.get('twoDistinctLinkedResults') is not True:
+        raise Blocked('capture','two_connected_outcomes_required')
     last_begin=-1;result_seen=set();actions_seen=set()
     for i,s in enumerate(st[:3]):
         a=s.get('actions') or []
@@ -93,7 +108,7 @@ def prepare(did):
         prepared.append(row)
     return folder,nar,gate,proof,prepared
 def signature():
-    files=('backend/product_campaign.py','backend/release_preview.py','tools/pinned_browser_release.py','tools/locked_cdn_assets.py','tools/locked_cdn_fetch.py','tools/locked_cdn_npm.py','tools/locked_cdn_git.py','backend/product_brief.py','backend/cinema/reel_render.py','backend/cinema/native_lens.py','backend/cinema/reading_lens.py','backend/cinema/board_lens.py','backend/cinema/timer_lens.py','backend/cinema/raster_lens.py','backend/cinema/quiz_lens.py','backend/cinema/calendar_lens.py','backend/cinema/default_native_hook.py','backend/cinema/frame_check.py','backend/reel_audio.py','backend/editing/studio_score.py','tools/offline_trial.py','tools/narrative_capture.py','tools/business_outcome.py','tools/seed_fallback.py','backend/cinema/surface_proof.py','tools/media_workspace.py','tools/demo_inputs.py','tools/dataset_proof.py','tools/offline_ts.py','backend/capture_versions.py','backend/repo_shape.py','backend/cinema/action_clock.py','backend/cinema/native_value_proof.py','backend/cinema/comparison_lens.py','backend/cinema/sound_check.py','backend/cinema/launch_art.py','tools/local_samples.py','tools/scene_intent.py','tools/job_storage.py','tools/entry_gate.py','tools/visible_workspace.py','tools/workflow_hints.py','tools/local_form_scene.py','tools/local_collection_cluster.py','tools/inventory_native_proof.py','tools/markup_proof.py','tools/native_markdown_drop.py','tools/native_markdown_editor.py','tools/native_numeric_panel.py','tools/native_numeric_result.py','tools/numeric_panel_transport.py','tools/native_local_tabs.py','tools/native_dated_form.py','tools/native_dated_record_proof.py','tools/dated_record_flow.py','tools/native_pixel_grid.py','tools/native_pixel_grid_proof.py','tools/native_interval_widgets.py','tools/native_interval_action.py','tools/native_interval_result.py','tools/native_board_proof.py','tools/native_timer_proof.py','tools/native_quiz_proof.py','tools/native_calendar_scene.py','tools/native_calendar_proof.py','tools/local_image_sample.py','tools/raster_scene_proof.py','tools/ink_surface.py','backend/cinema/brush_sound.py','tools/react_module_map.cjs','tools/react_export_slice.cjs','tools/react_link_worker.py','tools/browser_export_visibility.cjs','tools/browser_vendor.py','tools/browser_vendor_link.py','tools/browser_cjs.py','tools/browser_cjs_ast.cjs','tools/offline_react.py','tools/declared_source_alias.py','tools/offline_tailwind.py','tools/tailwind_theme_facts.py','tools/tailwind_theme_ast.cjs','tools/tailwind_class_facts.py','tools/tailwind_class_ast.cjs','tools/vendor_local_react/PROVENANCE.json','tools/vendor_local_react18/PROVENANCE.json','tools/vendor_local_react18/react-runtime-dom.mjs','tools/vendor_local_react18/react-dom.mjs')
+    files=('backend/product_campaign.py','backend/release_preview.py','tools/pinned_browser_release.py','tools/locked_cdn_assets.py','tools/locked_cdn_fetch.py','tools/locked_cdn_npm.py','tools/locked_cdn_git.py','backend/product_brief.py','backend/cinema/reel_render.py','backend/cinema/native_lens.py','backend/cinema/reading_lens.py','backend/cinema/board_lens.py','backend/cinema/timer_lens.py','backend/cinema/raster_lens.py','backend/cinema/quiz_lens.py','backend/cinema/calendar_lens.py','backend/cinema/default_native_hook.py','backend/cinema/frame_check.py','backend/reel_audio.py','backend/editing/studio_score.py','tools/offline_trial.py','tools/narrative_capture.py','tools/business_outcome.py','tools/seed_fallback.py','backend/cinema/surface_proof.py','tools/media_workspace.py','tools/demo_inputs.py','tools/dataset_proof.py','tools/offline_ts.py','backend/capture_versions.py','backend/repo_shape.py','backend/cinema/action_clock.py','backend/cinema/native_value_proof.py','backend/cinema/comparison_lens.py','backend/cinema/sound_check.py','backend/cinema/launch_art.py','tools/local_samples.py','tools/scene_intent.py','tools/job_storage.py','tools/entry_gate.py','tools/visible_workspace.py','tools/workflow_hints.py','tools/local_form_scene.py','tools/local_collection_cluster.py','tools/inventory_native_proof.py','tools/markup_proof.py','tools/native_markdown_drop.py','tools/native_markdown_editor.py','tools/native_numeric_panel.py','tools/native_numeric_result.py','tools/numeric_panel_transport.py','tools/native_local_tabs.py','tools/native_dated_form.py','tools/native_dated_record_proof.py','tools/dated_record_flow.py','tools/native_pixel_grid.py','tools/native_pixel_grid_proof.py','tools/native_interval_widgets.py','tools/native_interval_action.py','tools/native_interval_result.py','tools/single_outcome_story.py','backend/cinema/complete_workflow_lens.py','tools/native_board_proof.py','tools/native_timer_proof.py','tools/native_quiz_proof.py','tools/native_calendar_scene.py','tools/native_calendar_proof.py','tools/local_image_sample.py','tools/raster_scene_proof.py','tools/ink_surface.py','backend/cinema/brush_sound.py','tools/react_module_map.cjs','tools/react_export_slice.cjs','tools/react_link_worker.py','tools/browser_export_visibility.cjs','tools/browser_vendor.py','tools/browser_vendor_link.py','tools/browser_cjs.py','tools/browser_cjs_ast.cjs','tools/offline_react.py','tools/declared_source_alias.py','tools/offline_tailwind.py','tools/tailwind_theme_facts.py','tools/tailwind_theme_ast.cjs','tools/tailwind_class_facts.py','tools/tailwind_class_ast.cjs','tools/vendor_local_react/PROVENANCE.json','tools/vendor_local_react18/PROVENANCE.json','tools/vendor_local_react18/react-runtime-dom.mjs','tools/vendor_local_react18/react-dom.mjs')
     return hashlib.sha256(''.join(E.sha(E.secure(ROOT,*p.split('/'))) for p in files).encode()).hexdigest()
 def build(did,operator_key=None):
     from backend.cinema.reel_render import render
@@ -117,7 +132,8 @@ def build(did,operator_key=None):
         try:match,operator_meta,operator_path=checked_match(did,operator_key,nar,rows)
         except ValueError as exc:raise Blocked('supplement',str(exc)) from None
         kind='operator-assisted-cut' if kind in ('native-github-single-session','operator-selected-entry') else 'synthetic-local-regression'
-    brief=E.read(E.secure(DATA,'diagnoses',did+'-brief.json'));brief=relate(brief,proof['steps'][:len(rows)])
+    single=(len(rows)==1 and proof.get('validation',{}).get('singleCompleteWorkflow') is True)
+    brief=E.read(E.secure(DATA,'diagnoses',did+'-brief.json'));brief=relate(brief,proof['steps'][:len(rows)],complete_one=single)
     if brief.get('repo')!=gate['repo'] or brief.get('revision')!=gate['revision']:raise Blocked('research','brief_revision_mismatch')
     before=plain(rows[0].get('value') or rows[0]['label'],40)
     then=plain(rows[-1].get('value') or rows[-1]['label'],40)
@@ -136,7 +152,7 @@ def build(did,operator_key=None):
     # This is an edit specification, not an invented historic "ready" job.
     from backend.product_brief import creative_premise
     brief['editorialPremise']=creative_premise(brief,rows)
-    edit_spec=dict(nativeProduction=True,editorialPremise=brief['editorialPremise'],request=dict(repo=gate['repo']),brief=dict(problem=opening,documentedPosition=documented,documentedFriction=brief.get('documentedFriction'),documentedUseCases=brief.get('documentedUseCases') or []),productTitle=plain(brief.get('title'),60),
+    edit_spec=dict(nativeProduction=True,completeWorkflow=single,editorialPremise=brief['editorialPremise'],request=dict(repo=gate['repo']),brief=dict(problem=opening,documentedPosition=documented,documentedFriction=brief.get('documentedFriction'),documentedUseCases=brief.get('documentedUseCases') or []),productTitle=plain(brief.get('title'),60),
                    finalPlan=dict(soundtrack=score,bpm=SCORES[score]['bpm'],studio=dict(palette=colors,arrangement='breaks' if is_tactile else 'pulse' if family==(0,1,4) else 'chamber')))
     intent=dict(opening=opening,ending=final)
     recipe=signature();input_sha=rows[0]['hash']
@@ -169,6 +185,11 @@ def build(did,operator_key=None):
         if len(action_checks)<2*len(rows) or len({s['scene'] for s in action_checks})!=len(rows):raise Blocked('screening','native_decoded_proof_missing')
         drawing=any(r.get('resultKind')=='ink-canvas' for r in rows)
         if drawing and sorted(c.get('verificationRole') for c in checks if str(c.get('verificationRole','')).startswith('same-final-canvas-mark-'))!=['same-final-canvas-mark-1']*2+['same-final-canvas-mark-2']*2:raise Blocked('screening','final_canvas_must_preserve_both_native_marks')
+        if edit_spec['completeWorkflow']:
+            tails=[c for c in checks if c.get('verificationRole')=='single-complete-workflow-original-result']
+            if (len(tails)!=2 or len({c.get('frame') for c in tails})!=2 or
+                    any(c.get('sourceIndex')!=rows[0]['sourceFrames'][1] or c.get('sourceSha256')!=rows[0]['hash'] for c in tails)):
+                raise Blocked('screening','single_workflow_original_result_must_remain_readable_in_ending')
         comparison=cut['director'].get('comparison') or {}
         if cut['director'].get('openingSource')=='native_verified_result_preview':
             previews=[c for c in checks if c.get('verificationRole')=='default-opening-original-result']
@@ -220,6 +241,7 @@ def build(did,operator_key=None):
         doc=dict(audioQC=audioQC,schema='studio/native-campaign/v1',id=rid,source=did,repo=gate['repo'],revision=gate['revision'],archiveSha256=gate['archiveSha256'],
           trialSha256=E.sha(folder/'trial.json'),narrativeSha256=E.sha(nar/'narrative.json'),sourceClipSha256=input_sha,recipeSha256=recipe,operatorSupplement=operator_info,
           recognizedCaptureVersion=proof['recognizedCaptureVersion'],automaticFirstPass=kind=='native-github-single-session' and not bool(operator_key) and record.get('firstPass',True) and proof['recognizedCaptureVersion']=='current',continuity='separate operator capture plus automatic source' if operator_key else 'one recorded application session',
+          workflowMode='one-complete-result' if edit_spec['completeWorkflow'] else 'two-linked-results',
           created=datetime.now(timezone.utc).isoformat(),provenance=kind,selectedEntry=chosen or None,releaseApproved=False,technicalCandidate=True,
           duration=d,bytes=f.stat().st_size,sha256=E.sha(f),streams=info['streams'],research=brief,cut=cut,
           limitations=['Only observed same-session outcomes are certified.','Commercial quality, brand use and distribution rights require human review.'])
