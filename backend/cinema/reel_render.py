@@ -202,6 +202,11 @@ def render(work,folder,j,intent,rows,tool,min_free):
                                              basis="editorial typing accent anchored to real recorded input frame"))
             for i,s in enumerate(reveals):
                 if s['row'] in evidence_cues or rows[s['row']].get('op')=='ink':continue
+                if rows[s['row']].get('resultKind')=='native-raster':
+                    if i==len(reveals)-1:
+                        score['events'].append(dict(time=s['actionClock']['resultSec'],action='ping',gain=.165,
+                                                    basis='native grayscale result, after recorded adjustment'))
+                    continue
                 # A restrained editorial accent, not a success/win claim about the application.
                 score['events'].append(dict(time=s['actionClock']['resultSec'],action='drop' if i==len(reveals)-1 else 'ping',gain=.235 if i==len(reveals)-1 else .145,basis='first stable original result in encoded timeline'))
             score['events'].sort(key=lambda e:e['time'])
@@ -227,6 +232,13 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
+        if s['role']=='hook' and m.get('kind')=='native-raster-color-opening' and k==round(s['frames']*.75):
+            from backend.cinema.frame_check import capture_layer
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:
+                raise ValueError('Raster opening must keep its genuine imported color region')
+            q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
+            q['verificationRole']='raster-opening-original-color';native_checks.append(q)
         if s['role']=='hook' and m.get('kind')=='native-unstarted-timer' and k==round(s['frames']*.75):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])

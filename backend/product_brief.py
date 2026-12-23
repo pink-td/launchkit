@@ -102,6 +102,11 @@ def creative_premise(research,rows):
         return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,documentReference=source,
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
+    from backend.cinema.raster_lens import select as verified_raster
+    if verified_raster(rows):
+        return pack('native-color-to-grayscale','Color is one way to see it.',
+                    'The same visible artwork, rendered in grayscale in the editor.',
+                    ref(r'gr[ae]yscale|image editor|color adjustments'),[a['after'],b['after']])
     from backend.cinema.timer_lens import select as verified_clock
     if verified_clock(rows):
         return pack('real-clock-transport','Make room to focus.','Start the timer. Pause when you need to.',

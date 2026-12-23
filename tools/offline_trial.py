@@ -567,14 +567,31 @@ def available_controls(page):
         rows=[r for r in rows if not any(
             r.get('label','').casefold()==t['label'].casefold()
             and max(abs(a-b) for a,b in zip(r['box'],t['box']))<=2 for t in timers)]
-    return rows+pickers+ink+drops+boards+timers
+    raster=[x for x in surfaces if x.get("kind")=="native-raster"]
+    rasters=[]
+    if len(raster)==1:
+        from tools.local_image_sample import candidate_rows as image_pickers
+        key=raster[0]["key"]
+        rasters=[dict(t,rasterKey=key,rasterRole="import") for t in image_pickers(page)]
+        gray=[r for r in rows if r.get("tag")=="input" and r.get("type")=="checkbox" and
+              not r.get("form") and not r.get("checked") and re.fullmatch(r"gr[ae]yscale",r["label"].strip(),re.I)]
+        if len(gray)==1:gray[0].update(rasterKey=key,rasterRole="grayscale")
+    return rows+pickers+ink+drops+boards+timers+rasters
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("imagePicker"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
 def hover_action(page,row,el,op,value):
+    if op=="raster_scene" and value=="raster:import":
+        from tools import local_image_sample as R
+        try:return R.hover_sample(page,row,R.KEY)
+        except R.Rejected as exc:raise Rejection("action",str(exc)) from None
+    if op=="raster_scene":
+        if value!="raster:grayscale" or row.get("rasterRole")!="grayscale" or not el or el.is_checked():
+            raise Rejection("action","native_grayscale_control_not_available")
+        return el.hover(timeout=1500)
     if op=="timer_transport":
         from tools import native_timer_proof as T
         try:return T.hover(page,row,value)
@@ -596,6 +613,22 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="raster_scene" and probe=="raster:import":
+        from tools import local_image_sample as R
+        try:receipt=R.apply_sample(page,row,R.KEY)
+        except R.Rejected as exc:raise Rejection("action",str(exc)) from None
+        if receipt.get("delivery")!="trusted-native-filechooser" or receipt.get("sha256")!=R.SHA256:
+            raise Rejection("action","native_raster_file_association_not_verified")
+        return dict(nativeChooser=True,sha256=receipt["sha256"],sample=R.KEY,delivery=receipt["delivery"])
+    if op=="raster_scene":
+        if (probe!="raster:grayscale" or not row.get("rasterKey") or row.get("rasterRole")!="grayscale"
+                or row.get("form") or row.get("tag")!="input" or row.get("type")!="checkbox" or not el or
+                not re.fullmatch(r"gr[ae]yscale",row["label"].strip(),re.I) or el.is_checked()):
+            raise Rejection("action","native_grayscale_control_not_available")
+        el.click(timeout=1500)
+        if not el.is_checked(timeout=1200):
+            raise Rejection("action","native_grayscale_did_not_engage")
+        return None
     if op=="timer_transport":
         from tools import native_timer_proof as T
         try:return T.apply(page,row,probe)
@@ -633,9 +666,12 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[]
     for c in rows:
         if c.get("form"):continue
+        if c.get("rasterKey") and c.get("rasterRole") in ("import","grayscale"):
+            rasters.append([{"row":c,"op":"raster_scene","value":"raster:"+c["rasterRole"]}])
+            continue
         if c.get("timerKey"):
             value=c.get("timerPhase")
             if value in ("timer:start","timer:pause"):
@@ -701,13 +737,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -813,9 +849,14 @@ def surface_samples(page):
         from tools.native_timer_proof import observe as timer_observe
         timer=timer_observe(page)
         if isinstance(timer,dict):items.append(timer)
+        from tools.raster_scene_proof import observe as observe_raster
+        items.extend(observe_raster(page))
         return items
     except ImportError:return []
-def verify(negative,one,two,plan,*,ink_prior=None):
+def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None):
+    if any(s.get("op")=="raster_scene" for s in plan):
+        from tools.raster_scene_proof import verify as raster_verify
+        return raster_verify(negative,one,two,plan,prior=raster_prior)
     if any(s.get("op")=="timer_transport" for s in plan):
         from tools.native_timer_proof import verify as timer_verify
         return timer_verify(negative,one,two,plan)
@@ -1106,8 +1147,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport") for p in plan))
+        native_drop=None;native_raster=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1122,6 +1163,8 @@ def observe(browser, snapshot, entry, plan, mode):
                     authorize_form_step(page,live,p["op"],p["value"])
                 if p["op"]=="fill_markup" and (not c.get("markupId") or c.get("markupId")!=live.get("markupId")):
                     raise Rejection("action","markup_editor_identity_changed")
+                if p["op"]=="raster_scene" and any(live.get(k)!=c.get(k) for k in ("rasterKey","rasterRole","pickerKey")):
+                    raise Rejection("action","native_raster_surface_or_control_changed")
                 if p["op"]=="timer_transport" and any(live.get(k)!=c.get(k) for k in ("timerKey","timerSlot","timerPhase")):
                     raise Rejection("action","native_timer_identity_changed")
                 if p["op"]=="board_play" and any(live.get(k)!=c.get(k) for k in ("boardKey","boardSlot","boardPhase")):
@@ -1136,6 +1179,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 else:
                     native=apply_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="drop_markup":native_drop=native
+                    if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
                 page.wait_for_timeout(110)
                 observed(page)
             page.mouse.move(2, 2)
@@ -1164,7 +1208,7 @@ def observe(browser, snapshot, entry, plan, mode):
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"nativeDrop":native_drop}
+                "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster}
     finally:
         ctx.close()
 
@@ -1323,6 +1367,7 @@ def handle_browser(args, out, snapshot, report):
                 # Pause is only a meaningful experiment after independently
                 # establishing a running clock; never seed it from an idle page.
                 schedule=[p for p in schedule if not any(s['op']=='timer_transport' and s['value']=='timer:pause' for s in p)]
+                schedule=[p for p in schedule if not any(s["op"]=="raster_scene" and s["value"]=="raster:grayscale" for s in p)]
                 group.update(found, stage="action", eligiblePlans=len(schedule))
                 update("action", "no_supported_safe_native_action")
                 priority=[]
@@ -1332,7 +1377,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

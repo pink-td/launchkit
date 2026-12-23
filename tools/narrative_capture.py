@@ -213,11 +213,16 @@ def controls(page):
 
 def matches(row, spec):
     marked_drop=spec.get("op")=="drop_markup" and spec.get("dropKey") and row.get("dropKey")==spec["dropKey"]
-    if row.get("label") != spec.get("label") or not marked_drop and gate.DENY.search(row["label"]+" "+row["hint"]):
+    hint=row.get("hint")
+    if hint is None and spec.get("op")=="raster_scene" and row.get("imagePicker") is True:
+        # The trusted visible image picker separately verified native
+        # association and purpose and does not carry generic input hints.
+        hint=""
+    if not isinstance(hint,str) or row.get("label") != spec.get("label") or not marked_drop and gate.DENY.search(row["label"]+" "+hint):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey"):
         if spec.get(name) and row.get(name) != spec[name]:
             return False
     return True
@@ -245,6 +250,11 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="raster_scene":
+        from tools.local_image_sample import TAG
+        allowed=bool(spec.get("rasterKey")) and all(row.get(k)==spec.get(k) for k in ("rasterKey","rasterRole","pickerKey")) and (
+            (probe=="raster:import" and row.get("imagePicker") and tag==typ==TAG and row.get("rasterRole")=="import") or
+            (probe=="raster:grayscale" and tag=="input" and typ=="checkbox" and not row.get("checked") and row.get("rasterRole")=="grayscale"))
     elif op=="timer_transport":
         from tools.native_timer_proof import TAG,PROBES
         allowed=(tag==typ==TAG and probe in PROBES and probe==row.get("timerPhase")
@@ -302,10 +312,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001)) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -323,11 +333,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None
+    native_drop=None;native_raster=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -339,6 +349,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                 try:delivered=gate.apply_action(page,row,el,s["op"],s["probe"])
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
+                if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
             page.wait_for_timeout(105)
             gate.observed(page)
             bounds=row.get("box",[])
@@ -369,7 +380,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         remote_form_attempt=end_form_watch()
     if remote_form_attempt:raise Stop("action","local_form_attempted_service_or_navigation")
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
-            "begin": began, "end": time.monotonic(),"nativeDrop":native_drop}
+            "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster}
 
 
 def outcome_text(run, when=-1):
@@ -380,6 +391,9 @@ def shows(run, index, milestone):
     surface = milestone.get("surface")
     if not surface:
         return milestone["text"] in outcome_text(run, index)
+    if surface.get('kind')=='native-raster':
+        from tools.raster_scene_proof import shows as raster_shows
+        return raster_shows(run,index,surface)
     if surface.get('kind')=='native-timer':
         from tools.native_timer_proof import shows as timer_shows
         return timer_shows(run,index,surface)
@@ -419,6 +433,9 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-raster" in ((surface or {}).get("kind"),old.get("kind")):
+            from tools.raster_scene_proof import linked as same_raster
+            return "same_native_imported_image_changed_in_place" if same_raster(run,old,surface) else None
         if "native-timer" in ((surface or {}).get("kind"),old.get("kind")):
             from tools.native_timer_proof import linked as same_timer
             return "same_native_clock_started_advanced_then_held" if same_timer(run,old,surface) else None
@@ -442,11 +459,17 @@ def continuity(run, prior, region, text, surface=None):
     return linked(outcome_text(run,0),prior["roi"],region,text,prior["text"]) or named_object_link(run,prior)
 
 
-def reapply(page, milestones, frames=False):
+def reapply(page, milestones, frames=False, raster_state=None):
     for m in milestones:
-        bio = one_group(page, m["specs"], need_frames=frames)
+        visual=(m.get("surface") or {}).get("kind")=="native-raster"
+        # Replaying a prefix also needs its original screenshots when a
+        # backed raster state is the thing being carried into the next shot.
+        bio = one_group(page, m["specs"], need_frames=frames or visual)
         if not shows(bio,1,m) or not shows(bio,-1,m) or shows(bio,0,m):
             raise Stop("result", "verified_prefix_did_not_replay")
+        if raster_state is not None and (m.get("surface") or {}).get("kind")=="native-raster":
+            from tools.raster_scene_proof import present
+            raster_state["native"]=present(bio,m)
     return controls(page)
 
 
@@ -484,8 +507,10 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
             raise Stop("capture","bounded_seed_exploration_time_exhausted")
         with session(browser, snapshot, entry) as (p, requests):
             try:
-                reapply(p, prefix)
+                previous={}
+                reapply(p, prefix,raster_state=previous)
                 sample = one_group(p, specs, negative=mode)
+                if previous.get("native"):sample["previousRaster"]=previous["native"]
                 if not mode:
                     candidates = controls(p)
                     candidate_form_routes=gate.native_form_plans(p,candidates)
@@ -504,7 +529,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
             runs.append(sample)
     control, real, replay = runs
     older=(prefix[-1].get("surface") or {}) if prefix else {}
-    observed, count = gate.verify(control, real, replay, real["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None)
+    observed, count = gate.verify(control,real,replay,real["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None,
+                                  raster_prior=older if older.get("kind")=="native-raster" else None)
     if not observed:
         raise Stop("result", "step_has_no_repeatable_non_echo_result_" + str(count))
     expected = set(required) if required is not None else set(observed["matched"])
@@ -547,6 +573,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-raster" and len(plan)==1
+                and last["op"]=="raster_scene" and last["probe"]=="raster:grayscale"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-timer" and len(plan)==1
                 and last["op"]=="timer_transport" and last["probe"]=="timer:pause"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
@@ -631,6 +659,10 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                     if deadline is not None and time.monotonic()>deadline-5:
                         raise Stop("capture","bounded_final_capture_time_exhausted")
                     actual = one_group(p, m["specs"])
+                    if saved and (saved[-1].get("surface") or {}).get("kind")=="native-raster":
+                        from tools.raster_scene_proof import present
+                        prev=present(saved[-1]["actual"],saved[-1])
+                        if prev:actual["previousRaster"]=prev
                     if routing_hard([requests]):
                         raise Stop("action","narrative_rejected_unsafe_route_attempt")
                     if not shows(actual,1,m) or not shows(actual,-1,m) or shows(actual,0,m):
@@ -648,7 +680,8 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                     # Independent re-open witnesses stay outside the film.
                     check, _ = gate.verify(m["control"],dict(actual,retained=ra,alternate=aa,inventoryRetained=wa),
                                           dict(replica,retained=rb,alternate=ab,inventoryRetained=wb),
-                                          actual["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None)
+                                          actual["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None,
+                                          raster_prior=older if older.get("kind")=="native-raster" else None)
                     if not check or m["text"] not in check["matched"]:
                         raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
                     layout = result_layout(actual,check,m["text"])
@@ -657,7 +690,7 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                     if not relationship:
                         raise Stop("result", "recording_lost_previous_state_link")
                     saved.append({**m, "actual": actual, "roi": layout, "effect": check["region"],
-                                  "pixels": check["pixels"], "linkage": relationship})
+                                  "surface":check.get("surface"),"pixels": check["pixels"], "linkage": relationship})
                 except (Stop, gate.Rejection) as why:
                     failed = {"stage": why.stage, "reason": why.reason}
                     break
@@ -753,6 +786,7 @@ def emit(out, steps, native, report):
             "visibleBefore": before_value(a,m["roi"]) if not m.get("surface") else (m["surface"].get("before") or {}).get("value") if m["surface"].get("kind")=="native-field" else None, "visibleResult": m["text"], "resultKind": (m.get("surface") or {}).get("kind","native-text"),
             "resultIsLiteralText": not bool(m.get("surface")) or (m.get("surface") or {}).get("literalText") is True, "surface": m.get("surface"), "pixels": m["pixels"], "linkage": m["linkage"],
             "rawCDPFrames": sum(begin < t < end and k == "cdp" for t, _, k in frames),
+            **({"builtInRasterInput":a["sceneReceipt"]} if a.get("sceneReceipt") else {}),
             **({"nativeClockObserved":timer_observations,
                 "clockClaimBasis":"three same-session original digit regions and an independent time-based hover control"} if temporal else {}),
             "proof": {"independentReplays": 2, "negativeHoverFocusDidNotProduceResult": True,
@@ -871,7 +905,7 @@ def build(did, archive, out, report):
                         event(stage="seed",ok=True,visibleResult=first["text"])
                         avoided={(tuple(e["opSequence"]),e.get("target"))
                                  for _,old in old_runs for e in old.get("experiments",[])[:15]
-                                 if e.get("ok") is False and e.get("stage")=="result"
+                                 if e.get("ok") is False and seed_semantic(e.get("stage"),e.get("reason"))
                                  and e.get("seedTake",old.get("seedTakeIndex",first_seed.take_id))==bound.take_id
                                  and isinstance(e.get("opSequence"),list)}
                         candidates=next_plans(first["after_controls"],milestones,before,avoided,first["after_form_plans"])
