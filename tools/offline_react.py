@@ -23,6 +23,9 @@ except ImportError:
     import offline_ts as ts
 
 EXT = (".tsx", ".ts", ".jsx", ".js", ".mjs")
+DOTTED_MODULE_STEMS=frozenset((".actions",".client",".component",".constants",".context",".hooks",
+                               ".model",".reducer",".schema",".selectors",".slice",".store",
+                               ".style",".styles",".types",".utils"))
 PREFIX = "__studio_vendor__/"
 VENDOR = ("react-runtime.mjs", "react.mjs", "react-dom-client.mjs", "jsx-runtime.mjs")
 VERSION = {"react":"19.2.4", "react-dom":"19.2.4", "scheduler":"0.27.0"}
@@ -361,7 +364,7 @@ def _entry(entry,html):
         raise Unsupported("direct_static_react_browser_module_required")
     return rel
 
-def _resolve(owner,ref,base):
+def _resolve(owner,ref,base,*,allow_dotted_stem=False):
     if not isinstance(ref,str) or not ref.startswith(("./","../")) or len(ref)>165:
         raise Unsupported("unapproved_react_import")
     bits=ref.split("/")
@@ -374,8 +377,12 @@ def _resolve(owner,ref,base):
     dest=_project_path(dest)
     if base and not dest.startswith(base+"/"):
         raise Unsupported("react_import_outside_entry_tree")
-    if PurePosixPath(dest).suffix not in (*EXT,".css","") or dest.endswith(".d.ts"):
-        raise Unsupported("unsupported_relative_react_source_extension")
+    suffix=PurePosixPath(dest).suffix
+    if (suffix not in (*EXT,".css","") and not
+            (allow_dotted_stem and suffix in DOTTED_MODULE_STEMS)) or dest.endswith(".d.ts"):
+        error=Unsupported("unsupported_relative_react_source_extension")
+        error.blockAt={"importer":owner,"requested":ref}
+        raise error
     return dest
 
 def _legacy_imports(raw):
@@ -658,13 +665,16 @@ def _slice_barrel(raw,names,deadline,*,package=None):
 
 
 def _dependency(owner,base,value,has):
-    path=_resolve(owner,value,base)
+    path=_resolve(owner,value,base,allow_dotted_stem=True)
     extension=PurePosixPath(path).suffix
-    if extension:
+    if extension and extension not in DOTTED_MODULE_STEMS:
         return path
-    candidates=[path+ext for ext in EXT if has(path+ext)]
+    # A dotted descriptive stem such as theme.styles is still an ordinary
+    # extensionless local source import, not a custom executable file type.
+    candidates=([path+ext for ext in EXT if has(path+ext)]
+                if not extension or not has(path) else [])
     if len(candidates)==1:return candidates[0]
-    if not candidates and not has(posixpath.join(path,'package.json')):
+    if not extension and not candidates and not has(posixpath.join(path,'package.json')):
         # Standard static local module barrel. Do not execute or infer
         # package mains/custom alias plugins. Same admitted source subtree.
         candidates=[posixpath.join(path,'index'+ext) for ext in EXT if has(posixpath.join(path,'index'+ext))]
