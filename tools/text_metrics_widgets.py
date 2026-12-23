@@ -26,8 +26,8 @@ OBSERVE_JS=r"""
  const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
  function safePlaceholder(raw){
    if(typeof raw!=='string'||!raw||raw.length>192||avoid.test(raw)||/\b(?:html|script|url|link|browser permission)\b/i.test(raw)||
-      !/^[A-Za-z0-9 ,.:!?\r\n\t\u2022\u00b7\u2728\ufe0f-]+$/.test(raw))return null;
-   const normalized=raw.replace(/\r\n/g,'\n');
+      !/^[A-Za-z0-9 ,.:!?\r\n\t\u2022\u00b7\u2728\ufe0f\u2026-]+$/.test(raw))return null;
+   const normalized=raw.replace(/\r\n/g,'\n').replace(/\u2026/g,'...');
    if(normalized.includes('\r'))return null;
    const lines=normalized.split('\n').map(clean).filter(Boolean);
    if(!lines.length||lines.length>3||lines.some(l=>l.length>85))return null;

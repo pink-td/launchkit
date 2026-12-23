@@ -69,6 +69,7 @@ if(choosePair([w,c,duplicate])!==null)throw Error('non-passive metric panel');
         checks=r"""
 const check=(x)=>{if(!x)throw Error('multiline hint contract');};
 check(safePlaceholder('Paste or type your content here...\n\n\u2728 Live stats update as you type...')==='Paste or type your content here');
+check(safePlaceholder('Paste or type your text here\u2026\n\u2728 Live stats update as you type\u2026')===safePlaceholder('Paste or type your text here...\n\u2728 Live stats update as you type...'));
 check(safePlaceholder('Type or paste your string here\r\n\u2022 Counts update as you type.')==='Type or paste your string here');
 check(safePlaceholder('Paste or type your content here...\n\u2728 Upload to update as you type...')===null);
 check(safePlaceholder('Paste or type your content here...\n<em>Live stats update as you type</em>')===null);
