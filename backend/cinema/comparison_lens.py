@@ -227,7 +227,7 @@ def _crop(size, aspect, center, width, must=None):
         yl,yh=max(0,must[3]-bh),min(must[1],sh-bh)
         if xl<=xh:x=_clamp(x,xl,xh)
         if yl<=yh:y=_clamp(y,yl,yh)
-    return x,y,x+bw,y+bh
+    return max(0.,x),max(0.,y),min(float(sw),x+bw),min(float(sh),y+bh)
 
 
 def _map(must, crop, rect):
