@@ -246,6 +246,7 @@ class _TarMembers:
     # one archive being validated. Each member decompresses independently.
     def __init__(self,budget):
         self._items={}
+        self._oversized_sources=set()
         self.budget=budget
         self.retained=2048  # package/container baseline, charged before admission
         _check(self.retained<=budget,"npm_graph_retained_budget")
@@ -257,6 +258,13 @@ class _TarMembers:
         # Conservative per-member allowance for keys, tuples and dict slots.
         self._charge(len(payload)+384+4*len(name))
         self._items[name]=(compressed,len(data),payload)
+
+    def note_oversized_source(self,name):
+        self._charge(384+4*len(name))
+        self._oversized_sources.add(name)
+
+    def contains_source_path(self,name):
+        return name in self._items or name in self._oversized_sources
 
     def _charge(self,cost):
         _check(self.retained+cost<=self.budget,"npm_graph_retained_budget")
@@ -324,7 +332,9 @@ def _open_package(pin,raw,*,expand_limit=MAX_EXPANDED,retain_limit=MAX_TOTAL):
                 _check(not (n.lower().endswith(('.node','.wasm')) or n.split('/')[-1]=='binding.gyp'),"native_or_wasm_package_not_supported")
                 if m.isfile() and (n=='package.json' or n.endswith(('.js','.mjs','.cjs'))):
                     cap=MAX_MANIFEST if n=='package.json' else MAX_SOURCE
-                    if m.size>cap:continue
+                    if m.size>cap:
+                        if n!='package.json':files.note_oversized_source(n)
+                        continue
                     _check(0<=m.offset_data<=m.offset_data+m.size<=expanded_size,"truncated_npm_package_module")
                     files.add(n,expanded[m.offset_data:m.offset_data+m.size])
         del expanded
@@ -387,6 +397,17 @@ def _classic_source(pkg,path):
     options=[p for p in (path+".js",path+".cjs",path+"/index.js",path+"/index.cjs") if isinstance(pkg.files.get(p),bytes)]
     _check(len(options)==1,"ambiguous_commonjs_package_path")
     return options[0]
+
+
+_QUALIFIED_ESM_BASIS=frozenset(("published_mjs","package_type_module","npm_module_field","npm_explicit_browser_esm_export"))
+
+
+def _relative_esm_source(pkg,path):
+    options=[p for p in (path+".js",path+".mjs",path+"/index.js",path+"/index.mjs")
+             if pkg.files.contains_source_path(p)]
+    _check(bool(options),"extensionless_relative_npm_esm_source_missing")
+    _check(len(options)==1,"extensionless_relative_npm_esm_source_ambiguous")
+    return _file(options[0])
 
 
 def _public(pkg,subpath,*,allow_cjs=False):
@@ -531,9 +552,11 @@ class LockedBrowserPackages:
             self.prime(pin,fetch(pin))
         return pin
 
-    def _module(self,pkg,source,basis):
+    def _module(self,pkg,source,basis,*,require_esm=False):
         if (pkg.pin.slot,source) in self._issued:
-            return self._issued[(pkg.pin.slot,source)]
+            mod=self._issued[(pkg.pin.slot,source)]
+            _check(not require_esm or mod.basis in _QUALIFIED_ESM_BASIS,"extensionless_relative_npm_esm_not_qualified")
+            return mod
         _check(len(self._issued)<MAX_MODULES,"npm_graph_module_budget")
         data=pkg.files.get(source)
         _check(isinstance(data,bytes) and 0<len(data)<=MAX_SOURCE,"npm_module_missing_or_oversized")
@@ -541,10 +564,11 @@ class LockedBrowserPackages:
             proven="published_mjs"
         elif source.endswith(".js") and (pkg.manifest.get("type")=="module" or basis in ("npm_module_field","npm_explicit_browser_esm_export")):
             proven="package_type_module" if pkg.manifest.get("type")=="module" else basis
-        elif self._allow_cjs and (source.endswith(".cjs") or (source.endswith(".js") and CJS.search(data))):
+        elif not require_esm and self._allow_cjs and (source.endswith(".cjs") or (source.endswith(".js") and CJS.search(data))):
             proven="npm_strict_browser_commonjs_pending_ast"
         else:
-            raise Unsupported("ambiguous_or_commonjs_npm_output")
+            raise Unsupported("extensionless_relative_npm_esm_not_qualified" if require_esm else
+                              "ambiguous_or_commonjs_npm_output")
         try:data.decode("utf-8-sig")
         except UnicodeError:raise Unsupported("npm_module_utf8_required") from None
         _check(b'\0' not in data and (proven=="npm_strict_browser_commonjs_pending_ast" or not CJS.search(data)),"commonjs_npm_output_not_supported")
@@ -567,6 +591,9 @@ class LockedBrowserPackages:
         path=_relative(importer.path,ref)
         if self._allow_cjs and importer.basis=="npm_strict_browser_commonjs_pending_ast":
             path=_classic_source(pkg,path)
+        elif importer.basis in _QUALIFIED_ESM_BASIS and "." not in posixpath.basename(path):
+            path=_relative_esm_source(pkg,path)
+            return self._module(pkg,_browser_local(pkg,path),importer.basis,require_esm=True)
         return self._module(pkg,_browser_local(pkg,path),importer.basis)
 
     def star_sources(self,importer,paths):
