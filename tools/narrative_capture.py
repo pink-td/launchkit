@@ -79,7 +79,9 @@ def bind(did, stream):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}", repo) or ".." in repo or not re.fullmatch("[a-f0-9]{40}", rev):
         raise Stop("input", "invalid_pinned_identity")
     # Link seed to an actually verified run, not a freely edited action list.
-    picked = None
+    from tools.seed_fallback import BoundSeed
+    seeds=[]
+    receipt_sha=hash_path(receipt_path)
     evidence = receipt.get("evidence") or []
     for group in receipt.get("runs", []):
         for attempt in group.get("attempts", []):
@@ -91,7 +93,7 @@ def bind(did, stream):
             row, proof = rows[number], evidence[number]
             name = "take%02d.clip" % number
             clip = root / name
-            if (not gate.inside(clip, root) or not clip.is_file() or clip.stat().st_size > 30_000_000 or
+            if (not gate.inside(clip, root) or not gate.job_storage.allowed_media(clip) or not clip.is_file() or clip.stat().st_size > 30_000_000 or
                     row.get("id") != number or row.get("file") != name or proof.get("file") != name or
                     row.get("hash") != proof.get("sha256") or hash_path(clip) != row.get("hash") or
                     row.get("steps") != attempt.get("steps") or
@@ -100,13 +102,14 @@ def bind(did, stream):
             key = (group["entry"], proof.get("matched"), row["steps"],proof.get("surface"))
             if not isinstance(key[1], list) or not key[1] or not 0 < len(key[2]) <= 6:
                 continue
-            if picked is None:
-                picked = key
-    if picked is None:
+            if len(seeds)>=2 or seeds and (key[0]!=seeds[0].entry or any(x.take_id==number or x.clip_sha256==row["hash"] for x in seeds)):
+                continue
+            seeds.append(BoundSeed(number,key[0],row["hash"],receipt_sha,digest,key[1:]))
+    if not seeds:
         raise Stop("input", "no_valid_verified_seed_take")
     stream.seek(0)
     snap = gate.Snapshot(stream, repo, rev)
-    entry, expected, seed, bound_surface = picked
+    entry = seeds[0].entry
     override=receipt.get("selectedEntry")
     if (override and override!=entry or entry not in snap.entries(limit=8 if override else 3,manual=bool(override)) or snap.references(entry)):
         snap.z.close()
@@ -114,10 +117,10 @@ def bind(did, stream):
     provenance = {
         "selectedEntry":override,"entrySelection":"operator-selected-entry" if override else "automatic",
         "repo": repo, "revision": rev, "archiveSha256": digest,
-        "trialSha256": hash_path(receipt_path), "trialRunnerSha256": runner,
-        "seedEntry": entry, "seedNativeResult": expected, "seedSurface": bound_surface, "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
+        "trialSha256": receipt_sha, "trialRunnerSha256": runner,
+        "seedEntry": entry, "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
     }
-    return snap, entry, seed, expected, provenance
+    return snap, entry, seeds, provenance
 
 
 @contextmanager
@@ -144,6 +147,10 @@ def session(browser, snapshot, entry):
                         or req.resource_type not in ("document", "script", "stylesheet", "image", "font", "other")
                         or not (p := snapshot.asset(entry, rel))):
                     intercepted["blocked_" + req.resource_type] += 1
+                    if req.resource_type in ("document","xhr","fetch") or req.method!="GET":
+                        intercepted["blocked_active_route"] += 1
+                    if u.scheme!="https" or u.netloc!="preview.invalid":
+                        intercepted["blocked_outside_origin"] += 1
                     return route.abort()
                 if req.resource_type == "document":
                     doc_served = True
@@ -164,14 +171,24 @@ def session(browser, snapshot, entry):
         if not hasattr(ctx, "route_web_socket"):
             raise Stop("startup", "browser_websocket_guard_unavailable")
         ctx.route("**/*", serve)
-        ctx.route_web_socket("**/*", lambda socket: socket.close())
+        def reject_socket(socket):
+            intercepted["blocked_websocket"]+=1
+            socket.close()
+        ctx.route_web_socket("**/*",reject_socket)
         page = ctx.new_page()
         def allow_same_document_once():
             nonlocal doc_served
             doc_served=False
         gate.install_reopen(page,gate.ORIGIN+"/"+quote(page_name),allow_same_document_once)
-        ctx.on("page", lambda p: p.close() if p != page else None)
-        page.on("dialog", lambda d: d.dismiss())
+        def reject_popup(p):
+            if p!=page:
+                intercepted["blocked_popup"]+=1
+                p.close()
+        def reject_dialog(d):
+            intercepted["blocked_dialog"]+=1
+            d.dismiss()
+        ctx.on("page",reject_popup)
+        page.on("dialog",reject_dialog)
         page.on("pageerror", lambda _: intercepted.update(["page_error"]))
         page.set_default_timeout(1900)
         try:
@@ -453,25 +470,38 @@ def linked(before, previous, result_roi, updated, old_text):
     return None
 
 
-def attempt(browser, snapshot, entry, prefix, specs, required=None):
+_DANGEROUS_ROUTING=frozenset(("blocked_active_route","blocked_websocket","blocked_popup","blocked_dialog"))
+def routing_hard(samples):
+    return any(any(r.get(k,0) for k in _DANGEROUS_ROUTING) for r in samples)
+def routing_clean(samples):
+    return bool(samples) and all(not any(n for k,n in r.items() if k.startswith("blocked_") or k in ("page_error","asset_error")) for r in samples)
+
+def attempt(browser, snapshot, entry, prefix, specs, required=None, *, exploration_deadline=None, audit=None):
     runs = []
     candidates = None
     for mode in (True, False, False):
+        if exploration_deadline is not None and time.monotonic()>exploration_deadline-5:
+            raise Stop("capture","bounded_seed_exploration_time_exhausted")
         with session(browser, snapshot, entry) as (p, requests):
-            reapply(p, prefix)
-            sample = one_group(p, specs, negative=mode)
+            try:
+                reapply(p, prefix)
+                sample = one_group(p, specs, negative=mode)
+                if not mode:
+                    candidates = controls(p)
+                    candidate_form_routes=gate.native_form_plans(p,candidates)
+                    if gate.inventory_actions(sample["plan"]):
+                        candidate_form_routes=gate.inventory_quantity_plans(p,candidates)+candidate_form_routes
+                        sample["inventoryRetained"]=gate.inventory_retained(p,sample["plan"])
+                        sample["retained"]=[];sample["alternate"]=None
+                    else:
+                        sample["retained"]=gate.retention_if_needed(p,sample["surfaces"],sample["plan"])
+                        sample["alternate"]=gate.alternate_fields(p,sample["plan"]) if not sample["retained"] else None
+            finally:
+                if audit is not None:audit.append(dict(requests))
             sample["routing"] = dict(requests)
+            if routing_hard([sample["routing"]]):
+                raise Stop("action","narrative_rejected_unsafe_route_attempt")
             runs.append(sample)
-            if not mode:
-                candidates = controls(p)
-                candidate_form_routes=gate.native_form_plans(p,candidates)
-                if gate.inventory_actions(sample["plan"]):
-                    candidate_form_routes=gate.inventory_quantity_plans(p,candidates)+candidate_form_routes
-                    sample["inventoryRetained"]=gate.inventory_retained(p,sample["plan"])
-                    sample["retained"]=[];sample["alternate"]=None
-                else:
-                    sample["retained"]=gate.retention_if_needed(p,sample["surfaces"],sample["plan"])
-                    sample["alternate"]=gate.alternate_fields(p,sample["plan"]) if not sample["retained"] else None
     control, real, replay = runs
     older=(prefix[-1].get("surface") or {}) if prefix else {}
     observed, count = gate.verify(control, real, replay, real["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None)
@@ -591,14 +621,18 @@ class Continuity:
                 self.issues.append("cdp_screencast_stop_unavailable")
 
 
-def final_capture(browser, snapshot, entry, prefix):
+def final_capture(browser, snapshot, entry, prefix, deadline=None):
     saved = []
     failed = None
     with session(browser, snapshot, entry) as (p, requests):
         with Continuity(p) as recording:
             for m in prefix:
                 try:
+                    if deadline is not None and time.monotonic()>deadline-5:
+                        raise Stop("capture","bounded_final_capture_time_exhausted")
                     actual = one_group(p, m["specs"])
+                    if routing_hard([requests]):
+                        raise Stop("action","narrative_rejected_unsafe_route_attempt")
                     if not shows(actual,1,m) or not shows(actual,-1,m) or shows(actual,0,m):
                         raise Stop("result", "recording_did_not_reproduce_verified_business_result")
                     # Independent re-open witnesses never enter the continuous recording.
@@ -754,14 +788,39 @@ def blank(did):
             "startedAt": gate.timestamp()}
 
 
+def recover_seed_history(out, report):
+    old_runs=[]
+    if out.name!="narrative":
+        eligible=[out.parent/"narrative"]+sorted(out.parent.glob("narrative-attempt-*"))[:15]
+        for former in eligible:
+            if former==out or not re.fullmatch(r"narrative(?:-attempt-[0-9a-f]{12})?",former.name):continue
+            last_file=former/"narrative.json"
+            if not last_file.is_file():continue
+            old=read_json(last_file)
+            if any(old.get(k)!=report[k] for k in ("repo","archiveSha256","trialSha256")):continue
+            old_runs.append((hash_path(last_file),old))
+    return old_runs
+
+
+_RETRY_SEMANTIC=re.compile(r"step_has_no_repeatable_non_echo_result_[0-9]{1,9}")
+def seed_semantic(stage,reason):
+    return stage=="result" and (reason=="new_state_not_linked_to_previous_visible_outcome"
+                               or bool(_RETRY_SEMANTIC.fullmatch(str(reason))))
+
+def forbidden_discovery(err,audit):
+    if routing_hard(audit):return True
+    code=str(err.reason)
+    return any(p in code for p in ("unauthor","unsafe","navigation","denied","outside_origin","sensitive","credential","secret","path","sandbox"))
+
+
 def build(did, archive, out, report):
     from playwright.sync_api import Error, sync_playwright
+    from tools.seed_fallback import Choice,Probe,choose
     if archive.stat().st_size > 96_000_000:
         raise Stop("input", "archive_byte_budget_exceeded")
     deadline = time.monotonic() + 92
     with archive.open("rb") as stream:
-        snap, entry, seed, expected, provenance = bind(did, stream)
-        seed = checked_specs(seed)
+        snap, entry, seeds, provenance = bind(did, stream)
         report.update(provenance)
         try:
             with sync_playwright() as pw:
@@ -773,57 +832,115 @@ def build(did, archive, out, report):
                 try:
                     report["browser"] = {"version": browser.version, "sandboxRequested": True,
                                          "archiveRoutingOnly": True}
-                    with session(browser, snap, entry) as (p, _):
-                        before = controls(p)
-                    first = attempt(browser, snap, entry, [], seed, required=expected)
-                    invariant=("key","kind","beforeSig","afterSig")
-                    recorded_seed=provenance.get("seedSurface") or {}
-                    fresh_seed=first.get("surface") or {}
-                    if recorded_seed.get("kind")=="ink-canvas" or fresh_seed.get("kind")=="ink-canvas":
-                        from tools.ink_surface import compatible
-                        if not compatible(recorded_seed,fresh_seed):
-                            raise Stop("result","replayed_drawing_seed_changed_shape_or_color")
-                    elif any(fresh_seed.get(k)!=recorded_seed.get(k) for k in invariant):
-                        raise Stop("result","recording_seed_component_or_state_identity_changed")
-                    first['beforeControls']=before
-                    milestones = [first]
-                    report["experiments"].append({"stage": "seed", "ok": True, "visibleResult": first["text"]})
-                    avoided=set();hashed=[]
-                    if out.name!="narrative":
-                        eligible=[out.parent/"narrative"]+sorted(out.parent.glob("narrative-attempt-*"))
-                        for former in eligible:
-                            if former==out or not re.fullmatch(r"narrative(?:-attempt-[0-9a-f]{12})?",former.name):continue
-                            last_file=former/"narrative.json"
-                            if not last_file.is_file():continue
-                            old=read_json(last_file)
-                            if old.get("repo")!=report["repo"] or old.get("archiveSha256")!=report["archiveSha256"] or old.get("trialSha256")!=report["trialSha256"]:continue
-                            hashed.append(hash_path(last_file))
-                            for e in old.get("experiments",[])[:15]:
-                                if e.get("ok") is False and e.get("stage")=="result" and isinstance(e.get("opSequence"),list):avoided.add((tuple(e["opSequence"]),e.get("target")))
-                    report["recovery"]={"captureDirectory":out.name,"previousReceiptSha256":hashed[:3],"previouslyFailedAttemptsExcluded":len(avoided),"oldFramesSplicedIntoNewSession":False}
-                    candidates = next_plans(first["after_controls"], milestones, before,avoided,first["after_form_plans"])
-                    for specs in candidates:
-                        if time.monotonic() > deadline - 16:
-                            break
-                        test = {"opSequence": [s["op"] for s in specs], "target": specs[-1]["label"]}
-                        report["experiments"].append(test)
+                    old_runs=recover_seed_history(out,report)
+                    first_seed=seeds[0]
+                    def probe(bound, *, exploration_deadline, followup_limit):
+                        history=[];audit=[];failures=[]
+                        expected,specs,recorded_surface=bound.payload
+                        specs=checked_specs(specs)
+                        def event(**parts):
+                            history.append({"seedTake":bound.take_id,**parts})
+                            report["experiments"].append(history[-1])
+                        def proof(milestones,remaining,avoided):
+                            return {"milestones":milestones,"remaining":remaining,"avoided":avoided}
+                        with session(browser, snap, entry) as (p, req):
+                            before = controls(p)
+                            audit.append(dict(req))
+                        first=None
                         try:
-                            m = attempt(browser, snap, entry, milestones, specs)
+                            if routing_hard(audit):raise Stop("action","narrative_rejected_unsafe_route_attempt")
+                            first = attempt(browser, snap, entry, [], specs, required=expected,
+                                            exploration_deadline=exploration_deadline,audit=audit)
                         except (Stop, gate.Rejection) as err:
-                            test.update(ok=False, stage=err.stage, reason=err.reason)
-                            continue
-                        except Error:
-                            test.update(ok=False, stage="startup", reason="browser_session_interrupted")
-                            continue
-                        milestones.append(m)
-                        test.update(ok=True, stage="result", visibleResult=m["text"])
-                        break
-                    if len(milestones)==1:
-                        failed=avoided|{(tuple(z.get("opSequence") or []),z.get("target")) for z in report["experiments"] if z.get("ok") is False}
-                        report["safeUntriedFollowups"]=len(next_plans(first["after_controls"],milestones,before,failed,first["after_form_plans"]))
-                    else:report["safeUntriedFollowups"]=0
-                    done, cdp, issues, err, routing = final_capture(browser, snap, entry, milestones)
-                    report.update(captureRouting=routing, captureWarnings=issues)
+                            event(stage=err.stage,ok=False,reason=err.reason)
+                            if bound is not first_seed and seed_semantic(err.stage,err.reason) and not forbidden_discovery(err,audit):
+                                return Probe(bound,'partial',proof=None,failures=((err.stage,err.reason),),
+                                             routing_clean=routing_clean(audit),finished=True)
+                            raise
+                        invariant=("key","kind","beforeSig","afterSig")
+                        recorded_seed=recorded_surface or {}
+                        fresh_seed=first.get("surface") or {}
+                        if recorded_seed.get("kind")=="ink-canvas" or fresh_seed.get("kind")=="ink-canvas":
+                            from tools.ink_surface import compatible
+                            if not compatible(recorded_seed,fresh_seed):
+                                raise Stop("result","replayed_drawing_seed_changed_shape_or_color")
+                        elif any(fresh_seed.get(k)!=recorded_seed.get(k) for k in invariant):
+                            raise Stop("result","recording_seed_component_or_state_identity_changed")
+                        first['beforeControls']=before
+                        milestones = [first]
+                        event(stage="seed",ok=True,visibleResult=first["text"])
+                        avoided={(tuple(e["opSequence"]),e.get("target"))
+                                 for _,old in old_runs for e in old.get("experiments",[])[:15]
+                                 if e.get("ok") is False and e.get("stage")=="result"
+                                 and e.get("seedTake",old.get("seedTakeIndex",first_seed.take_id))==bound.take_id
+                                 and isinstance(e.get("opSequence"),list)}
+                        candidates=next_plans(first["after_controls"],milestones,before,avoided,first["after_form_plans"])
+                        # If two already verified entry seeds exist, do not spend
+                        # the whole shared clock exploring only the first branch.
+                        planned=candidates[:followup_limit or (2 if len(seeds)>1 else len(candidates))]
+                        finished=True
+                        for steps in planned:
+                            if time.monotonic()>exploration_deadline-9:
+                                finished=False
+                                break
+                            opseq=[x['op'] for x in steps];target=steps[-1]['label']
+                            try:
+                                m=attempt(browser,snap,entry,milestones,steps,exploration_deadline=exploration_deadline,audit=audit)
+                            except (Stop,gate.Rejection) as err:
+                                event(opSequence=opseq,target=target,ok=False,stage=err.stage,reason=err.reason)
+                                if forbidden_discovery(err,audit):raise
+                                failures.append((err.stage,err.reason))
+                                if err.reason=="bounded_seed_exploration_time_exhausted":
+                                    finished=False
+                                    break
+                                continue
+                            except Error:
+                                failures.append(("startup","browser_session_interrupted"))
+                                event(opSequence=opseq,target=target,ok=False,stage="startup",reason="browser_session_interrupted")
+                                continue
+                            event(opSequence=opseq,target=target,ok=True,stage="result",visibleResult=m["text"])
+                            milestones.append(m)
+                            return Probe(bound,'linked',proof(milestones,0,avoided),failures=tuple(failures),
+                                         routing_clean=routing_clean(audit),finished=True)
+                        failed=avoided|{(tuple(z["opSequence"]),z.get("target")) for z in history
+                                        if z.get("ok") is False and z.get("opSequence")}
+                        left=len(next_plans(first["after_controls"],milestones,before,failed,first["after_form_plans"]))
+                        return Probe(bound,'partial',proof(milestones,left,avoided),failures=tuple(failures),
+                                     routing_clean=routing_clean(audit),finished=finished)
+
+                    # Clean routing is required for a *fallback*, not for
+                    # the previous first-seed behavior when an optional image
+                    # is absent. Active route attempts already raised above.
+                    initial=probe(first_seed,exploration_deadline=deadline-21,followup_limit=None)
+                    if initial.state=='linked':
+                        option=Choice(initial,(initial,),"first_seed_linked")
+                    elif (len(seeds)==1 or not initial.finished or not initial.routing_clean or
+                          any(not seed_semantic(*why) for why in initial.failures)):
+                        option=Choice(initial,(initial,),"preserve_original_partial_without_fallback")
+                    else:
+                        def use_cached_first(seed,**limits):
+                            return initial if seed is first_seed else probe(seed,**limits)
+                        option=choose(first_seed,seeds[1],use_cached_first,deadline=deadline,
+                                      final_reserve=21,min_probe_budget=25)
+                    report["seedAttempts"]=[{"take":p.seed.take_id,"sha256":p.seed.clip_sha256,
+                                             "outcome":p.state,"routingCleanForFallback":p.routing_clean,"completed":p.finished}
+                                            for p in option.attempts]
+                    report["seedFallbackDecision"]=option.reason
+                    chosen=option.selected
+                    if chosen is None or not chosen.proof:
+                        raise Stop("result","no_capture_seed_safe_to_finalize")
+                    selected=chosen.seed
+                    report.update(seedTakeIndex=selected.take_id,seedTakeSha256=selected.clip_sha256,
+                                  seedNativeResult=selected.payload[0],seedSurface=selected.payload[2],
+                                  automaticSeedFallbackUsed=selected is not first_seed)
+                    report["recovery"]={"captureDirectory":out.name,"previousReceiptSha256":[h for h,_ in old_runs][:3],
+                                        "previouslyFailedAttemptsExcluded":len(chosen.proof["avoided"]),
+                                        "oldFramesSplicedIntoNewSession":False}
+                    report["safeUntriedFollowups"]=chosen.proof["remaining"]
+                    done, cdp, issues, err, routing = final_capture(browser,snap,entry,chosen.proof["milestones"],deadline=deadline)
+                    report.update(captureRouting=routing,captureWarnings=issues)
+                    if routing_hard([routing]):
+                        raise Stop("action","narrative_rejected_unsafe_route_attempt")
                     emit(out, done, cdp, report)
                     frames_ok = bool(done) and all(s["rawCDPFrames"] >= 1 for s in report["steps"])
                     report["validation"] = {
