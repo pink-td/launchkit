@@ -309,10 +309,10 @@ def _plate(out,image,extent,rect,tone):
     return out
 
 
-def compose_action(art,source_image,source_extent_ltrb,row,index,u,role):
+def compose_action(art,source_image,source_extent_ltrb,row,index,u,role,*,light_progress=None):
     """Return the styled stage and the target rect of its unchanged source pixels."""
     shift=_ease((u-.34)/.36)
-    out,tone=_surface(art,index,shift)
+    out,tone=_surface(art,index,shift if light_progress is None else _clamp(light_progress,0,1))
     # One restrained lateral transfer of focus; no repeated expansion/contraction.
     wide=int(_mix(1760,1872,shift));high=int(_mix(946,1000,shift))
     x=W/2+((-21 if index%2 else 21)*(1-shift));y=_mix(537,536,shift)

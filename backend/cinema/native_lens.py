@@ -152,7 +152,9 @@ class Director:
             from backend.cinema.readout_lens import opening,ending
             if role=='hook' and self.readout_question:
                 from backend.cinema.readout_question import opening as question
-                visual,self.map_overlay=question(self.clips[0],self.rows[0],self.readout_question,min(1.,k/59.))
+                from backend.cinema.launch_cut import KINDS as LAUNCH_KINDS
+                question_progress=u if s.get('visibleStoryPacing') in LAUNCH_KINDS else min(1.,k/59.)
+                visual,self.map_overlay=question(self.clips[0],self.rows[0],self.readout_question,question_progress)
             elif role=='hook':
                 visual,self.map_overlay=opening(self.clips,self.rows,self.readout_design,u)
             else:
@@ -295,7 +297,12 @@ class Director:
             p=position(clock,k)
         else:p=ease((u-.19)/.40)
         im,_=clip.get(p)
-        switch=ease((u-.38)/(.25 if idx else .37))
+        from backend.cinema.launch_cut import KINDS as LAUNCH_KINDS
+        launch=clock and s.get('visibleStoryPacing') in LAUNCH_KINDS
+        shift_after=max(0,clock['actionFrame']+2) if launch else 0
+        switch=(ease((k-shift_after)/max(6,clock['revealFrame']+3-shift_after)) if launch else
+                ease((u-.38)/(.25 if idx else .37)))
+        light=ease((k-clock['revealFrame'])/(.60*FPS)) if launch else None
         first_setup=next((v for v in (clock or {}).get("nativeSetupCues",[]) if v.get("op")=="fill"),None)
         lead_span=0.
         if first_setup:
@@ -333,7 +340,7 @@ class Director:
             if identity and not counter and u>=.45:
                 h0=h;h=mix(h,h*.61,ease((u-.45)/.24));y+=(h0-h)*.43
             bounds=bound_extent(im,(x,y,x+w,y+h),protected,u)
-            visual,dest=compose_action(self.art,im,bounds,r,idx,u,role)
+            visual,dest=compose_action(self.art,im,bounds,r,idx,u,role,light_progress=light)
             x,y,x1,y1=bounds;dx,dy,dw,dh=dest;px=(x1-x)/dw;py=(y1-y)/dh
             vbox=(x-dx*px,y-dy*py,W*px,H*py)
         self.last_map=(p,vbox)

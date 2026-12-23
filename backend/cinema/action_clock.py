@@ -48,6 +48,22 @@ def markers(row,segment,bpm,fps=30):
                 cues.append(dict(setup,frame=k,time=round(start+k/fps,6)))
         if cues:clock['nativeSetupCues']=cues
         return clock
+    from backend.cinema.launch_cut import KINDS as LAUNCH_KINDS,timings as launch_timings
+    if segment.get('visibleStoryPacing') in LAUNCH_KINDS:
+        action,reveal,locked=launch_timings(ref,frames,fps,row.get('actions',[]))
+        clock=dict(actionFrame=action,revealFrame=reveal,lockedFrame=locked,actionSource=x,
+                    firstStableSource=y,actionSec=round(start+action/fps,6),
+                    resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
+                    role="short verified launch beat, original operating order and held outcome",fps=fps)
+        cues=[]
+        for setup in ref.get('setup',[])[:3]:
+            fraction=setup['fraction']
+            if not 0<=fraction<x or not isinstance(setup.get('roi'),list):continue
+            k=min(range(action),key=lambda f:(abs(position(clock,f)-fraction),f))
+            if action-k>=4 and all(abs(q['frame']-k)>=4 for q in cues):
+                cues.append(dict(setup,frame=k,time=round(start+k/fps,6)))
+        if cues:clock['nativeSetupCues']=cues
+        return clock
     # A real multi-control setup or a detail-heavy surface needs more establishing time.
     base=.205+min(.068,.02*max(0,len(row.get('actions',[]))-1))
     if row.get('resultKind') in ('list','svg','canvas'):base+=.035

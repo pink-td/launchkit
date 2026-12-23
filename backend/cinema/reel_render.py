@@ -103,6 +103,8 @@ def native_story_durations(rows,bpm,fps):
     """Frame budgets follow actual setup actions, outcome length and score beats."""
     import re
     if not 2<=len(rows)<=3:return None
+    from backend.cinema.launch_cut import select as launch_cut
+    if launch:=launch_cut(rows,fps):return launch
     if len(rows)==2 and all(r.get('resultKind')=='native-palette' for r in rows):
         before,after=(max(.6,min(3.5,float(r['sourceClock']['recordedSeconds']))) for r in rows)
         return 'native-chromatic-two-step',[round(t*fps) for t in (2.18,4.25+.25*before,5.05+.23*after,4.0)]
@@ -173,57 +175,68 @@ def edit(j,intent,rows):
             s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS)
     return seg, sig, opener, ending, theme
 
-def render(work,folder,j,intent,rows,tool,min_free):
+def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None):
     segments,product,opener,ending,theme=edit(j,intent,rows)
     frames=sum(s['frames'] for s in segments);duration=frames/FPS
     primary,secondary=palette(j);ink=(239,240,234);muted=(168,176,177)
     soundtrack=j.get('finalPlan',{}).get('soundtrack')
     if soundtrack not in SCORES:raise ValueError('Unknown project score')
-    score=dict(soundtrack=soundtrack,bpm=j['finalPlan'].get('bpm') or SCORES[soundtrack]['bpm'],studio={'arrangement':theme.get('arrangement','chamber')},
-      shots=[dict(start=s['start'],end=s['end'],role='peak' if s['role']=='result' else s['role'],energy=.7 if s['role']=='result' else .5,device='screen') for s in segments],
-      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup','fill_native_markup','shadow_step') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
-    if j.get('nativeProduction'):
-        from backend.cinema.action_clock import position
-        from backend.cinema.brush_sound import cue as brush_cue
-        evidence_cues={}
-        for s in segments[1:-1]:
-            r=rows[s['row']];mark=s.get('actionClock')
-            if not mark or r.get('op') not in ('ink','drag') or r.get('mediaSource')=='operator_recording_matched_to_verified_step':continue
-            look=Clip(folder,r)
-            try:sc=brush_cue(look,r,s,position,FPS)
-            finally:look.close()
-            if sc.get('friction') and sc.get('harmony'):
-                evidence_cues[s['row']]=sc
-            if r.get('op')=='ink' or s['row'] in evidence_cues:
-                # An audible mouse click is not a brush movement. This project
-                # did not provide original audio; add nothing if motion was unclear.
-                score['events']=[e for e in score['events'] if abs(e['time']-mark['actionSec'])>.001]
-        if evidence_cues:
-            score['studio']['arrangement']='tactile'
-            score['sourceMotionPunctuated']=True
-            for v in evidence_cues.values():score['events']+=list(v.values())
-        reveals=[s for s in segments if s.get('actionClock') and rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step']
-        if reveals:
-            score["nativePeakSec"]=reveals[-1]["actionClock"]["resultSec"]
-            for s in reveals:
-                for cue in s["actionClock"].get("nativeSetupCues",[]):
-                    if cue["op"]!="fill":continue
-                    score["events"].append(dict(time=cue["time"],action="key",gain=.13,
-                                             basis="editorial typing accent anchored to real recorded input frame"))
-            for i,s in enumerate(reveals):
-                if s['row'] in evidence_cues or rows[s['row']].get('op')=='ink':continue
-                if rows[s['row']].get('resultKind')=='native-raster':
-                    if i==len(reveals)-1:
-                        score['events'].append(dict(time=s['actionClock']['resultSec'],action='ping',gain=.165,
-                                                    basis='native grayscale result, after recorded adjustment'))
-                    continue
-                # A restrained editorial accent, not a success/win claim about the application.
-                score['events'].append(dict(time=s['actionClock']['resultSec'],action='drop' if i==len(reveals)-1 else 'ping',gain=.235 if i==len(reveals)-1 else .145,basis='first stable original result in encoded timeline'))
-            score['events'].sort(key=lambda e:e['time'])
-    # Run the score in its own process. The previous sampled-instrument cache
-    # must be released before frames are decoded or the encoder is started.
-    (work/'score-plan.json').write_text(json.dumps(dict(plan=score,duration=duration)),encoding='utf8')
-    subprocess.run([sys.executable,'-B','-S','-m','backend.reel_audio',str(work)],check=True,timeout=70,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    from backend.cinema.launch_cut import KINDS as LAUNCH_KINDS
+    launch=segments[0].get('visibleStoryPacing') in LAUNCH_KINDS
+    audio_edit=None
+    if recut_audio is not None:
+        from backend.cinema.authorized_audio_retime import render_existing
+        audio_edit=render_existing(tool('ffmpeg'),recut_audio,segments,work/'score.wav')
+        soundtrack='approved-local-track-retimed'
+        score={'events':audio_edit['cues']}
+    else:
+        score=dict(soundtrack=soundtrack,bpm=j['finalPlan'].get('bpm') or SCORES[soundtrack]['bpm'],studio={'arrangement':theme.get('arrangement','chamber')},
+          shots=[dict(start=s['start'],end=s['end'],role='peak' if s['role']=='result' else s['role'],
+                       energy=.7 if s['role']=='result' else .5,
+                       device='screen') for s in segments],
+          events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup','fill_native_markup','shadow_step') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
+        if j.get('nativeProduction'):
+            from backend.cinema.action_clock import position
+            from backend.cinema.brush_sound import cue as brush_cue
+            evidence_cues={}
+            for s in segments[1:-1]:
+                r=rows[s['row']];mark=s.get('actionClock')
+                if not mark or r.get('op') not in ('ink','drag') or r.get('mediaSource')=='operator_recording_matched_to_verified_step':continue
+                look=Clip(folder,r)
+                try:sc=brush_cue(look,r,s,position,FPS)
+                finally:look.close()
+                if sc.get('friction') and sc.get('harmony'):
+                    evidence_cues[s['row']]=sc
+                if r.get('op')=='ink' or s['row'] in evidence_cues:
+                    # An audible mouse click is not a brush movement. This project
+                    # did not provide original audio; add nothing if motion was unclear.
+                    score['events']=[e for e in score['events'] if abs(e['time']-mark['actionSec'])>.001]
+            if evidence_cues:
+                score['studio']['arrangement']='tactile'
+                score['sourceMotionPunctuated']=True
+                for v in evidence_cues.values():score['events']+=list(v.values())
+            reveals=[s for s in segments if s.get('actionClock') and rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step']
+            if reveals:
+                score["nativePeakSec"]=reveals[-1]["actionClock"]["resultSec"]
+                for s in reveals:
+                    for cue in s["actionClock"].get("nativeSetupCues",[]):
+                        if cue["op"]!="fill":continue
+                        score["events"].append(dict(time=cue["time"],action="key",gain=.13,
+                                                 basis="editorial typing accent anchored to real recorded input frame"))
+                for i,s in enumerate(reveals):
+                    if s['row'] in evidence_cues or rows[s['row']].get('op')=='ink':continue
+                    if rows[s['row']].get('resultKind')=='native-raster':
+                        if i==len(reveals)-1:
+                            score['events'].append(dict(time=s['actionClock']['resultSec'],action='ping',gain=.165,
+                                                        basis='native grayscale result, after recorded adjustment'))
+                        continue
+                    # A restrained editorial accent, not a success/win claim about the application.
+                    score['events'].append(dict(time=s['actionClock']['resultSec'],action='drop' if i==len(reveals)-1 else 'ping',gain=.235 if i==len(reveals)-1 else .145,basis='first stable original result in encoded timeline'))
+                score['events'].sort(key=lambda e:e['time'])
+        # Run the score in its own process. The previous sampled-instrument cache
+        # must be released before frames are decoded or the encoder is started.
+        (work/'score-plan.json').write_text(json.dumps(dict(plan=score,duration=duration)),encoding='utf8')
+        subprocess.run([sys.executable,'-B','-S','-m','backend.reel_audio',str(work)],check=True,timeout=70,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     ff=[tool('ffmpeg'),'-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pix_fmt','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','pipe:0','-i',str(work/'score.wav'),'-map','0:v:0','-map','1:a:0','-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency','-x264-params','rc-lookahead=0:sync-lookahead=0:bframes=0','-crf','18','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-movflags','+faststart','-t',f'{duration:.8f}',str(work/'film.mp4')]
     from backend.cinema.native_lens import Director
     clips=[Clip(folder,r) for r in rows];contact=[];poster=None;frame_count=0
@@ -552,4 +565,4 @@ def render(work,folder,j,intent,rows,tool,min_free):
     sheet=Image.new('RGB',(960,270*((len(contact)+1)//2)),(12,13,15))
     for i,f in enumerate(contact):sheet.paste(f,((i%2)*480,(i//2)*270))
     sheet.save(work/'contact.jpg',quality=88)
-    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='locally synthesized score, no borrowed sample audio',segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio=audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
