@@ -199,6 +199,7 @@ Object.assign(reasonCN,{
  offline_typescript_browser_package_requires_trusted_pin_download:'这个入口需要尚未核验的公开浏览器依赖，未在拍摄器中联网加载。',
  offline_typescript_public_browser_package_not_admitted:'该依赖未通过离线浏览器核验，未加载。',
  offline_typescript_official_npm_connection_failed:'无法连接 npm 官方源；没有切换到镜像或跳过哈希核验。',
+ no_visible_application_workspace:'文档已加载，但未找到真正可见的应用工作区',
  no_supported_safe_native_action:'应用打开了，但没有找到受支持且可安全验证的动作。'
 });
 const explain=x=>reasonCN[x]||x||'';

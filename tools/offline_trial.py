@@ -1155,9 +1155,11 @@ def observe(browser, snapshot, entry, plan, mode):
         try:
             page.goto(ORIGIN + "/" + quote(subpath), timeout=7000, wait_until="domcontentloaded")
             page.wait_for_timeout(360)
-            page.locator("body").wait_for(state="visible", timeout=2500)
         except Error:
             raise Rejection("startup", "document_unavailable") from None
+        from tools.visible_workspace import wait as workspace_visible
+        if not workspace_visible(page):
+            raise Rejection("startup","no_visible_application_workspace")
         verify_document(page)
         details = {"entry": entry, "intercepted": dict(intercepted)}
         baseline = observed(page)

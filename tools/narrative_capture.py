@@ -194,9 +194,11 @@ def session(browser, snapshot, entry):
         try:
             page.goto(gate.ORIGIN + "/" + quote(page_name), wait_until="domcontentloaded", timeout=7000)
             page.wait_for_timeout(360)
-            page.locator("body").wait_for(state="visible", timeout=2500)
         except Error:
             raise Stop("startup", "document_unavailable") from None
+        from tools.visible_workspace import wait as workspace_visible
+        if not workspace_visible(page):
+            raise Stop("startup","no_visible_application_workspace")
         try:gate.verify_document(page)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         gate.observed(page)
