@@ -9,10 +9,10 @@ import unittest
 from tools import browser_vendor as V
 
 
-def graph():
+def graph(manifest=None):
     pk="demo"
     files={
-        "package.json":json.dumps({"name":pk,"version":"1.0.0",
+        "package.json":json.dumps(manifest if manifest is not None else {"name":pk,"version":"1.0.0",
             "exports":{".":"./esm/entry.mjs","./classic":"./esm/classic.js"},
             "browser":{"./esm/single.mjs":"./esm/browser.mjs"}}).encode(),
         "esm/entry.mjs":b"export const boot = 0;",
@@ -38,6 +38,18 @@ def graph():
 
 
 class RelativeEsmTests(unittest.TestCase):
+    def test_legacy_module_root_only(self):
+        base={"name":"demo","version":"1.0.0","main":"esm/classic.js",
+              "browser":{"./esm/single.mjs":"./esm/browser.mjs"}}
+        self.assertEqual(graph(dict(base,module="./esm/single")).resolve("demo").path,
+                         "esm/browser.mjs")
+        for target,reason in (("esm/pair","source_ambiguous"),("esm/missing","source_missing"),
+                              ("esm/classic","commonjs_npm_output_not_supported")):
+            with self.subTest(target=target),self.assertRaisesRegex(V.Unsupported,reason):
+                graph(dict(base,module=target)).resolve("demo")
+        with self.assertRaisesRegex(V.Unsupported,"npm_module_missing_or_oversized"):
+            graph(dict(base,module="esm/single",exports="./esm/single")).resolve("demo")
+
     def test_unique_relative_only_maps_and_never_falls_to_cjs(self):
         x=graph(); importer=x.resolve("demo")
         self.assertEqual(x.relative(importer,"./single").path,"esm/browser.mjs")

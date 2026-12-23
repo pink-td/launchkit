@@ -21,7 +21,7 @@ MAX_EXPANDED = 32 * 1024**2
 MAX_TOTAL = 64 * 1024**2  # compact resident members and index, not decompression work
 MAX_VALIDATION_EXPANDED = 128 * 1024**2
 MAX_PACKAGES = 16
-MAX_MODULES = 140
+MAX_MODULES = 240  # individual bodies also have a verified graph byte budget
 MAX_FILES = 14000
 MAX_SOURCE = 256 * 1024
 MAX_MANIFEST = 256 * 1024
@@ -412,6 +412,7 @@ def _relative_esm_source(pkg,path):
 
 def _public(pkg,subpath,*,allow_cjs=False):
     manifest=pkg.manifest
+    require_esm=False
     if "exports" in manifest:
         exports=manifest["exports"]
         if isinstance(exports,dict) and any(x.startswith(".") for x in exports):
@@ -440,6 +441,9 @@ def _public(pkg,subpath,*,allow_cjs=False):
             target=manifest.get("module")
             if isinstance(target,str) and target:
                 source=_file(target.removeprefix("./"));basis="npm_module_field"
+                if "." not in posixpath.basename(source):
+                    source=_relative_esm_source(pkg,source)
+                    require_esm=True
             else:
                 target=manifest.get("main","index.js")
                 _check(allow_cjs and isinstance(target,str) and target,"published_browser_esm_entry_required")
@@ -450,7 +454,7 @@ def _public(pkg,subpath,*,allow_cjs=False):
         share=(source.endswith(".mjs") and hint==source[:-4] and
                (bool(pkg.files.get(source)) and bool(pkg.files.get(hint+".js"))))
         _check(hint==source or share,"unsupported_npm_browser_path_mapping")
-    return _browser_local(pkg,source),basis
+    return _browser_local(pkg,source),basis,require_esm
 
 
 class LockedBrowserPackages:
@@ -582,8 +586,8 @@ class LockedBrowserPackages:
         pin=self.plan(specifier,importer)
         pkg=self._packages.get(pin.slot)
         _check(pkg is not None,"npm_package_requires_preflight_prime")
-        source,basis=_public(pkg,subpath,allow_cjs=self._allow_cjs)
-        return self._module(pkg,source,basis)
+        source,basis,require_esm=_public(pkg,subpath,allow_cjs=self._allow_cjs)
+        return self._module(pkg,source,basis,require_esm=require_esm)
 
     def relative(self,importer,ref):
         """Offline internal local import; no traversal above the same archive."""
