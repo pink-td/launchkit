@@ -97,7 +97,8 @@ class Director:
         from backend.cinema.board_lens import select as board
         from backend.cinema.timer_lens import select as timer
         from backend.cinema.raster_lens import select as raster
-        self.compare=(raster(rows) or timer(rows) or board(rows) or reading(rows) or select(rows)) if self.native else None
+        from backend.cinema.quiz_lens import select as quiz
+        self.compare=(raster(rows) or quiz(rows) or timer(rows) or board(rows) or reading(rows) or select(rows)) if self.native else None
         from backend.cinema.launch_art import prepare
         self.art=prepare(j,intent,rows,clips) if self.native else None
         self.map_overlay=None
@@ -120,6 +121,11 @@ class Director:
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame
             visual,self.map_overlay=drawing_frame(self.art,self.clips[-1],self.rows,u,role)
+            return visual
+        if self.native and role in ('hook','end') and (self.compare or {}).get('kind')=='native-quiz-progression':
+            from backend.cinema import quiz_lens
+            method=quiz_lens.opening if role=='hook' else quiz_lens.closing
+            visual,self.map_overlay=method(self.art,self.clips,self.rows,self.compare,u)
             return visual
         if self.native and role in ('hook','end') and (self.compare or {}).get('kind')=='native-raster-grayscale':
             from backend.cinema import raster_lens
@@ -251,6 +257,6 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

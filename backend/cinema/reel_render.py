@@ -239,6 +239,17 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 raise ValueError('Raster opening must keep its genuine imported color region')
             q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
             q['verificationRole']='raster-opening-original-color';native_checks.append(q)
+        if s['role']=='hook' and m.get('kind')=='native-quiz-start' and k==round(s['frames']*.75):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or len(layers)!=1:raise ValueError('Quiz opening must keep its original Start control')
+            layer=layers[0]
+            if layer.get('row')!=0 or layer.get('sourceSample')!=0:raise ValueError('Quiz start must use the true original opening')
+            reference=dict(rows[0],resultROI=layer['sourceControlROI'],after='',resultIsLiteralText=False)
+            anchor=SimpleNamespace(get=lambda _position:clips[0].get(0))
+            q=capture_layer(work,anchor,layer,reference,frame_count,num,0)
+            q['verificationRole']='quiz-opening-original-start';native_checks.append(q)
         if s['role']=='hook' and m.get('kind')=='native-unstarted-timer' and k==round(s['frames']*.75):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
@@ -266,7 +277,11 @@ def render(work,folder,j,intent,rows,tool,min_free):
                     q=capture_layer(work,original,layer,reference,frame_count,num,side)
                     q['verificationRole']=('timer-comparison-native-baseline','timer-comparison-native-hold')[ri]
                     native_checks.append(q)
-                else:native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
+                else:
+                    if (director.compare or {}).get('kind')=='native-quiz-progression' and (
+                            m.get('kind')!='native-quiz-question-comparison' or ri!=side):
+                        raise ValueError('Quiz comparison must preserve both native question outcomes')
+                    native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
         if s['role']=='end' and (director.map_overlay or {}).get('kind')=='same-canvas-final-both-marks' and k in (round(s['frames']*.80),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_layer
             drawmap=director.map_overlay
