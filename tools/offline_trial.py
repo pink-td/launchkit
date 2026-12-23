@@ -256,6 +256,27 @@ class Snapshot:
         h=ScriptRefs()
         h.feed(page.decode("utf8",errors="replace"))
         if len(h.refs)>60:return "too_many_script_references"
+        if (entry not in self.build_receipts and len(page)<=256*1024 and b"data-website-id" in page and
+                any(uri.startswith("https://analytics.") for uri in h.refs)):
+            from tools.optional_telemetry import project as without_metrics_telemetry
+            optional=without_metrics_telemetry(entry,page,self.raw)
+            if optional is not None:
+                rendered,notice=optional["html"],optional["receipt"]
+                if (type(rendered) is not bytes or not 0<len(rendered)<len(page) or
+                        notice.get("entry")!=entry or notice.get("mode")!="omits-declared-telemetry" or
+                        notice.get("projectionCount")!=1 or
+                        notice.get("sourceSha256")!=hashlib.sha256(page).hexdigest() or
+                        notice.get("outputSha256")!=hashlib.sha256(rendered).hexdigest() or
+                        any(notice.get(k) is not False for k in ("outgoingRequestMade","hostCodeExecuted",
+                            "removedScriptFetched","remoteScriptIdentityVerified","wholeAppBehaviorVerified"))):
+                    return "optional_telemetry_projection_unverified"
+                self.virtual[entry]={entry:rendered}
+                self.build_receipts[entry]={"mode":"committed-static-with-declared-telemetry-omitted",
+                    "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,"omittedTracking":notice}
+        if self.build_receipts.get(entry,{}).get("mode")=="committed-static-with-declared-telemetry-omitted":
+            page=self.read(entry,entry)
+            h=ScriptRefs()
+            h.feed(page.decode("utf8",errors="replace"))
         if "https://cdn.tailwindcss.com" in h.refs:
             from tools.classic_tailwind_projection import project as classic_css, ProjectionRefused
             if entry not in self.build_receipts:
