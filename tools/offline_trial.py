@@ -235,8 +235,22 @@ class Snapshot:
     def route_asset(self, entry, route):
         # Browser routes are now archive-root-relative, not re-based on the
         # selected HTML directory. No host files or external origins are used.
-        if not isinstance(route,str) or not path_ok(route):return None
-        if route in self.generated.get(entry,{}) or route in self.virtual.get(entry,{}):return route
+        if not isinstance(route,str):return None
+        generated=self.generated.get(entry,{})
+        if route in generated and route.casefold() not in self.reserved_collisions and isinstance(entry,str) and path_ok(entry):
+            # These leaf assets already came from a bounded, hash-validated
+            # projection for this exact entry. Raw ZIP paths still use path_ok.
+            folder=entry.rpartition('/')[0]
+            root=folder+'/' if folder else ''
+            for namespace in ('__studio_vendor__','__studio_cdn__'):
+                prefix=root+namespace+'/'
+                if not route.startswith(prefix):continue
+                child=route[len(prefix):]
+                if (re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,155}\.(?:mjs|js|css)',child)
+                        and path_ok(root+'studio-generated/'+child)):
+                    return route
+        if not path_ok(route):return None
+        if route in self.virtual.get(entry,{}):return route
         return route if route in self.files and PurePosixPath(route).suffix.lower() in TYPES else None
 
     def asset(self, entry, rel):
