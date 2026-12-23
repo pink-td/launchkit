@@ -23,13 +23,14 @@ def native(stamp,colors):
                 size=dict(key='id:size',box=[530,120,250,32],label='Palette size',min=2,max=8,step=1,value=len(colors)))
 
 
-def jpeg(p,stripes=False):
+def jpeg(p,stripes=False,hide_last=False):
     im=Image.new('RGB',(1600,1000),'white');d=ImageDraw.Draw(im)
-    for e in p['entries']:
+    for index,e in enumerate(p['entries']):
         x,y,w,h=e['box'];rgb=e['rgb']
         d.rectangle((x,y,x+w-1,y+h-1),fill=rgb)
         if stripes:
             for offset in range(0,w,16):d.rectangle((x+offset,y,x+offset+8,y+h-1),fill='gray')
+        if hide_last and index==len(p['entries'])-1:continue
         x,y,w,h=e['labelBox']
         ink='black' if .299*rgb[0]+.587*rgb[1]+.114*rgb[2]>125 else 'white'
         for j in range(8,w-8,10):
@@ -69,3 +70,22 @@ class PaletteProof(unittest.TestCase):
         self.assertEqual(resized['surface']['count'],2)
         self.assertFalse(resized['surface']['persistenceProved'])
         self.assertEqual(P.verify(n,run(2,B,C[:2]),run(3,D,A[:2],'count'),plan(P.RESIZE,2)),(None,0))
+
+    def test_fixed_count_result_needs_every_native_hex(self):
+        n,a,b=run(1,A,A),run(2,A,B),run(3,A,D)
+        for result in (n,a,b):
+            for group in result['surfaces']:
+                sample=group[0]
+                count=len(sample['entries'])
+                sample['size']=dict(key=sample['key'],box=sample['box'],label='Observed swatch count',
+                                    mode='observed-fixed-count',min=count,max=count,step=1,value=count)
+        v,_=P.verify(n,a,b,plan(P.GENERATE))
+        self.assertTrue(v['surface']['allNativeHexLabelsIndependentlyPainted'])
+        self.assertEqual([w['hex'] for w in v['surface']['swatchWitnesses']],v['surface']['observedNativeColors'])
+        hidden=jpeg(b['surfaces'][-1][0],hide_last=True)
+        b['frames'][1:]=[(1,hidden),(2,hidden)]
+        v,_=P.verify(n,a,b,plan(P.GENERATE))
+        self.assertIsNotNone(v)
+        self.assertNotIn('allNativeHexLabelsIndependentlyPainted',v['surface'])
+        b['surfaces'][-1][0]['size']['box']=[111,222,333,444]
+        self.assertEqual(P.verify(n,a,b,plan(P.GENERATE)),(None,0))

@@ -140,8 +140,29 @@ OBSERVE_JS=r"""
    const ss=[...host.querySelectorAll('input[type=range]')].slice(0,40).filter(e=>!e.form&&!e.matches(':disabled')&&
       !e.closest('form')&&rangeName(e)&&visible(e,rect(e.getBoundingClientRect()))&&key(e));
    if(gs.length>1||ss.length>1)return null;
-   if(gs.length!==1||ss.length!==1)continue;
+   if(gs.length!==1)continue;
    const g=gs[0],s=ss[0];
+   if(!s){
+     if(entries.length<3||document.querySelector('input[type=range],[role=slider]')||
+        !(node.matches('ul,[role=list],[role=grid],[role=listbox],[aria-live],[aria-label]')||
+          /(?:^|[\s_-])palette(?:[\s_-]|$)/i.test(String(node.className||''))))continue;
+     const controls=document.querySelectorAll('button');
+     if(controls.length>180)continue;
+     const live=[...controls].filter(e=>[label(e),clean(e.innerText)].some(v=>generateName.test(v))&&
+        visible(e,rect(e.getBoundingClientRect()))&&!e.matches(':disabled'));
+     if(live.length!==1||live[0]!==g)continue;
+     const suspects=host.querySelectorAll('input:not([type=hidden]),select,textarea,button,[role=button],[role=switch],[role=combobox],[role=spinbutton],[contenteditable=true],[aria-haspopup]');
+     if(suspects.length>180||[...suspects].some(e=>{
+       if(e===g)return false;
+       const box=rect(e.getBoundingClientRect()); if(!visible(e,box))return false;
+       if(e.matches('input,select,textarea,[role=combobox],[role=spinbutton],[role=switch],[contenteditable=true],[aria-haspopup]'))return true;
+       return /\b(?:settings?|options?|preferences?|resize|size|count|columns?|swatches?)\b|^[+−-]$/i.test(label(e));
+     }))continue;
+     const n=entries.length;
+     return {kind:'native-palette',key:k,stamp:performance.timeOrigin,box:b,entries,
+             generate:{key:key(g),box:rect(g.getBoundingClientRect()),label:label(g)},
+             size:{key:k,box:b,label:'Observed swatch count',mode:'observed-fixed-count',min:n,max:n,step:1,value:n}};
+   }
    const v=[s.min,s.max,s.step||'1',s.value].map(t=>/^\d+$/.test(t)?Number(t):NaN);
    if(!v.every(Number.isInteger)||v[0]<2||v[1]>8||v[0]>=v[1]||v[2]<=0||v[3]<v[0]||v[3]>v[1]||
       (v[3]-v[0])%v[2]||v[3]!==entries.length||!s.validity.valid)return null;
@@ -180,10 +201,15 @@ def _validated(r):
     if (not _item(g) or not _item(s) or not isinstance(es,list) or not 2<=len(es)<=8 or
         any(not isinstance(v.get('label'),str) or not 1<=len(v['label'])<=80 for v in (g,s)) or
         any(type(s.get(k)) is not int for k in ('min','max','step','value')) or
-        not 2<=s['min']<=s['value']<=s['max']<=8 or s['min']==s['max'] or not 1<=s['step']<=6 or
+        not 2<=s['min']<=s['value']<=s['max']<=8 or not 1<=s['step']<=6 or
         (s['value']-s['min'])%s['step'] or len(es)!=s['value']):return None
+    mode=s.get('mode')
     keys={r['key'],g['key'],s['key']}
-    if len(keys)!=3:return None
+    if mode=='observed-fixed-count':
+        if (not 3<=s['min']==s['value']==s['max']<=8 or s['step']!=1 or len(keys)!=2 or
+            s['key']!=r['key'] or s['box']!=r['box'] or s['label']!='Observed swatch count'):return None
+    elif mode is not None or len(keys)!=3 or s['min']==s['max']:
+        return None
     colors=set()
     for e in es:
         if (not _item(e) or e['key'] in keys or not _inside(e['box'],r['box']) or

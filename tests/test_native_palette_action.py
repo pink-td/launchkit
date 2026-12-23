@@ -78,5 +78,23 @@ class PaletteActorTests(unittest.TestCase):
         with self.assertRaises(A.Rejected):A.perform(p,A.candidate_rows(p)[0],A.PROBES[0])
 
 
+    def test_fixed_observed_group_is_not_a_slider(self):
+        p=Page()
+        p.state['size']=dict(key=p.state['key'],box=p.state['box'][:],label='Observed swatch count',
+                             mode='observed-fixed-count',min=3,max=3,value=3,step=1)
+        create,=A.candidate_rows(p)
+        self.assertEqual(create['palettePhase'],A.PROBES[0])
+        negative=A.perform(p,create,A.PROBES[0],control=True)
+        real=A.perform(p,create,A.PROBES[0])
+        self.assertEqual((negative['beforeCount'],real['afterCount'],real['wantedCount']),(3,3,3))
+        current=A._state(p)
+        A.LINEAGE[p]=(p.url,A._identity(current),A._colors(current))
+        self.assertEqual([r['palettePhase'] for r in A.candidate_rows(p)],[A.PROBES[0]])
+        with self.assertRaises(A.Rejected):
+            A.perform(p,dict(create,palettePhase=A.PROBES[1]),A.PROBES[1])
+        p.state['size']['box'][0]+=1
+        self.assertEqual(A.candidate_rows(p),[])
+
+
 if __name__=="__main__":
     unittest.main()

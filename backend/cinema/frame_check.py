@@ -46,9 +46,25 @@ def capture_layer(work,clip,layer,row,frame,scene,ordinal):
     l,t=max(0,math.floor(ll)-2),max(0,math.floor(tt)-2);r,z=min(w,math.ceil(rr)+2),min(h,math.ceil(bb)+2)
     actual=src.transform((w,h),Image.Transform.EXTENT,(a,b,c,d),resample=Image.Resampling.BICUBIC)
     path=work/f'compare-{frame}-{ordinal}.png';actual.crop((l,t,r,z)).save(path)
-    return dict(frame=frame,scene=scene,sourceIndex=idx,sourceFile=row['file'],sourceSha256=row['hash'],screenROI=[x+l,y+t,r-l,z-t],
-                sourceROI=roi,nativeMedium=row.get('resultKind','native-text'),literalText=row.get('resultIsLiteralText',True),
-                visibleResult=row.get('after','')[:150],verificationRole='comparison-original-'+str(ordinal+1),ref=path.name)
+    check=dict(frame=frame,scene=scene,sourceIndex=idx,sourceFile=row['file'],sourceSha256=row['hash'],screenROI=[x+l,y+t,r-l,z-t],
+               sourceROI=roi,nativeMedium=row.get('resultKind','native-text'),literalText=row.get('resultIsLiteralText',True),
+               visibleResult=row.get('after','')[:150],verificationRole='comparison-original-'+str(ordinal+1),ref=path.name)
+    extra=row.get('requiredNativeSubregions')
+    if extra is not None:
+        if not isinstance(extra,list) or not 3<=len(extra)<=12:
+            raise ValueError('Missing exact swatch and label regions')
+        patches=[]
+        for region in extra:
+            u,v,rw,rh=region['roi']
+            sx=w/(c-a);sy=h/(d-b)
+            px=round((pw*(u-rw/2)-a)*sx-l);pr=round((pw*(u+rw/2)-a)*sx-l)
+            py=round((ph*(v-rh/2)-b)*sy-t);pb=round((ph*(v+rh/2)-b)*sy-t)
+            if (region['kind'] not in ('label','color') or
+                    not (0<=px<pr<=r-l and 0<=py<pb<=z-t and pr-px>=14 and pb-py>=12)):
+                raise ValueError('An individual native swatch was lost or shrank')
+            patches.append(dict(box=[px,py,pr,pb],kind=region['kind'],hex=region['hex']))
+        check['nativeSubregions']=patches
+    return check
 
 
 def compare(a,b):
@@ -71,6 +87,24 @@ def verify_encoded(ff,work,samples):
         raw=subprocess.check_output(cmd,timeout=25)
         if len(raw)!=w*h*3:raise ValueError('Failed to decode the authored evidence frame')
         image=Image.frombytes('RGB',(w,h),raw)
-        with Image.open(work/r['ref']) as expected:metrics=compare(expected,image)
+        with Image.open(work/r['ref']) as expected:
+            patches=r.get('nativeSubregions',[])
+            if patches and all(q['kind']=='color' for q in patches):
+                metrics={'verifiedColorPatches':len(patches)}
+            else:
+                metrics=compare(expected,image)
+            for q in patches:
+                e=expected.crop(q['box']);d=image.crop(q['box'])
+                if q['kind']=='label':
+                    compare(e,d)
+                else:
+                    # Edgeless color patches are judged in RGB, not greyscale.
+                    a=np.asarray(e.convert('RGB'),dtype='float32');b=np.asarray(d.convert('RGB'),dtype='float32')
+                    expected_rgb=np.asarray([int(q['hex'][n:n+2],16) for n in (1,3,5)],dtype='float32')
+                    h,w=a.shape[:2];center=np.s_[h//5:h-h//5,w//5:w-w//5]
+                    if (abs(np.median(a[center],axis=(0,1))-expected_rgb).max()>25 or
+                            abs(np.median(b[center],axis=(0,1))-expected_rgb).max()>29 or
+                            float(np.abs(a[center]-b[center]).mean())>9):
+                        raise ValueError('A decoded native swatch does not match its original color')
         checked.append({**{k:v for k,v in r.items() if k!='ref'},'seconds':round(r['frame']/30,3),'decodedPatchSha256':hashlib.sha256(raw).hexdigest(),**metrics})
     return checked

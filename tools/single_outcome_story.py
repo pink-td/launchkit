@@ -11,6 +11,12 @@ SCHEMA = "launchkit.single_outcome_story/v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _NUM = re.compile(r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?\Z")
 _TIME_EPS = 0.000003
+_ONE_ACTION = frozenset(("native-palette", "native-text-metrics"))
+_HEX = re.compile(r"#[0-9a-f]{6}\Z")
+_METRIC_LABELS = {
+    "words": re.compile(r"(?:words?|word count|total words|number of words):?\Z",re.I),
+    "characters": re.compile(r"(?:characters?|character count|total characters|number of characters)(?: \((?:with|including) spaces\))?:?\Z",re.I),
+}
 
 
 def _sha(v):
@@ -47,6 +53,68 @@ def _inside(parent, child):
         return False
     return (abs(parent[0]-child[0])+child[2]/2 <= parent[2]/2 + 1e-7 and
             abs(parent[1]-child[1])+child[3]/2 <= parent[3]/2 + 1e-7)
+
+
+def _disjoint(a, b):
+    return _roi(a) and _roi(b) and (
+        abs(a[0]-b[0])+1e-7 >= (a[2]+b[2])/2 or abs(a[1]-b[1])+1e-7 >= (a[3]+b[3])/2)
+
+
+def _native_id(x):
+    return isinstance(x,str) and bool(re.fullmatch(r"[A-Za-z0-9._:/ -]{1,150}",x))
+
+
+def _terminal(surface, action):
+    op=action["op"]; probe=action["probe"]; box=surface["resultROI"]
+    if surface["kind"]=="native-palette":
+        count=surface.get("count"); native=surface.get("observedNativeColors"); label=surface.get("labelROI")
+        color=surface.get("colorROI"); swatches=surface.get("swatchWitnesses")
+        if (surface.get("scope")!="native-palette/v1" or op!="palette_step" or
+            probe!=surface.get("probe") or probe!="palette:generate" or surface.get("literalText") is not False or
+            surface.get("persistenceProved") is not False or type(count) is not int or not 3<=count<=12 or
+            type(surface.get("beforeCount")) is not int or surface["beforeCount"]!=count or
+            not isinstance(native,list) or len(native)!=count or
+            not all(isinstance(c,str) and _HEX.fullmatch(c) for c in native) or len(set(native))!=count or
+            not all(_sha(surface.get(k)) for k in ("beforeClaimSig","claimStateSig","claimSig")) or
+            surface["beforeClaimSig"]!=surface["claimStateSig"] or surface["claimSig"]==surface["claimStateSig"] or
+            surface.get("allNativeHexLabelsIndependentlyPainted") is not True or not isinstance(swatches,list) or len(swatches)!=count or
+            not _inside(box,label) or not _inside(box,color) or not _disjoint(label,color)):
+            return None
+        cells=[]
+        for entry,hex_value in zip(swatches,native):
+            if not isinstance(entry,dict) or entry.get("hex")!=hex_value:return None
+            c,l=entry.get("colorROI"),entry.get("labelROI")
+            if not _inside(color,c) or not _inside(label,l) or any(not _disjoint(old,roi) for old in cells for roi in (c,l)):
+                return None
+            cells.extend((c,l))
+        return [
+            dict(role="palette-native-colors",roi=list(color),literalText=False,value="",verifiedValues=list(native)),
+            dict(role="palette-labels",roi=list(label),literalText=False,value="",verifiedValues=list(native)),
+        ]
+    if surface["kind"]!="native-text-metrics":return None
+    vals=surface.get("metricValues"); names=surface.get("metricLabels")
+    rois=surface.get("metricROIs"); labels=surface.get("metricLabelROIs")
+    ids=tuple(surface.get(q) for q in ("key","inputKey","resultKey","labelKey"))
+    if (surface.get("scope")!="native-text-metrics/v1" or op!="text_metrics_step" or
+        probe!=surface.get("probe") or probe!="text-metrics:first" or surface.get("literalText") is not True or
+        surface.get("persistenceProved") is not False or surface.get("proofKind")!="native-word-and-character-glyphs" or
+        vals!={"words":"4","characters":"24"} or surface.get("value")!="4" or
+        not all(_native_id(q) for q in ids) or len(set(ids))!=4 or
+        not all(isinstance(m,dict) and set(m)==set(_METRIC_LABELS) for m in (names,rois,labels)) or
+        names["words"]!=surface.get("resultLabel") or not _same_roi(rois["words"],box) or
+        not _same_roi(labels["words"],surface.get("labelROI"))):
+        return None
+    parts=[]; terminal=[]
+    for metric in ("words","characters"):
+        label,roi,lr=names[metric],rois[metric],labels[metric]
+        if (not isinstance(label,str) or not _METRIC_LABELS[metric].fullmatch(label) or
+            not _roi(roi) or not _roi(lr) or not _disjoint(roi,lr) or
+            any(not _disjoint(old,add) for old in parts for add in (roi,lr))):return None
+        parts.extend((roi,lr))
+        if metric=="characters":
+            terminal.append(dict(role="characters-value",roi=list(roi),literalText=True,value=vals[metric]))
+        terminal.append(dict(role=metric+"-label",roi=list(lr),literalText=False,value="",verifiedLabel=label))
+    return terminal
 
 
 def _proof(proof):
@@ -143,7 +211,8 @@ def qualify(step, clip):
         return None
 
     actions = step.get("actions")
-    if not isinstance(actions, list) or not 2 <= len(actions) <= 5:
+    single = surface["kind"] in _ONE_ACTION
+    if not isinstance(actions, list) or (len(actions)!=1 if single else not 2 <= len(actions) <= 5):
         return None
     previous = begin
     boxes = []
@@ -155,8 +224,13 @@ def qualify(step, clip):
             return None
         boxes.append(a["nativeControlROI"])
         previous = a["atSec"]
-    if not (abs(previous-main) <= _TIME_EPS and _same_roi(step.get("control"), boxes[-1]) and
-            _complete(surface, actions)):
+    if not (abs(previous-main) <= _TIME_EPS and _same_roi(step.get("control"), boxes[-1])):
+        return None
+    terminal = None
+    if single:
+        terminal = _terminal(surface,actions[0])
+        if terminal is None:return None
+    elif not _complete(surface,actions):
         return None
 
     times, sources = clip.get("seconds"), clip.get("frameSources")
@@ -175,15 +249,22 @@ def qualify(step, clip):
     after_main = [i for i in native if main < times[i] < observed]
     if (type(step.get("rawCDPFrames")) is not int or step["rawCDPFrames"] != len(native) or
             type(clip.get("totalNativeIntermediateFrames")) is not int or clip["totalNativeIntermediateFrames"] != len(native) or
-            not before_main or not after_main or len(native) < 3):
+            (not before_main and not single) or not after_main or len(native) < 3):
         return None
-    # The last witness may be another pre-settlement frame. It is not claimed
-    # as the outcome itself; the proven settled sample is stop below.
-    witnesses = sorted({before_main[-1], after_main[0]})
-    witnesses.append(next(i for i in reversed(native) if i not in witnesses))
-    witnesses.sort()
+    # Intermediate frames prove continuous native capture, not the settled
+    # outcome itself. A one-action film needs no invented setup timing.
+    if single:
+        witnesses=[after_main[0]]
+        if native[0] not in witnesses:witnesses.append(native[0])
+        witnesses.extend(i for i in reversed(native) if i not in witnesses)
+        witnesses=sorted(witnesses[:3])
+    else:
+        witnesses = sorted({before_main[-1], after_main[0]})
+        witnesses.append(next(i for i in reversed(native) if i not in witnesses))
+        witnesses.sort()
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
+    if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
     data = [
         contract, clip["sha256"], times, sources, clocks, step["surface"], step["resultROI"], visible,
         [(a["op"], a["probe"], a["atSec"], a["nativeControlROI"]) for a in actions],

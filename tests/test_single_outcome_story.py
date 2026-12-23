@@ -112,5 +112,62 @@ class SingleOutcome(unittest.TestCase):
         self.assertIsNone(qualify(s,c))
 
 
+    def test_typed_true_single_actions_no_invented_setup(self):
+        s,c=example()
+        c['seconds']=[0.,1.1,1.2,1.62,1.8,2.]  # No native setup before action.
+        s['actions']=[dict(op='palette_step',probe='palette:generate',atSec=.9,nativeControlROI=s['control'],setupOnly=False)]
+        box=[.72,.60,.42,.35]; label=[.72,.72,.34,.028]; colors=[.72,.53,.34,.075]
+        s.update(resultKind='native-palette',resultIsLiteralText=False,visibleResult='New native colors generated',resultROI=box)
+        s['surface']=dict(kind='native-palette',key='id:palette',scope='native-palette/v1',probe='palette:generate',
+                          beforeSig='1'*64,afterSig='2'*64,claimSig='3'*64,beforeClaimSig='4'*64,claimStateSig='4'*64,
+                          literalText=False,persistenceProved=False,beforeCount=3,count=3,resultROI=box,
+                          colorROI=colors,labelROI=label,observedNativeColors=['#123456','#afd123','#12cdac'],
+                          allNativeHexLabelsIndependentlyPainted=True)
+        s['surface']['swatchWitnesses']=[dict(hex=h,colorROI=[x,.53,.08,.055],labelROI=[x,.72,.055,.021])
+                                         for x,h in zip((.61,.72,.83),s['surface']['observedNativeColors'])]
+        q=qualify(s,c)
+        self.assertEqual(q['viewKind'],'single-native-action')
+        self.assertEqual(q['actionIndices'],[0])
+        self.assertEqual(len(q['nativeFrameIndices']),3)
+        self.assertTrue(any(s['actionSec']<c['seconds'][k]<s['firstResultSec'] for k in q['nativeFrameIndices']))
+        self.assertTrue(matches_contract(s,c,q))
+        for mutate in (
+            lambda x:x['surface'].pop('labelROI'),
+            lambda x:x['surface'].update(colorROI=x['surface']['labelROI']),
+            lambda x:x['surface'].update(observedNativeColors=['#123456']*3),
+            lambda x:x['surface'].update(allNativeHexLabelsIndependentlyPainted=False),
+            lambda x:x['surface']['swatchWitnesses'].pop(),
+            lambda x:x['surface'].update(count=4),
+            lambda x:x['actions'][0].update(probe='palette:resize'),
+        ):
+            m=copy.deepcopy(s);mutate(m)
+            self.assertIsNone(qualify(m,c))
+        later=dict(c,seconds=[0.,1.50,1.55,1.6,1.8,2.])
+        self.assertIsNone(qualify(s,later))
+
+        s.update(resultKind='native-text-metrics',resultIsLiteralText=True,visibleResult='4',resultROI=[.50,.50,.014,.03])
+        s['actions'][0].update(op='text_metrics_step',probe='text-metrics:first')
+        s['surface']=dict(kind='native-text-metrics',key='id:metrics',scope='native-text-metrics/v1',
+                          probe='text-metrics:first',proofKind='native-word-and-character-glyphs',
+                          beforeSig='1'*64,afterSig='2'*64,persistenceProved=False,literalText=True,
+                          value='4',inputKey='id:input',resultKey='id:words',labelKey='id:words-label',resultLabel='Words',
+                          metricValues={'words':'4','characters':'24'},metricLabels={'words':'Words','characters':'Characters'},
+                          metricROIs={'words':s['resultROI'],'characters':[.70,.50,.021,.03]},
+                          metricLabelROIs={'words':[.50,.455,.06,.025],'characters':[.70,.455,.09,.025]},
+                          resultROI=s['resultROI'],labelROI=[.50,.455,.06,.025])
+        q=qualify(s,c)
+        self.assertEqual([(w['role'],w['value']) for w in q['terminalWitnesses']],
+                         [('words-label',''),('characters-value','24'),('characters-label','')])
+        for mutate in (
+            lambda x:x['surface']['metricLabelROIs'].pop('characters'),
+            lambda x:x['surface']['metricValues'].update(characters='23'),
+            lambda x:x['surface']['metricROIs'].update(characters=x['resultROI']),
+            lambda x:x['surface'].update(beforeSig=x['surface']['afterSig']),
+            lambda x:x['actions'][0].update(probe='text-metrics:contrast'),
+        ):
+            m=copy.deepcopy(s);mutate(m)
+            self.assertIsNone(qualify(m,c))
+
+
 if __name__ == "__main__":
     unittest.main()

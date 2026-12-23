@@ -62,7 +62,7 @@ def brief(archive,repo,revision,entry=None):
                 documentedFriction=(why[0] if why else None),documentedUseCases=uses[:3],documentedAudience=(audience[0] if audience else None),
                 confidence='documented-not-yet-observed' if claims else 'repository-identity-only',customerSegment=None,
                 unverified=['customer demand','commercial rights','production deployment','narrative quality'])
-def relate(b,steps,*,complete_one=False):
+def relate(b,steps,*,complete_one=False,single_contract=None):
     def unique(items):
         out=[]
         for x in items:
@@ -76,7 +76,21 @@ def relate(b,steps,*,complete_one=False):
         actions=[{k:plain(a.get(k,''),75) for k in ('op','label','probe')} for a in s.get('actions',[])]
         structured.append(dict(actions=actions,observedBefore=plain(s.get('visibleBefore'),120) or None,observedOutput=result(s),observedMedium=s.get('resultKind','native-text'),literalText=s.get('resultIsLiteralText',True),resultTime=s.get('resultSec'),resultROI=s.get('resultROI')))
     count=len(structured)
-    if ((complete_one and (count!=1 or len(structured[0]['actions'])<2)) or
+    terminal=(single_contract or {}).get('terminalWitnesses') if complete_one and count==1 else None
+    single_action=False
+    if (terminal and (single_contract or {}).get('viewKind')=='single-native-action'
+            and len(structured[0]['actions'])==1):
+        step=steps[0];surface=step.get('surface') or {}
+        roles={w.get('role') for w in terminal}
+        operation=structured[0]['actions'][0]['op']
+        if surface.get('kind')=='native-palette' and operation=='palette_step' and roles=={'palette-native-colors','palette-labels'}:
+            structured[0]['observedNativeSwatches']=list(surface['observedNativeColors'])
+            single_action=True
+        elif (surface.get('kind')=='native-text-metrics' and operation=='text_metrics_step' and
+              roles=={'words-label','characters-value','characters-label'}):
+            structured[0]['observedNativeMetrics']=dict(surface['metricValues'])
+            single_action=True
+    if ((complete_one and (count!=1 or (len(structured[0]['actions'])<2 and not single_action))) or
             (not complete_one and count<2) or any(not s['actions'] or not s['observedOutput'] for s in structured)):
         raise ValueError('Research cannot associate captured actions with a complete observed workflow')
     b['verifiedWorkflow']=structured
@@ -93,8 +107,17 @@ def creative_premise(research,rows):
     """
     if len(rows)==1:
         r=rows[0];s=r.get('surface') or {};kind=s.get('kind')
-        if not r.get('proved') or len(r.get('actions',[]))<2:return None
+        if not r.get('proved'):return None
+        actions=len(r.get('actions',[]))
+        roles={w['role'] for w in r.get('singleNativeWitnesses',[])}
+        single_palette=actions==1 and kind=='native-palette' and roles=={'palette-native-colors','palette-labels'}
+        single_metrics=actions==1 and kind=='native-text-metrics' and roles=={'words-label','characters-value','characters-label'}
+        if actions<2 and not (single_palette or single_metrics):return None
         stories={
+            'native-palette':('generate-native-color-set','Give the next idea a palette.',
+                'The new color set appears with its original HEX values.',r'palette|color|colour'),
+            'native-text-metrics':('measure-native-text','How much did you write?',
+                'Words and characters are independently visible beside the original input.',r'word|character|text|count'),
             'native-interval-chart':('native-interval-created','Where does this task fit?',
                 'A real named task appears at its original place on the timeline.',r'chart|gantt|timeline|schedule'),
             'native-numeric-panel':('native-calculated-result','How do these settings add up?',

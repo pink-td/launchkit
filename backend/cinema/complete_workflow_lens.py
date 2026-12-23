@@ -123,6 +123,52 @@ def _identity(row):
     return _safe_roi(row.get('verifiedIdentityROI')) if row.get('identityVerified') is True else None
 
 
+def _witnesses(row):
+    if 'singleNativeWitnesses' not in row:return None
+    items=row['singleNativeWitnesses']
+    if type(items) is not list or not 1<=len(items)<=3:
+        raise ValueError('invalid native witness list')
+    witnesses={}
+    for item in items:
+        if type(item) is not dict or set(item)!={'role','roi','literalText','value'}:
+            raise ValueError('invalid native witness shape')
+        role,roi,literal,value=(item[k] for k in ('role','roi','literalText','value'))
+        roi=_safe_roi(roi)
+        if (not isinstance(role,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,49}',role)
+                or role in witnesses or not roi or type(literal) is not bool or not isinstance(value,str)
+                or len(value)>240 or any(ord(c)<32 for c in value) or (literal and not value.strip())):
+            raise ValueError('invalid native witness metadata')
+        witnesses[role]=(roi,literal,value)
+    return tuple((role,*facts) for role,facts in sorted(witnesses.items()))
+
+
+def _bound_witnesses(row,origin):
+    witnesses=_witnesses(row)
+    if witnesses!=_witnesses(origin):
+        raise ValueError('native witness binding changed')
+    if witnesses:
+        union=None
+        for _,roi,_,_ in witnesses:union=roi if union is None else _union_roi(union,roi)
+        identity=_identity(row)
+        if identity is None or identity!=_identity(origin) or any(abs(x-y)>1e-8 for x,y in zip(identity,union)):
+            raise ValueError('native witness union was not verified')
+    return witnesses
+
+
+def _witness_layers(image,row,fr,crop,rect,witnesses):
+    out={}
+    for role,roi,literal,value in witnesses or ():
+        source=_bbox_px(roi,image.size)
+        layer=_record(image,0,row,fr,crop,rect,1.,result=roi)
+        mapped=layer['resultROI']
+        if (not mapped or min(source[2]-source[0],source[3]-source[1])<3 or min(mapped[2:])<4
+                or any(crop[i]>source[i]+1e-6 for i in (0,1))
+                or any(crop[i]<source[i]-1e-6 for i in (2,3))):
+            raise ValueError('native witness proof region was lost')
+        out[role]=dict(layer,literalText=literal,value=value)
+    return out
+
+
 def _compatible(row,clip):
     source=_binding(row)
     origin=getattr(clip,'row',None)
@@ -140,6 +186,7 @@ def select(row, clip):
     if not basis:return None
     source,result=basis
     try:
+        witnesses=_bound_witnesses(row,clip.row)
         before,start=clip.get(0)
         after,finish=clip.get(1)
         if ((start,finish)!=source[2:] or before.size!=after.size
@@ -153,15 +200,20 @@ def select(row, clip):
         if identity:
             combined=_placement(after.size,result,identity)
             sc=lambda p:p[1][2]/(p[0][2]-p[0][0])
-            if combined and sc(combined)>=sc(placement)*.78:
+            if combined and (witnesses or sc(combined)>=sc(placement)*.78):
                 placement=combined
+            elif witnesses:
+                return None
             else:
                 identity=None
         crop,rect=placement
+        if witnesses:_witness_layers(after,row,finish,crop,rect,witnesses)
         control=_control_roi(row,clip)
-        return dict(kind=KIND,sourceBinding=source,sourceSize=after.size,sourceResultROI=result,
-                    identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
-                    openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
+        plan=dict(kind=KIND,sourceBinding=source,sourceSize=after.size,sourceResultROI=result,
+                  identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
+                  openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
+        if witnesses:plan['witnesses']=witnesses
+        return plan
     except (ArithmeticError,TypeError,ValueError,OSError,KeyError):
         return None
 
@@ -184,6 +236,9 @@ def frame(clip,row,plan,u,product=''):
     if fr!=basis[0][3] or image.size!=plan.get('sourceSize'):
         raise ValueError('native terminal frame changed')
     identity=plan.get('identityROI')
+    witnesses=_bound_witnesses(row,clip.row)
+    if witnesses!=plan.get('witnesses') or (witnesses and identity!=_identity(row)):
+        raise ValueError('native terminal witness plan changed')
     if identity and (identity!=_identity(row) or identity!=_identity(clip.row)):
         raise ValueError('native identity binding changed')
     expected=_placement(image.size,basis[1],identity)
@@ -204,7 +259,9 @@ def frame(clip,row,plan,u,product=''):
         # Both label and contrast are outside the genuine UI rectangle.
         tone=tuple(round(.17*v+191) for v in plan['palette'][2])
         ImageDraw.Draw(base).text((x+w//2,y+h+29),title,font=_font(26),fill=tone,anchor='mt')
-    return base,dict(kind=KIND,qualifiedForDecode=True,holdSec=HOLD_SEC,layers=[layer],identityLayer=identity_layer)
+    result=dict(kind=KIND,qualifiedForDecode=True,holdSec=HOLD_SEC,layers=[layer],identityLayer=identity_layer)
+    if witnesses:result['witnessLayers']=_witness_layers(image,row,fr,crop,rect,witnesses)
+    return base,result
 
 
 def _context(image,crop,rect,control):

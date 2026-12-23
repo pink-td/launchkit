@@ -42,6 +42,7 @@ def prepare(did):
     if E.sha(result)!=final['sha256']:raise Blocked('capture','original_result_frame_hash_mismatch')
     st=proof.get('steps',[]);prepared=[]
     if not isinstance(st,list):raise Blocked('capture','invalid_workflow_receipt')
+    existing=None
     if len(st)==1:
         from tools.single_outcome_story import matches_contract
         existing=proof.get('singleOutcomeContract')
@@ -99,6 +100,15 @@ def prepare(did):
                  control=control,effect=s['resultROI'],resultROI=s['resultROI'],point=control[:2],resultKind=s.get('resultKind','native-text'),resultIsLiteralText=s.get('resultIsLiteralText',True),
                  after=visible,before=prepared[-1]['after'] if prepared else '',change=visible,purpose=cue+' → '+visible,
                  surface=component,linkage=s.get('linkage'),pixels=int(s['pixels']),sourceRange=[raw['times'][idx],raw['times'][fr]],sourceFrames=[idx,fr],sourceClock=clock,actions=a,proved=True)
+        if existing and existing.get('viewKind')=='single-native-action':
+            from backend.cinema.comparison_lens import _union_roi
+            extras=[{k:w[k] for k in ('role','roi','literalText','value')}
+                    for w in existing['terminalWitnesses']]
+            identity=None
+            for w in sorted(extras,key=lambda x:x['role']):
+                identity=tuple(w['roi']) if identity is None else _union_roi(identity,w['roi'])
+            row.update(singleNativeWitnesses=extras,identityVerified=True,verifiedIdentityROI=list(identity),
+                       controlROI=control)
         # Only a browser-observed human-readable chosen option may become a selection caption. Numeric option indexes are not labels.
         picked=next((x for x in reversed(a) if x.get('op')=='choose' and x.get('label') and x.get('probe')==x.get('label')),None)
         if picked:row['selectionContext']={'optionLabel':plain(picked['label'],65),'value':plain(picked['probe'],65),'basis':'recorded visible option'}
@@ -134,7 +144,7 @@ def build(did,operator_key=None):
         except ValueError as exc:raise Blocked('supplement',str(exc)) from None
         kind='operator-assisted-cut' if kind in ('native-github-single-session','operator-selected-entry') else 'synthetic-local-regression'
     single=(len(rows)==1 and proof.get('validation',{}).get('singleCompleteWorkflow') is True)
-    brief=E.read(E.secure(DATA,'diagnoses',did+'-brief.json'));brief=relate(brief,proof['steps'][:len(rows)],complete_one=single)
+    brief=E.read(E.secure(DATA,'diagnoses',did+'-brief.json'));brief=relate(brief,proof['steps'][:len(rows)],complete_one=single,single_contract=proof.get('singleOutcomeContract'))
     if brief.get('repo')!=gate['repo'] or brief.get('revision')!=gate['revision']:raise Blocked('research','brief_revision_mismatch')
     before=plain(rows[0].get('value') or rows[0]['label'],40)
     then=plain(rows[-1].get('value') or rows[-1]['label'],40)
@@ -195,6 +205,17 @@ def build(did,operator_key=None):
             if (len(tails)!=2 or len({c.get('frame') for c in tails})!=2 or
                     any(c.get('sourceIndex')!=rows[0]['sourceFrames'][1] or c.get('sourceSha256')!=rows[0]['hash'] for c in tails)):
                 raise Blocked('screening','single_workflow_original_result_must_remain_readable_in_ending')
+            for w in rows[0].get('singleNativeWitnesses',[]):
+                role='single-native-'+w['role']
+                witnesses=[c for c in checks if c.get('verificationRole')==role]
+                expected_count=(len(rows[0]['surface']['swatchWitnesses'])
+                                if w['role'] in ('palette-native-colors','palette-labels') else 0)
+                if (len(witnesses)!=2 or {c.get('frame') for c in witnesses}!={c['frame'] for c in tails} or
+                        any(c.get('sourceIndex')!=rows[0]['sourceFrames'][1] or
+                            c.get('sourceSha256')!=rows[0]['hash'] or c.get('sourceROI')!=w['roi'] or
+                            c.get('literalText') is not w['literalText'] or c.get('visibleResult')!=w['value'] or
+                            len(c.get('nativeSubregions') or [])!=expected_count for c in witnesses)):
+                    raise Blocked('screening','single_workflow_complete_native_witness_missing')
         if cut['director'].get('openingSource')=='original_native_readout_baseline':
             expected={'readout-original-before':rows[0]['sourceFrames'][0],
                       'readout-original-result':rows[-1]['sourceFrames'][1],

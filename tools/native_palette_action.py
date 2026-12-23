@@ -73,11 +73,16 @@ def _state(page):
     g,s=p.get("generate"),p.get("size")
     if any(not isinstance(v,dict) or not _key(v.get("key")) or not _box(v.get("box")) for v in (g,s)):
         return None
-    if len({p["key"],g["key"],s["key"]})!=3:
-        return None
+    keys={p["key"],g["key"],s["key"]}
+    mode=s.get("mode")
     lo,hi,value=(_whole(s.get(k)) for k in ("min","max","value"))
     step=1 if s.get("step") is None else _whole(s.get("step"))
-    if None in (lo,hi,value) or not 2<=lo<hi<=8 or not lo<=value<=hi or step!=1:
+    if mode=="observed-fixed-count":
+        if (any(type(s.get(k)) is not int for k in ("min","max","step","value")) or
+            None in (lo,hi,value) or not 3<=lo==value==hi<=8 or step!=1 or len(keys)!=2 or
+            s["key"]!=p["key"] or s["box"]!=p["box"] or s.get("label")!="Observed swatch count"):
+            return None
+    elif mode is not None or len(keys)!=3 or None in (lo,hi,value) or not 2<=lo<hi<=8 or not lo<=value<=hi or step!=1:
         return None
     entries=p.get("entries")
     if not isinstance(entries,list) or len(entries)!=value:
@@ -96,7 +101,7 @@ def _colors(state):
 
 def _identity(state):
     g,s=state["generate"],state["size"]
-    return (state["key"],state["stamp"],g["key"],g.get("label"),s["key"],s.get("label"),s["min"],s["max"],s["step"])
+    return (state["key"],state["stamp"],g["key"],g.get("label"),s["key"],s.get("label"),s["min"],s["max"],s["step"],s.get("mode"))
 
 
 def _candidates(page,state):
@@ -104,7 +109,7 @@ def _candidates(page,state):
         return dict(i=i,id=control["key"],paletteKey=state["key"],palettePhase=phase,
                     tag=TAG,type=TAG,label=label,box=control["box"],form=False)
     result=[row(58000,PROBES[0],state["generate"],"Generate palette")]
-    if LINEAGE.get(page)==(page.url,_identity(state),_colors(state)):
+    if state["size"].get("mode") is None and LINEAGE.get(page)==(page.url,_identity(state),_colors(state)):
         result.append(row(58001,PROBES[1],state["size"],"Resize palette"))
     return result
 
@@ -177,7 +182,10 @@ def perform(page,row,probe,control=False):
     if not control and not is_resize:
         if sum(a!=b for a,b in zip(pre,post))<2 or set(pre)==set(post):
             raise Rejected("palette_generation_not_observed")
-        LINEAGE[page]=(url,original,post)
+        if before["size"].get("mode") is None:
+            LINEAGE[page]=(url,original,post)
+        else:
+            LINEAGE.pop(page,None)
     x,y,w,h=current["box"]
     return dict(op=OP,key=before["key"],phase=probe,probe=probe,control=control,sameDocument=True,
                 beforeCount=old,afterCount=after["size"]["value"],wantedCount=wanted,at=at,

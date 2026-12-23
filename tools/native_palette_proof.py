@@ -37,7 +37,12 @@ def _record(records,key):
         not isinstance(gen.get('key'),str) or not KEY.fullmatch(gen['key']) or not M._rect(gen.get('box')) or
         not isinstance(gen.get('label'),str) or not 1<=len(gen['label'])<=75 or not _size(size) or size['value']!=len(es) or
         not isinstance(size.get('label'),str) or not 1<=len(size['label'])<=75 or gen['key']==size['key']):return None
-    keys=set((gen['key'],size['key'])); actual=[]; places=[]
+    fixed=size.get('mode')=='observed-fixed-count'
+    if (gen['key']==key or (fixed and (size['key']!=key or M._rect(size['box'])!=box or
+            size.get('label')!='Observed swatch count' or not 3<=size['value']<=8 or
+            size['min']!=size['max'] or size['step']!=1)) or
+            (not fixed and ('mode' in size or size['key']==key or size['min']==size['max']))):return None
+    keys={key,gen['key'],size['key']}; actual=[]; places=[]
     for e in es:
         if not isinstance(e,dict):return None
         k=e.get('key'); text=e.get('hex'); rgb=e.get('rgb')
@@ -46,7 +51,7 @@ def _record(records,key):
             not isinstance(rgb,(tuple,list)) or len(rgb)!=3 or any(type(n) is not int or not 0<=n<=255 for n in rgb) or
             text[1:].lower()!=''.join('%02x'%q for q in rgb) or not all((b,sb,lb)) or
             not M._inside(box,b) or not M._inside(b,sb) or not M._inside(b,lb) or min(sb[2:])<12 or
-            any(M._overlaps(b,q) for q in places) or any(M._overlaps(b,M._rect(q['box'])) for q in (gen,size))):return None
+            any(M._overlaps(b,q) for q in places) or any(M._overlaps(b,M._rect(q['box'])) for q in ((gen,) if fixed else (gen,size)))):return None
         keys.add(k);places.append(b);actual.append(text.lower())
     if len(set(actual))<2:return None
     return x
@@ -159,6 +164,27 @@ def _literal_glyphs(frames,records,min_count=2):
     return count>=min_count
 
 
+def _whole_palette(record,other,records,other_records,runs):
+    # Random palettes need not have the same RGB across sessions. Each label
+    # and its adjacent colour must be real in both independent recordings.
+    for target,history,run in zip((record,other),(records,other_records),runs):
+        entries=target['entries']
+        if not 3<=len(entries)<=12 or len(set(_colors(target)))!=len(entries):return {}
+        if any(M._overlaps(M._rect(e['sampleBox']),M._rect(e['labelBox'])) for e in entries):return {}
+        frames=_frames(run)
+        if not frames or not _literal_glyphs(frames,history,min_count=len(entries)):return {}
+    es=record['entries']
+    colors=[e['sampleBox'] for e in es];labels=[e['labelBox'] for e in es]
+    def span(rects):
+        l=min(r[0] for r in rects);t=min(r[1] for r in rects)
+        r=max(r[0]+r[2] for r in rects);b=max(r[1]+r[3] for r in rects)
+        return [l,t,r-l,b-t]
+    if M._overlaps(span(colors),span(labels)):return {}
+    return dict(colorROI=M._roi(colors),allNativeHexLabelsIndependentlyPainted=True,
+                swatchWitnesses=[dict(hex=e['hex'].lower(),colorROI=M._roi([e['sampleBox']]),
+                                      labelROI=M._roi([e['labelBox']])) for e in es])
+
+
 def _visual_change(frames,records,probe):
     a,b,c=frames
     start,_,end=records
@@ -239,6 +265,8 @@ def verify(negative,one,two,plan,prior=None):
                beforeCount=a['size']['value'],count=b['size']['value'],
                sourceStamp=a['stamp'],literalText=False,observedNativeColors=list(_colors(b)),
                resultROI=roi,labelROI=label,persistenceProved=False)
+        if op==GENERATE:
+            s.update(_whole_palette(b,d,pos[0][0],pos[1][0],(one,two)))
         message='New native colors generated' if op==GENERATE else 'Native palette resized to '+str(s['count'])+' swatches'
         n=min(score,second)
         return dict(surface=s,matched=[message],visibleResult=message,resultIsLiteralText=False,

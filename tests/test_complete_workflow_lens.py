@@ -1,3 +1,4 @@
+from copy import deepcopy
 import unittest
 from PIL import Image, ImageChops, ImageDraw
 
@@ -70,3 +71,28 @@ class Outcome(unittest.TestCase):
             lens.opening(clip,dict(row,controlROI=[.5,.5,.1,.1]),plan,0)
         self.assertEqual(lens.signoff(plan,0,'Studio')[1]['layers'],[])
         self.assertIsNone(lens.signoff(plan,0,'https://external.invalid'))
+
+    def test_scope_bound_terminal_witnesses_are_mapped_and_cannot_be_dropped(self):
+        first=[.70,.43,.13,.08];second=[.72,.58,.12,.07]
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
+                 sourceFrames=[2,7],resultROI=[.95,.5,.1,.14],identityVerified=True,
+                 verifiedIdentityROI=lens._union_roi(first,second),
+                 singleNativeWitnesses=[dict(role='source-label',roi=first,literalText=True,value='Words'),
+                                        dict(role='second-glyph',roi=second,literalText=True,value='47')])
+        clip=Clip(deepcopy(row))
+        p=lens.select(row,clip)
+        self.assertIsNotNone(p)
+        _,result=lens.frame(clip,row,p,1)
+        self.assertEqual(set(result['witnessLayers']),{'source-label','second-glyph'})
+        for fact in row['singleNativeWitnesses']:
+            m=result['witnessLayers'][fact['role']]
+            self.assertEqual((m['sourceFrame'],m['opacity'],m['sourceResultROI'],m['value']),
+                             (7,1.,fact['roi'],fact['value']))
+        with self.assertRaises(ValueError):
+            lens.frame(clip,row,dict(p,identityROI=None),1)
+        changed=deepcopy(row)
+        changed['singleNativeWitnesses'][0]['value']='Fake'
+        self.assertIsNone(lens.select(changed,clip))
+        changed=deepcopy(row)
+        changed['verifiedIdentityROI']=first
+        self.assertIsNone(lens.select(changed,Clip(deepcopy(changed))))

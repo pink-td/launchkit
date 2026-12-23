@@ -366,6 +366,20 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 raise ValueError('The ending must retain the authentic verified result')
             q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
             q['verificationRole']='single-complete-workflow-original-result';native_checks.append(q)
+            for ordinal,w in enumerate(rows[0].get('singleNativeWitnesses',[]),1):
+                role=w['role'];layer=(m.get('witnessLayers') or {}).get(role)
+                if not layer or layer.get('literalText') is not w['literalText'] or layer.get('value')!=w['value']:
+                    raise ValueError('The ending lost a required original outcome label or value')
+                ref=dict(rows[0],resultROI=w['roi'],after=w['value'],resultKind='native-'+role,
+                         resultIsLiteralText=w['literalText'])
+                if role in ('palette-native-colors','palette-labels'):
+                    is_color=role=='palette-native-colors'
+                    ref['requiredNativeSubregions']=[dict(roi=a['colorROI' if is_color else 'labelROI'],
+                                                          kind='color' if is_color else 'label',hex=a['hex'])
+                                                     for a in rows[0]['surface']['swatchWitnesses']]
+                check=capture_layer(work,clips[0],layer,ref,frame_count,num,ordinal)
+                check['verificationRole']='single-native-'+role
+                native_checks.append(check)
         if s['role']=='hook' and m.get('kind')=='native-default-result-preview' and k==min(round(s['frames']*.64),round(FPS*1.1)):
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
