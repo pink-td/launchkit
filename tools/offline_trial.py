@@ -147,6 +147,7 @@ class ScriptRefs(HTMLParser):
 class Snapshot:
     def __init__(self, f, repo, rev):
         self.z = zipfile.ZipFile(f)
+        self.repo = repo
         self.files = {}
         self.virtual = {}
         self.generated = {}
@@ -201,7 +202,22 @@ class Snapshot:
 
     def entry_triage(self):
         from tools.entry_gate import scan
-        if self._entry_triage is None:self._entry_triage=scan(self)
+        if self._entry_triage is None:
+            table=scan(self)
+            if not table["automatic"]:
+                docs=[n for n,i in self.files.items() if n.casefold() in ("readme.md","readme.markdown") and i.file_size<=64000]
+                manual=[r["path"] for r in table["rows"] if r["allow"]=="manual-only" and
+                        r["reason"]=="example_not_selected_automatically"]
+                if len(docs)==1 and "docs/index.html" in manual:
+                    from tools.documented_browser_entry import recognize
+                    evidence=recognize(self.repo,self.raw(docs[0]),manual,
+                                       lambda n:self.raw(n) if n in self.files and self.files[n].file_size<=330000 else None)
+                    for row in table["rows"]:
+                        if row["path"] in evidence and row["path"] in manual:
+                            row.update(kind="documented-browser-workspace",allow="automatic",reason=None,
+                                       entryEvidence=evidence[row["path"]])
+                    table["automatic"]=sum(r["allow"]=="automatic" for r in table["rows"])
+            self._entry_triage=table
         return self._entry_triage
 
     def entry_record(self, path):
