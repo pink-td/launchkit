@@ -200,7 +200,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase"):
         if spec.get(name) and row.get(name) != spec[name]:
             return False
     return True
@@ -228,6 +228,11 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="timer_transport":
+        from tools.native_timer_proof import TAG,PROBES
+        allowed=(tag==typ==TAG and probe in PROBES and probe==row.get("timerPhase")
+            and bool(spec.get("timerKey")) and type(spec.get("timerSlot")) is int
+            and all(row.get(k)==spec.get(k) for k in ("timerKey","timerSlot","timerPhase")))
     elif op=="board_play":
         allowed=(bool(spec.get("boardKey")) and all(row.get(k)==spec.get(k) for k in ("boardKey","boardSlot","boardPhase"))
                  and tag=="native-board-cell" and probe in ("board:reveal","board:turn") and probe==row.get("boardPhase"))
@@ -280,10 +285,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001)) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -302,7 +307,10 @@ def one_group(page, specs, negative=False, need_frames=True):
     actions = []
     live = []
     native_drop=None
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play") for s in specs))
+    temporal=any(s["op"]=="timer_transport" for s in specs)
+    if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
+        raise Stop("action","timer_requires_single_native_transport")
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -328,12 +336,12 @@ def one_group(page, specs, negative=False, need_frames=True):
                 frames.append(shot(page))
             live.append({"row": row, "op": s["op"], "value": s["probe"]})
         page.mouse.move(2, 2)
-        page.wait_for_timeout(980 if any(s["op"]=="board_play" and s["probe"]=="board:turn" for s in specs) else 385)
+        page.wait_for_timeout(1150 if temporal else 980 if any(s["op"]=="board_play" and s["probe"]=="board:turn" for s in specs) else 385)
         now = gate.observed(page)
         surfaces.append(gate.surface_samples(page))
         if need_frames:
             frames.append(shot(page))
-        page.wait_for_timeout(410)
+        page.wait_for_timeout(1200 if temporal else 410)
         final = gate.observed(page)
         surfaces.append(gate.surface_samples(page))
         if need_frames:
@@ -355,6 +363,9 @@ def shows(run, index, milestone):
     surface = milestone.get("surface")
     if not surface:
         return milestone["text"] in outcome_text(run, index)
+    if surface.get('kind')=='native-timer':
+        from tools.native_timer_proof import shows as timer_shows
+        return timer_shows(run,index,surface)
     if surface.get('kind')=='ink-canvas':
         from tools.ink_surface import state_matches
         return state_matches(run['surfaces'][index],surface)
@@ -391,6 +402,9 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-timer" in ((surface or {}).get("kind"),old.get("kind")):
+            from tools.native_timer_proof import linked as same_timer
+            return "same_native_clock_started_advanced_then_held" if same_timer(run,old,surface) else None
         if ((surface or {}).get("kind")=="ink-canvas" or old.get("kind")=="ink-canvas"):
             if ((surface or {}).get("kind")==old.get("kind")=="ink-canvas"
                     and old.get("key")==surface.get("key") and old.get("inkPath")!=surface.get("inkPath") and shows(run,0,prior)):
@@ -503,6 +517,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-timer" and len(plan)==1
+                and last["op"]=="timer_transport" and last["probe"]=="timer:pause"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
         if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
         if ((prefix[-1].get("surface") or {}).get("kind")=="ink-canvas" and len(plan)==1
@@ -689,6 +705,10 @@ def emit(out, steps, native, report):
         region = control_roi(a["plan"][-1]["row"])
         control = image_write(out / ("control-step%02d.jpg" % i), m["control"]["frames"][-1][1])
         replay = image_write(out / ("replay-step%02d.jpg" % i), m["replica"])
+        temporal=(m.get("surface") or {}).get("kind")=="native-timer"
+        timer_observations=([next(v['display'] for v in group
+                                  if v.get('kind')=='native-timer' and v.get('key')==m['surface']['key'])
+                             for group in a["surfaces"]] if temporal else [])
         report["steps"].append({
             "id": i, "demoInputs": [gate.local_samples.dataset(act["probe"])["identity"] for act in a["actions"] if act["op"] in gate.SAMPLE_OPS], "actions": [{k:v for k,v in a1.items() if k != "at"} | {"atSec": sec(a1["at"])}
                                   for a1 in a["actions"]],
@@ -699,6 +719,8 @@ def emit(out, steps, native, report):
             "visibleBefore": before_value(a,m["roi"]) if not m.get("surface") else (m["surface"].get("before") or {}).get("value") if m["surface"].get("kind")=="native-field" else None, "visibleResult": m["text"], "resultKind": (m.get("surface") or {}).get("kind","native-text"),
             "resultIsLiteralText": not bool(m.get("surface")) or (m.get("surface") or {}).get("literalText") is True, "surface": m.get("surface"), "pixels": m["pixels"], "linkage": m["linkage"],
             "rawCDPFrames": sum(begin < t < end and k == "cdp" for t, _, k in frames),
+            **({"nativeClockObserved":timer_observations,
+                "clockClaimBasis":"three same-session original digit regions and an independent time-based hover control"} if temporal else {}),
             "proof": {"independentReplays": 2, "negativeHoverFocusDidNotProduceResult": True,
                       "controlFrame": control, "replayFrame": replay, "routing": m["routing"], "separateReopenWitnesses":sum(bool(v) for v in m.get("inventoryRetainedPair",[])) if (m.get("surface") or {}).get("kind")=="inventory" else sum(bool(v) for v in m.get("retainedPair",[])),
                         "separateLiveReplayMatchedContinuousTake":True, "separateCounterfactualProbes":sum(bool(v) for v in m.get("alternatePair",[])) if (m.get("surface") or {}).get("kind")=="native-field" else 0},

@@ -559,14 +559,26 @@ def available_controls(page):
         peers=[x for x in editors if isinstance(x.get("box"),list) and len(x["box"])==4 and
                max(abs(a-b) for a,b in zip(x["box"],row["box"]))<=2]
         if len(peers)==1:row["markupId"]=peers[0]["id"]
-    return rows+pickers+ink+drops+boards
+    from tools.native_timer_proof import candidate_rows as timer_rows
+    timers=timer_rows(page)
+    # Let the time-based proof own these controls rather than accepting any
+    # ordinary click as evidence that the clock changed or was paused.
+    if timers:
+        rows=[r for r in rows if not any(
+            r.get('label','').casefold()==t['label'].casefold()
+            and max(abs(a-b) for a,b in zip(r['box'],t['box']))<=2 for t in timers)]
+    return rows+pickers+ink+drops+boards+timers
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
 def hover_action(page,row,el,op,value):
+    if op=="timer_transport":
+        from tools import native_timer_proof as T
+        try:return T.hover(page,row,value)
+        except T.TimerRejected:raise Rejection("action","native_timer_target_changed") from None
     if op=="board_play":
         from tools import native_board_proof as B
         try:return B.hover(page,row,value)
@@ -584,6 +596,10 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="timer_transport":
+        from tools import native_timer_proof as T
+        try:return T.apply(page,row,probe)
+        except T.TimerRejected:raise Rejection("action","native_timer_target_changed") from None
     if op=="board_play":
         from tools import native_board_proof as B
         try:return B.apply(page,row,probe)
@@ -617,9 +633,14 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[]
+    ink=[];markups=[];boards=[];timers=[]
     for c in rows:
         if c.get("form"):continue
+        if c.get("timerKey"):
+            value=c.get("timerPhase")
+            if value in ("timer:start","timer:pause"):
+                timers.append([{"row":c,"op":"timer_transport","value":value}])
+            continue
         if c.get("boardKey"):
             value=c.get("boardPhase")
             if value in ("board:reveal","board:turn"):boards.append([{"row":c,"op":"board_play","value":value}])
@@ -680,13 +701,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -786,9 +807,15 @@ def surface_samples(page):
         except ImportError:board=None
         else:board=board_observe(page)
         if isinstance(board,dict):items.append(board)
+        from tools.native_timer_proof import observe as timer_observe
+        timer=timer_observe(page)
+        if isinstance(timer,dict):items.append(timer)
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None):
+    if any(s.get("op")=="timer_transport" for s in plan):
+        from tools.native_timer_proof import verify as timer_verify
+        return timer_verify(negative,one,two,plan)
     if inventory_actions(plan):
         from tools.inventory_native_proof import verify as prove_inventory
         intent=inventory_intent(plan)
@@ -1077,7 +1104,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play") for p in plan))
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1092,6 +1119,8 @@ def observe(browser, snapshot, entry, plan, mode):
                     authorize_form_step(page,live,p["op"],p["value"])
                 if p["op"]=="fill_markup" and (not c.get("markupId") or c.get("markupId")!=live.get("markupId")):
                     raise Rejection("action","markup_editor_identity_changed")
+                if p["op"]=="timer_transport" and any(live.get(k)!=c.get(k) for k in ("timerKey","timerSlot","timerPhase")):
+                    raise Rejection("action","native_timer_identity_changed")
                 if p["op"]=="board_play" and any(live.get(k)!=c.get(k) for k in ("boardKey","boardSlot","boardPhase")):
                     raise Rejection("action","native_board_identity_changed")
                 if p["op"]=="drop_markup" and (not c.get("dropKey") or c["dropKey"]!=live.get("dropKey")):
@@ -1109,11 +1138,12 @@ def observe(browser, snapshot, entry, plan, mode):
             page.mouse.move(2, 2)
             # Give a documented board animation/move-settle window the same time
             # in both positive and negative sessions. No state is skipped.
-            page.wait_for_timeout(980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
+            temporal=any(p["op"]=="timer_transport" for p in plan)
+            page.wait_for_timeout(1150 if temporal else 980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             snap()
-            page.wait_for_timeout(420)
+            page.wait_for_timeout(1200 if temporal else 420)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             snap()
@@ -1287,6 +1317,9 @@ def handle_browser(args, out, snapshot, report):
                     update(e.stage, e.reason)
                     continue
                 discovered=found.pop('discoveredRoutes',[]); visible=found.pop('available'); schedule=discovered+plans(visible);group['guidedLocalRoutes']=len(discovered)
+                # Pause is only a meaningful experiment after independently
+                # establishing a running clock; never seed it from an idle page.
+                schedule=[p for p in schedule if not any(s['op']=='timer_transport' and s['value']=='timer:pause' for s in p)]
                 group.update(found, stage="action", eligiblePlans=len(schedule))
                 update("action", "no_supported_safe_native_action")
                 priority=[]
@@ -1296,7 +1329,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:
