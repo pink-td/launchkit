@@ -230,7 +230,9 @@ def render(work,folder,j,intent,rows,tool,min_free):
     director=Director(j,intent,clips,rows,primary,secondary)
     native_checks=[]
     segments[0]['text']=director.hook
-    if director.readout_design:
+    if director.readout_question:
+        segments[0].update(row=0,text='Change one input. What happens to the result?')
+    elif director.readout_design:
         segments[0].update(row=0,text='Original workspace before the first recorded example')
     elif director.palette_design:
         segments[0].update(row=0,text='Original palette workspace before generating colors')
@@ -252,6 +254,15 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 named=dict(rows[i],resultROI=label,after='',resultKind='native-readout-associated-label',resultIsLiteralText=False)
                 q=capture_reference(work,clips[i],director.last_map,named,frame_count,num,identity=True)
                 q["verificationRole"]=f'readout-original-action-label-{i+1}';native_checks.append(q)
+                secondary=director.readout_design.get("secondary")
+                if secondary and k==round(s['frames']*.94):
+                    verb,metric,metric_label=secondary[i]
+                    for kind,detail,value in (("value",metric,verb),("label",metric_label,"")):
+                        row=dict(rows[i],resultROI=detail,after=value,resultKind="native-characters-"+kind,
+                                 resultIsLiteralText=kind=="value")
+                        q=capture_reference(work,clips[i],director.last_map,row,frame_count,num,
+                                            referenceSlot="metric-characters-"+kind)
+                        q["verificationRole"]=f"secondary-metric-action-{i+1}-{kind}";native_checks.append(q)
             identity=((director.art or {}).get("journey") or {}).get("identityROI")
             if identity and s["role"]=="result" and s["row"]==len(rows)-1 and k==round(s["frames"]*.94):
                 full=dict(rows[-1],resultROI=identity,resultKind="same-named-object-row",resultIsLiteralText=False)
@@ -275,6 +286,21 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 target=dict(target,resultROI=roi,after='',resultKind='native-readout-pre-action',resultIsLiteralText=False)
             q=capture_layer(work,source,layers[0],target,frame_count,num,0)
             q['verificationRole']='readout-original-before' if side else 'readout-original-result';native_checks.append(q)
+            if side and director.readout_question:
+                if m.get("mode")!=director.readout_question["mode"]:
+                    raise ValueError("Native question lost its scoped original opening")
+                for ordinal,key,region in ((1,"controlLayer","controlROI"),(2,"labelLayer","labelROI")):
+                    layer=m.get(key)
+                    if (not layer or layer.get("row")!=0 or layer.get("sourceFrame")!=native_index or
+                            tuple(layer.get("targetRect",()))!=tuple(layers[0]["targetRect"])):
+                        raise ValueError("Native question lost a grounded region mapping")
+                    # The authored caption lives strictly outside the certified photograph.
+                    cap=m.get("captionRect"); x,y,w,h=layer["targetRect"]
+                    if not cap or cap[1]<y+h:raise ValueError("Editorial text intersected the native work area")
+                    tile=dict(target,resultROI=director.readout_question[region],after='',
+                              resultKind='native-before-'+region,resultIsLiteralText=False)
+                    q=capture_layer(work,source,layer,tile,frame_count,num,ordinal)
+                    q['verificationRole']='readout-question-original-'+key;native_checks.append(q)
             if not side:
                 label=m.get('labelLayer') or m.get('identityLayer')
                 label_roi=director.readout_design["labelROIs"][i]
@@ -283,6 +309,17 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 named=dict(target,resultROI=label_roi,after='',resultKind='native-readout-associated-label',resultIsLiteralText=False)
                 q=capture_layer(work,source,label,named,frame_count,num,1)
                 q['verificationRole']='readout-original-end-label';native_checks.append(q)
+                secondary=director.readout_design.get("secondary")
+                if secondary:
+                    verb,metric,metric_label=secondary[1]
+                    for ordinal,key,region,sample,kind in ((2,"secondaryValueLayer",metric,verb,"value"),
+                                                               (3,"secondaryLabelLayer",metric_label,"","label")):
+                        witness=m.get(key)
+                        if not witness or witness.get("row")!=1:raise ValueError("Secondary original statistic left the ending")
+                        row=dict(target,resultROI=region,after=sample,resultKind="native-characters-"+kind,
+                                 resultIsLiteralText=kind=="value")
+                        q=capture_layer(work,source,witness,row,frame_count,num,ordinal)
+                        q["verificationRole"]="secondary-metric-ending-"+kind;native_checks.append(q)
         if director.palette_design and s['role'] in ('hook','end') and k in (round(s['frames']*.24),round(s['frames']*.84)):
             from backend.cinema.frame_check import capture_layer
             from types import SimpleNamespace

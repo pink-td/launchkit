@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image,ImageFilter
 from backend.cinema.reel_render import W,H
 
-def capture_reference(work,clip,lens,row,frame,scene,*,identity=False):
+def capture_reference(work,clip,lens,row,frame,scene,*,identity=False,referenceSlot=None):
     position,(x,y,sw,sh)=lens
     src,idx=clip.get(position)
     roi=row['resultROI'];pw,ph=src.size
@@ -20,7 +20,11 @@ def capture_reference(work,clip,lens,row,frame,scene,*,identity=False):
     # the editorial camera but has no overlays or composited text.
     ref=src.transform((W,H),Image.Transform.EXTENT,(x,y,x+sw,y+sh),
                       resample=Image.Resampling.BICUBIC,fillcolor=src.getpixel((pw-3,ph-3))).crop((L,T,R,B))
-    path=work/(f"identity-proof-{frame}.png" if identity else f"raw-proof-{frame}.png");ref.save(path)
+    if referenceSlot is not None and referenceSlot not in ("metric-characters-value","metric-characters-label"):
+        raise ValueError("Unsupported original camera witness slot")
+    path=work/(f"{referenceSlot}-{frame}.png" if referenceSlot else
+               f"identity-proof-{frame}.png" if identity else f"raw-proof-{frame}.png")
+    ref.save(path)
     return dict(frame=frame,scene=scene,sourceIndex=idx,sourceFile=row['file'],sourceSha256=row['hash'],screenROI=[L,T,R-L,B-T],
                 sourceROI=roi,nativeMedium=row.get('resultKind','native-text'),literalText=row.get('resultIsLiteralText',True),visibleResult=row.get('after','')[:150],ref=path.name)
 

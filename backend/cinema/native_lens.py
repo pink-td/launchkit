@@ -112,12 +112,16 @@ class Director:
         self.palette_design=native_palette(rows,clips) if self.native else None
         from backend.cinema.readout_lens import select as native_readout
         self.readout_design=native_readout(rows,clips) if self.native else None
+        self.readout_question=None
+        if self.readout_design:
+            from backend.cinema.readout_question import select as question
+            self.readout_question=question(clips[0],rows[0],self.readout_design["labelROIs"][0])
         if self.palette_design or self.readout_design:self.compare=None
         self.default_hook=None
         if self.palette_design:
             self.art["openingStyle"]="native-palette-context-before-generation"
         elif self.readout_design:
-            self.art["openingStyle"]="native-readout-context-before-adjustment"
+            self.art["openingStyle"]="native-readout-causal-question" if self.readout_question else "native-readout-context-before-adjustment"
         elif self.single_ending:
             self.art["openingStyle"]="original-native-workspace-into-action"
         elif self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
@@ -143,7 +147,10 @@ class Director:
         self.map_overlay=None
         if self.readout_design and role in ('hook','end'):
             from backend.cinema.readout_lens import opening,ending
-            if role=='hook':
+            if role=='hook' and self.readout_question:
+                from backend.cinema.readout_question import opening as question
+                visual,self.map_overlay=question(self.clips[0],self.rows[0],self.readout_question,min(1.,k/59.))
+            elif role=='hook':
                 visual,self.map_overlay=opening(self.clips,self.rows,self.readout_design,u)
             else:
                 visual,self.map_overlay=ending(self.clips,self.rows,self.readout_design,u,product=self.product)
@@ -332,6 +339,7 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,readoutOpening=(self.readout_question or {}).get("mode"),
+           metricSecondary=bool((self.readout_design or {}).get("secondary")),hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

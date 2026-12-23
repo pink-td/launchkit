@@ -120,6 +120,22 @@ def _legible_native_region(image,roi):
     return sum(hist[:112])>=floor and sum(hist[162:])>=floor
 
 
+def _counter_pair(row,clip):
+    s=row.get('surface') or {}
+    raw=getattr(clip,'row',{}).get('surface') or {}
+    if s.get('kind')!='native-text-metrics' or s!=raw or s.get('proofKind')!='native-word-and-character-glyphs':
+        return None
+    counts,raw_result,raw_label=(s.get(k) for k in ('metricValues','metricROIs','metricLabelROIs'))
+    if not all(isinstance(x,dict) and set(x)=={'words','characters'} for x in (counts,raw_result,raw_label)):
+        return None
+    value=counts['characters'];value_roi=_safe_roi(raw_result['characters']);label_roi=_safe_roi(raw_label['characters'])
+    if (not isinstance(value,str) or not re.fullmatch(r'[0-9]{1,3}',value) or not value_roi or not label_roi or
+            _safe_roi(raw_result['words'])!=_safe_roi(row['resultROI']) or
+            _overlap(value_roi,label_roi)>.03 or _overlap(_safe_roi(raw_result['words']),value_roi)>.03):
+        return None
+    return value,value_roi,label_roi
+
+
 def select(rows,clips):
     basis=_basis(rows,clips)
     if not basis:return None
@@ -135,14 +151,23 @@ def select(rows,clips):
             return None
         labels=tuple(x[2][3] for x in basis)
         results=tuple(x[3] for x in basis)
-        joints=tuple(_union_roi(_union_roi(x[3],x[2][4]),x[2][3]) for x in basis)
+        extras=tuple(_counter_pair(row,clip) for row,clip in zip(rows,clips))
+        joined=tuple(_union_roi(_union_roi(x[3],x[2][4]),x[2][3]) for x in basis)
+        if all(extras):
+            earlier,_=clips[0].get(1)
+            if (extras[0][0]!=extras[1][0] and
+                    all(_legible_native_region(v,q) for v,e in zip((earlier,end),extras) for q in e[1:])):
+                joined=tuple(_union_roi(_union_roi(primary,e[1]),e[2]) for primary,e in zip(joined,extras))
+            else:extras=()
+        else:extras=()
+        joints=joined
         if not (_legible_native_region(first,labels[0]) and _legible_native_region(prior,labels[1])
                 and _legible_native_region(end,labels[1]) and _legible_native_region(end,results[1])):
             return None
         placement=workflow._placement(end.size,results[1],joints[1])
         if not placement:return None
         return dict(kind=KIND,basis=basis,opening=op,referenceSize=end.size,
-                    labelROIs=labels,resultROIs=results,jointROIs=joints,placement=placement,
+                    labelROIs=labels,resultROIs=results,jointROIs=joints,secondary=extras,placement=placement,
                     endingMatte=workflow._palette(end,joints[1]),holdSec=HOLD_SEC)
     except (ArithmeticError,TypeError,ValueError,OSError,KeyError):
         return None
@@ -167,6 +192,11 @@ def ending(clips,rows,plan,u,product=''):
         raise ValueError('native readout terminal frame changed')
     label=state[3]
     joined=_union_roi(_union_roi(result,state[4]),label)
+    secondary=plan.get('secondary') or ()
+    if secondary:
+        if secondary[1]!=_counter_pair(rows[1],clips[1]):raise ValueError('secondary native statistic changed')
+        joined=_union_roi(_union_roi(joined,secondary[1][1]),secondary[1][2])
+    if joined!=plan['jointROIs'][1]:raise ValueError('native readout final joint geometry changed')
     placement=workflow._placement(image.size,result,joined)
     if not placement or placement!=plan.get('placement'):
         raise ValueError('native readout crop changed')
@@ -176,6 +206,12 @@ def ending(clips,rows,plan,u,product=''):
     joint_layer=_record(image,1,rows[1],fr,crop,rect,1.,result=joined)
     if not all(x['resultROI'] for x in (value_layer,label_layer,joint_layer)):
         raise ValueError('native readout label or value left the image')
+    second_layers={}
+    if secondary:
+        for index,key in ((1,'secondaryValueLayer'),(2,'secondaryLabelLayer')):
+            exact=secondary[1][index];layer=_record(image,1,rows[1],fr,crop,rect,1.,result=exact)
+            if not layer.get('resultROI'):raise ValueError('secondary native statistic left the image')
+            second_layers[key]=layer
     base=workflow._ground(plan['endingMatte']).copy()
     x,y,w,h=rect
     base.paste(_view(image,crop,rect),(x,y))
@@ -185,4 +221,4 @@ def ending(clips,rows,plan,u,product=''):
         ImageDraw.Draw(base).text((x+w//2,y+h+29),title,font=_font(26),fill=tone,anchor='mt')
     return base,dict(kind=ENDING,qualifiedForDecode=True,sourceRole='original-terminal-readout',
                     sourceFrame=fr,sourceResultROI=list(result),holdSec=HOLD_SEC,layers=[value_layer],
-                    labelLayer=label_layer,identityLayer=label_layer,jointLayer=joint_layer)
+                    labelLayer=label_layer,identityLayer=label_layer,jointLayer=joint_layer,**second_layers)
