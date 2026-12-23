@@ -1,0 +1,15 @@
+"""Eligibility, not an inferred product claim, for a scoped native result."""
+
+_NATIVE=frozenset((
+    'svg','canvas','list','native-field','inventory','markup-preview',
+    'ink-canvas','native-board','native-timer','native-raster',
+    'native-quiz','native-calendar','native-numeric-panel','native-dated-record',
+    'native-pixel-grid',
+))
+
+def bound(surface):
+    if not isinstance(surface,dict) or surface.get('kind') not in _NATIVE:return False
+    key=surface.get('key')
+    proof=surface.get('afterSig')
+    return (isinstance(key,str) and 0<len(key)<=200 and isinstance(proof,str) and
+            0<len(proof)<=200 and not any(ord(x)<32 for x in key+proof))

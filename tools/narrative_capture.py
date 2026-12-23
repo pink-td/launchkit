@@ -472,8 +472,8 @@ def outcome_text(run, when=-1):
 
 def shows(run, index, milestone):
     surface = milestone.get("surface")
-    if not surface:
-        return milestone["text"] in outcome_text(run, index)
+    from tools.business_outcome import bound
+    if not bound(surface):return False
     if surface.get('kind')=='native-raster':
         from tools.raster_scene_proof import shows as raster_shows
         return raster_shows(run,index,surface)
@@ -578,7 +578,8 @@ def continuity(run, prior, region, text, surface=None):
                 and shows(run,0,prior)):
             return "same_native_component_continues_prior_verified_state"
         return named_object_link(run,prior)
-    return linked(outcome_text(run,0),prior["roi"],region,text,prior["text"]) or named_object_link(run,prior)
+    # Proximity of novel text is not identity or continuity.
+    return None
 
 
 def reapply(page, milestones, frames=False, raster_state=None):
@@ -656,7 +657,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                                   quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                   calendar_prior=older if older.get("kind")=="native-calendar" else None,
                                   pixel_prior=older if older.get("kind")=="native-pixel-grid" else None)
-    if not observed:
+    from tools.business_outcome import bound
+    if not observed or not bound(observed.get("surface")):
         failure=gate.rejection_after_replay(*[dict(r,errors={"page_error":r.get("routing",{}).get("page_error",0)}) for r in (control,real,replay)])
         raise Stop("result", failure or "step_has_no_repeatable_non_echo_result_" + str(count))
     expected = set(required) if required is not None else set(observed["matched"])

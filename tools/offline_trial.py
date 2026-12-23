@@ -1125,8 +1125,12 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
     from backend.cinema.native_value_proof import verify_fields
     native,fn=verify_fields(negative,one,two,plan)
     if native:return native,int(fn)
-    checked,pixels=verify_text(negative,one,two,plan)
-    return checked,max(pixels,int(n),int(fn))
+    # Novel text and repeated pixel motion remain useful diagnostics, not
+    # evidence of a business outcome. This includes date-axis ticks, labels,
+    # title echoes, toasts and zoom. A structured verifier must bind the
+    # actual result before the normal capture path can promote a candidate.
+    _,pixels=verify_text(negative,one,two,plan)
+    return None,max(pixels,int(n),int(fn))
 def rejection_after_replay(negative,first,replay):
     """Distinguish reproducible app errors from merely unverified effects."""
     def page_errors(sample):
