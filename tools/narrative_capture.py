@@ -222,7 +222,8 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate"):
+        if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
             return False
     return True
@@ -260,6 +261,14 @@ def restore_step(page, spec):
         allowed=(tag==typ==TAG and probe in PROBES and probe==row.get("timerPhase")
             and bool(spec.get("timerKey")) and type(spec.get("timerSlot")) is int
             and all(row.get(k)==spec.get(k) for k in ("timerKey","timerSlot","timerPhase")))
+    elif op=="calendar_step":
+        keys=("calendarKey","calendarSlot","calendarPhase") if probe=="calendar:open" else ("calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate")
+        allowed=(tag==typ=="native-calendar-control" and bool(spec.get("calendarKey"))
+                 and probe in ("calendar:open","calendar:date","calendar:title","calendar:commit","calendar:day")
+                 and probe==row.get("calendarPhase")
+                 and all(row.get(k)==spec.get(k) for k in keys))
+        if allowed and probe=="calendar:open" and spec.get("calendarDate"):
+            row=dict(row,calendarDate=spec["calendarDate"],calendarDefaultDate=spec.get("calendarDefaultDate"))
     elif op=="quiz_step":
         allowed=(tag==typ=="native-quiz-control" and bool(spec.get("quizKey"))
                  and probe in ("quiz:start","quiz:choose","quiz:next")
@@ -317,10 +326,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -335,6 +344,16 @@ def one_group(page, specs, negative=False, need_frames=True):
     old = gate.observed(page)
     surfaces = [gate.surface_samples(page)]
     frames = [shot(page)] if need_frames else []
+    calendar_before=None
+    if any(s["op"]=="calendar_step" and s["probe"]=="calendar:commit" for s in specs):
+        from tools.native_calendar_scene import observe as calendar_observe
+        date=specs[-1].get("calendarDate")
+        if not isinstance(date,str) or not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}",date):
+            raise Stop("action","calendar_date_not_bound_before_open")
+        cal=calendar_observe(page,date)
+        if not isinstance(cal,dict) or cal.get("stage")!="grid":
+            raise Stop("action","native_calendar_before_state_missing")
+        calendar_before={"record":cal,"image":frames[0][1]} if frames else None
     began = time.monotonic()
     actions = []
     live = []
@@ -342,10 +361,12 @@ def one_group(page, specs, negative=False, need_frames=True):
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
+            if s["op"]=="calendar_step" and s["probe"]=="calendar:commit":
+                surfaces[0]=gate.surface_samples(page)
             act = time.monotonic()
             if negative and i == len(specs) - 1:
                 try:gate.hover_action(page,row,el,s["op"],s["probe"])
@@ -385,7 +406,8 @@ def one_group(page, specs, negative=False, need_frames=True):
         remote_form_attempt=end_form_watch()
     if remote_form_attempt:raise Stop("action","local_form_attempted_service_or_navigation")
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
-            "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster}
+            "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
+            "calendarBefore":calendar_before}
 
 
 def outcome_text(run, when=-1):
@@ -399,6 +421,9 @@ def shows(run, index, milestone):
     if surface.get('kind')=='native-raster':
         from tools.raster_scene_proof import shows as raster_shows
         return raster_shows(run,index,surface)
+    if surface.get('kind')=='native-calendar':
+        from tools.native_calendar_proof import shows as calendar_shows
+        return calendar_shows(run["surfaces"][index],surface)
     if surface.get('kind')=='native-quiz':
         from tools.native_quiz_proof import shows as quiz_shows
         return quiz_shows(run,index,surface)
@@ -444,6 +469,9 @@ def continuity(run, prior, region, text, surface=None):
         if "native-raster" in ((surface or {}).get("kind"),old.get("kind")):
             from tools.raster_scene_proof import linked as same_raster
             return "same_native_imported_image_changed_in_place" if same_raster(run,old,surface) else None
+        if "native-calendar" in ((surface or {}).get("kind"),old.get("kind")):
+            from tools.native_calendar_proof import linked as same_event
+            return "same_native_calendar_date_retained_event_for_readback" if same_event(old,surface) and shows(run,0,prior) else None
         if "native-quiz" in ((surface or {}).get("kind"),old.get("kind")):
             from tools.native_quiz_proof import linked as same_quiz
             return "same_public_quiz_advanced_to_a_distinct_native_question" if same_quiz(run,old,surface) else None
@@ -542,7 +570,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
     older=(prefix[-1].get("surface") or {}) if prefix else {}
     observed, count = gate.verify(control,real,replay,real["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None,
                                   raster_prior=older if older.get("kind")=="native-raster" else None,
-                                  quiz_prior=older if older.get("kind")=="native-quiz" else None)
+                                  quiz_prior=older if older.get("kind")=="native-quiz" else None,
+                                  calendar_prior=older if older.get("kind")=="native-calendar" else None)
     if not observed:
         raise Stop("result", "step_has_no_repeatable_non_echo_result_" + str(count))
     expected = set(required) if required is not None else set(observed["matched"])
@@ -589,6 +618,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
                 and last["op"]=="raster_scene" and last["probe"]=="raster:grayscale"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-timer" and len(plan)==1
                 and last["op"]=="timer_transport" and last["probe"]=="timer:pause"):return -10
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-calendar" and len(plan)==1
+                and last["op"]=="calendar_step" and last["probe"]=="calendar:day"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-quiz" and 2<=len(plan)<=3
                 and last["op"]=="quiz_step" and last["probe"]=="quiz:next"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
@@ -696,7 +727,8 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                                           dict(replica,retained=rb,alternate=ab,inventoryRetained=wb),
                                           actual["plan"],ink_prior=older if older.get("kind")=="ink-canvas" else None,
                                           raster_prior=older if older.get("kind")=="native-raster" else None,
-                                          quiz_prior=older if older.get("kind")=="native-quiz" else None)
+                                          quiz_prior=older if older.get("kind")=="native-quiz" else None,
+                                          calendar_prior=older if older.get("kind")=="native-calendar" else None)
                     if not check or m["text"] not in check["matched"]:
                         raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
                     layout = result_layout(actual,check,m["text"])

@@ -582,14 +582,20 @@ def available_controls(page):
         used_ids={q.get("id") for q in quizzes if q.get("id")}
         current_quiz=any(q.get("quizPhase")=="quiz:choose" for q in quizzes)
         rows=[r for r in rows if not (r.get("id") in used_ids or current_quiz and r.get("type")=="radio")]
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes
+    from tools.native_calendar_scene import candidate_rows as calendar_rows
+    calendars=calendar_rows(page)
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("imagePicker"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("imagePicker"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
 def hover_action(page,row,el,op,value):
+    if op=="calendar_step":
+        from tools import native_calendar_scene as C
+        try:return C.hover(page,row,value)
+        except (RuntimeError,ValueError):raise Rejection("action","native_calendar_control_not_available") from None
     if op=="quiz_step":
         from tools import native_quiz_proof as Q
         try:return Q.hover(page,row,value)
@@ -623,6 +629,10 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="calendar_step":
+        from tools import native_calendar_scene as C
+        try:return C.apply(page,row,probe)
+        except (RuntimeError,ValueError):raise Rejection("action","native_calendar_control_not_available") from None
     if op=="quiz_step":
         from tools import native_quiz_proof as Q
         try:return Q.apply(page,row,probe)
@@ -683,8 +693,10 @@ def plans(rows):
     ink=[];markups=[];boards=[];timers=[];rasters=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
+    from tools.native_calendar_scene import plans as calendar_plans
+    calendars=calendar_plans(rows)
     for c in rows:
-        if c.get("form") or c.get("quizKey"):continue
+        if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
         if c.get("rasterKey") and c.get("rasterRole") in ("import","grayscale"):
             rasters.append([{"row":c,"op":"raster_scene","value":"raster:"+c["rasterRole"]}])
             continue
@@ -753,13 +765,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -872,9 +884,17 @@ def surface_samples(page):
         if isinstance(quiz,dict):
             checked_quiz=json.dumps(quiz,ensure_ascii=False)
             if len(checked_quiz)<=14000 and not SECRET.search(checked_quiz):items.append(quiz)
+        from tools.native_calendar_scene import observe as observe_calendar
+        event=observe_calendar(page)
+        if isinstance(event,dict):
+            checked_event=json.dumps(event,ensure_ascii=False)
+            if len(checked_event)<=16000 and not SECRET.search(checked_event):items.append(event)
         return items
     except ImportError:return []
-def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None):
+def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None):
+    if any(s.get("op")=="calendar_step" for s in plan):
+        from tools.native_calendar_proof import verify as calendar_verify
+        return calendar_verify(negative,one,two,plan,prior=calendar_prior)
     if any(s.get("op")=="quiz_step" for s in plan):
         from tools.native_quiz_proof import verify as quiz_verify
         return quiz_verify(negative,one,two,plan,prior=quiz_prior)
@@ -947,7 +967,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-quiz':
+    if (proof or {}).get('kind')=='native-calendar':
+        from tools.native_calendar_proof import state_at
+    elif (proof or {}).get('kind')=='native-quiz':
         from tools.native_quiz_proof import state_at
     elif (proof or {}).get('kind')=='ink-canvas':
         from tools.ink_surface import state_at
@@ -1128,6 +1150,19 @@ def observe(browser, snapshot, entry, plan, mode):
         if mode == "inspect":
             if not available and not baseline:
                 raise Rejection("startup", "no_visible_document")
+            native_calendars=[r for r in available if r.get("calendarPhase")=="calendar:open"]
+            if len(native_calendars)==1:
+                # Exploration may open exactly one genuine local calendar form. No
+                # typing/commit occurs on this scout page or without a clean replay.
+                from tools import native_calendar_scene as calendar
+                end_watch=monitor_form_requests(page,True)
+                try:
+                    cal_plans=calendar.discover(page)
+                    observed(page)
+                except (ValueError,RuntimeError):cal_plans=[]
+                finally:remote_attempt=end_watch()
+                if remote_attempt:raise Rejection("action","calendar_form_exploration_attempted_navigation")
+                return {**details,"available":available,"discoveredRoutes":cal_plans,"errors":dict(errors),"visibleNodes":len(baseline)}
             from scene_route import discover,click_allowed
             groups=local_inventory_plans(page,available)
             root_forms=native_form_plans(page,available)
@@ -1166,6 +1201,16 @@ def observe(browser, snapshot, entry, plan, mode):
         visible = [baseline]
         surface_states=[surface_samples(page)]
         snap()
+        calendar_before=None
+        if any(p["op"]=="calendar_step" and p["value"]=="calendar:commit" for p in plan):
+            from tools.native_calendar_scene import observe as calendar_observe
+            date=plan[-1]["row"].get("calendarDate")
+            if not isinstance(date,str) or not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}",date):
+                raise Rejection("action","calendar_date_not_bound_before_open")
+            cal=calendar_observe(page,date)
+            if not isinstance(cal,dict) or cal.get("stage")!="grid":
+                raise Rejection("action","native_calendar_before_state_missing")
+            calendar_before={"record":cal,"image":frames[0][1]}
         if cdp is not None:
             try:
                 cdp.send("Page.startScreencast", {
@@ -1174,7 +1219,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None;native_raster=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step") for p in plan))
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1191,6 +1236,12 @@ def observe(browser, snapshot, entry, plan, mode):
                     raise Rejection("action","markup_editor_identity_changed")
                 if p["op"]=="raster_scene" and any(live.get(k)!=c.get(k) for k in ("rasterKey","rasterRole","pickerKey")):
                     raise Rejection("action","native_raster_surface_or_control_changed")
+                if p["op"]=="calendar_step":
+                    keys=("calendarKey","calendarSlot","calendarPhase") if p["value"]=="calendar:open" else ("calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate")
+                    if any(live.get(k)!=c.get(k) for k in keys):
+                        raise Rejection("action","native_calendar_identity_changed")
+                    if p["value"]=="calendar:open" and c.get("calendarDate"):
+                        live=dict(live,calendarDate=c["calendarDate"],calendarDefaultDate=c.get("calendarDefaultDate"))
                 if p["op"]=="quiz_step" and any(live.get(k)!=c.get(k) for k in ("quizKey","quizSlot","quizPhase")):
                     raise Rejection("action","native_quiz_identity_changed")
                 if p["op"]=="timer_transport" and any(live.get(k)!=c.get(k) for k in ("timerKey","timerSlot","timerPhase")):
@@ -1202,6 +1253,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 if c.get("collectionKey") or c.get("inventoryQuantity"):
                     live=authorize_inventory_step(page,live,p["op"],p["value"],c)
                 el = actual_locator(page,live)
+                if p["op"]=="calendar_step" and p["value"]=="calendar:commit":
+                    surface_states[0]=surface_samples(page)
                 if i == len(plan) - 1 and mode == "control":
                     hover_action(page,live,el,p["op"],p["value"])
                 else:
@@ -1236,7 +1289,8 @@ def observe(browser, snapshot, entry, plan, mode):
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster}
+                "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,
+                "calendarBefore":calendar_before}
     finally:
         ctx.close()
 
@@ -1396,7 +1450,8 @@ def handle_browser(args, out, snapshot, report):
                 # establishing a running clock; never seed it from an idle page.
                 schedule=[p for p in schedule if not any(s['op']=='timer_transport' and s['value']=='timer:pause' for s in p)]
                 schedule=[p for p in schedule if not any(s["op"]=="raster_scene" and s["value"]=="raster:grayscale" or
-                          s["op"]=="quiz_step" and s["value"]!="quiz:start" for s in p)]
+                          s["op"]=="quiz_step" and s["value"]!="quiz:start" or
+                          s["op"]=="calendar_step" and s["value"]=="calendar:day" for s in p)]
                 group.update(found, stage="action", eligiblePlans=len(schedule))
                 update("action", "no_supported_safe_native_action")
                 priority=[]
@@ -1406,7 +1461,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

@@ -111,6 +111,12 @@ def creative_premise(research,rows):
     if verified_clock(rows):
         return pack('real-clock-transport','Make room to focus.','Start the timer. Pause when you need to.',
                     ref(r'timer|focus|countdown|stopwatch|pomodoro'),[a['after'],b['after']])
+    if (a.get("resultKind")==b.get("resultKind")=="native-calendar" and
+        a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
+        a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig") and
+        a.get("surface",{}).get("phase")=="calendar:commit" and b.get("surface",{}).get("phase")=="calendar:day"):
+        return pack("native-calendar-event","Make a day for it.","Mark a date, then see the event right where it belongs.",
+                    ref(r"calendar|month|date|event"),[a["after"],b["after"]])
     if (a.get("resultKind")==b.get("resultKind")=="native-quiz" and
         a.get("surface",{}).get("key")==b.get("surface",{}).get("key") and
         a.get("surface",{}).get("afterSig")==b.get("surface",{}).get("beforeSig") and

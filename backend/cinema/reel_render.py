@@ -239,6 +239,17 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 raise ValueError('Raster opening must keep its genuine imported color region')
             q=capture_layer(work,clips[0],layers[0],rows[0],frame_count,num,0)
             q['verificationRole']='raster-opening-original-color';native_checks.append(q)
+        if s['role']=='hook' and m.get('kind')=='native-calendar-opening' and k==round(s['frames']*.75):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or len(layers)!=1:raise ValueError('Calendar opening must keep the authentic original day')
+            layer=layers[0]
+            if layer.get('row')!=0 or layer.get('sourceSample')!=0:raise ValueError('Calendar baseline must use the first recorded grid')
+            reference=dict(rows[0],resultROI=layer['sourceControlROI'],after='',resultIsLiteralText=False)
+            anchor=SimpleNamespace(get=lambda _position:clips[0].get(0))
+            q=capture_layer(work,anchor,layer,reference,frame_count,num,0)
+            q['verificationRole']='calendar-opening-original-day';native_checks.append(q)
         if s['role']=='hook' and m.get('kind')=='native-quiz-start' and k==round(s['frames']*.75):
             from backend.cinema.frame_check import capture_layer
             from types import SimpleNamespace
@@ -282,6 +293,13 @@ def render(work,folder,j,intent,rows,tool,min_free):
                             m.get('kind')!='native-quiz-question-comparison' or ri!=side):
                         raise ValueError('Quiz comparison must preserve both native question outcomes')
                     native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
+            if (director.compare or {}).get('kind')=='native-calendar-day':
+                head=m.get('headerLayer') or {}
+                if m.get('kind')!='native-calendar-day-comparison' or head.get('row')!=1:
+                    raise ValueError('Calendar comparison must keep the original date header beside the recorded title')
+                header_ref=dict(rows[1],resultROI=head['sourceResultROI'],after='',resultIsLiteralText=False)
+                header_check=capture_layer(work,clips[1],head,header_ref,frame_count,num,2)
+                header_check['verificationRole']='calendar-result-original-date-header';native_checks.append(header_check)
         if s['role']=='end' and (director.map_overlay or {}).get('kind')=='same-canvas-final-both-marks' and k in (round(s['frames']*.80),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_layer
             drawmap=director.map_overlay
