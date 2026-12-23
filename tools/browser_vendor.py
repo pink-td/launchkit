@@ -460,8 +460,9 @@ def _public(pkg,subpath,*,allow_cjs=False):
 class LockedBrowserPackages:
     """Preflight cache and offline module resolver. Every identifier is immutable input."""
 
-    def __init__(self,lock,root_manifest=None,*,allow_cjs=False):
+    def __init__(self,lock,root_manifest=None,*,allow_cjs=False,verify_esm_comments=None):
         self._allow_cjs=allow_cjs is True
+        self._verify_esm_comments=verify_esm_comments if callable(verify_esm_comments) else None
         if isinstance(lock,bytes):
             lock_raw=lock
         else:
@@ -575,7 +576,17 @@ class LockedBrowserPackages:
                               "ambiguous_or_commonjs_npm_output")
         try:data.decode("utf-8-sig")
         except UnicodeError:raise Unsupported("npm_module_utf8_required") from None
-        _check(b'\0' not in data and (proven=="npm_strict_browser_commonjs_pending_ast" or not CJS.search(data)),"commonjs_npm_output_not_supported")
+        _check(b'\0' not in data,"commonjs_npm_output_not_supported")
+        if proven!="npm_strict_browser_commonjs_pending_ast" and CJS.search(data):
+            # The normal path is still rejection. Only an explicitly ESM,
+            # integrity-enrolled module whose raw markers are all real AST
+            # comment trivia can continue to the unchanged strict link gate.
+            from itertools import islice
+            spans=[m.span() for m in islice(CJS.finditer(data),65)]
+            _check(proven in _QUALIFIED_ESM_BASIS and len(spans)<=64
+                   and self._verify_esm_comments is not None
+                   and self._verify_esm_comments(data,spans,pkg.pin,source) is True,
+                   "commonjs_npm_output_not_supported")
         mod=BrowserModule(pkg.pin,source,data,_sha(data),proven)
         self._issued[(pkg.pin.slot,source)]=mod
         return mod

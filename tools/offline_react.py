@@ -506,7 +506,7 @@ def _imports(raw,deadline):
     return text,result
 
 
-EXPORT_TOOL_SHA256='92af1183fac45a98270d3516f96451f96d506e2dcd75e451e848cda75a315392'
+EXPORT_TOOL_SHA256='fe40d57ad439d04b5c76d5fd63e05853305edcc336f0f253f2bd512efc8fa6bd'
 LINK_SCOPE=ContextVar('studio_trusted_browser_link_scope',default=None)
 
 
@@ -515,12 +515,12 @@ def _export_tools():
     shared=_ast_tool()
     if not shared:return None
     tool=ts.ROOT/'tools'/'react_export_slice.cjs'
-    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=21_380 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
+    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=23_559 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
         raise Unsupported('react_export_tool_hash_mismatch')
     return shared[0],tool
 
 
-def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False):
+def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False,spans=None):
     route=_export_tools()
     if not route:return None
     node,script=route
@@ -534,6 +534,9 @@ def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_bindi
         data['localFetchBinding']=True
     if names is not None:data['names']=sorted(names)
     if sources is not None:data['sources']=sources
+    if spans is not None:
+        if mode!='esm-comment-spans' or not 1<=len(spans)<=64:raise Unsupported('invalid_esm_comment_classification_request')
+        data['spans']=spans
     wire=json.dumps(data,ensure_ascii=True).encode('ascii')
     if len(wire)>7*1024**2:raise Unsupported('public_browser_static_link_request_budget')
     if time.monotonic()>=deadline:raise Unsupported('react_transform_deadline')
@@ -791,12 +794,25 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
 
     locked_module_limit=224 if fixed_production_18 else 112
     locked_module_bytes=0
+    comment_receipts={}
+    def verify_esm_comments(data,spans,pin,source):
+        # ASCII preserves exact byte/TS character offsets. No source edits,
+        # no dynamic content, and no admissions from a guessed token scanner.
+        if len(comment_receipts)>=16 or not data.isascii():return False
+        doc=_export_check(data.decode('ascii'),'esm-comment-spans',deadline,spans=spans)
+        if not isinstance(doc,dict) or doc.get('allCommentOnly') is not True or doc.get('spanCount')!=len(spans):
+            return False
+        comment_receipts[(pin.slot,source)]=dict(package=pin.name,version=pin.version,path=source,
+                 officialModuleSha256=_sha(data),fullyInsideAstComments=len(spans),requiresStrictLink=True)
+        return True
+
     def enrolled(dep,importer=None,names=("*",)):
         nonlocal packages,locked_module_bytes
         from tools.browser_vendor_link import BrowserLink,virtual_name
         if external_lock is None:raise Unsupported('browser_runtime_dependency_requires_exact_npm_lock')
         try:
-            if packages is None:packages=BrowserLink(external_lock,project_manifest,allow_registry=registry_fetch,allow_cjs=react)
+            if packages is None:packages=BrowserLink(external_lock,project_manifest,allow_registry=registry_fetch,allow_cjs=react,
+                   verify_esm_comments=verify_esm_comments)
             if dep.startswith(('./','../')) and importer is not None:
                 module=packages.relative(importer,dep)
             else:
@@ -1037,6 +1053,7 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
              for (owner,value),target in local_links.items()],jsxImportSource=jsx_source) if local_view is not None else None),
         trustedRegistryPreflight=bool(registry_fetch),publicBrowserDependencyGraph=packages.receipt() if packages else None,
         verifiedStaticReExports=slices,browserCommonJsWrappers=cjs_receipts,qualifiedStyles=style_receipts,
+        esmCommentClassifications=list(comment_receipts.values()),
         verifiedFunctionProjections=visibility,
         supportedServer=False,bundledRepository=False,versions=versions,
         vendorProvenanceSha256=locks.get("PROVENANCE.json"),vendorLicenseSha256=locks.get("LICENSE.txt"),

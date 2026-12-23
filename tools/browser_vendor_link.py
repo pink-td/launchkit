@@ -48,10 +48,10 @@ def _integrity(raw):
 
 
 class BrowserLink:
-    def __init__(self,raw_lock,dependencies,*,allow_registry=False,allow_cjs=False):
+    def __init__(self,raw_lock,dependencies,*,allow_registry=False,allow_cjs=False,verify_esm_comments=None):
         from tools.browser_vendor import LockedBrowserPackages
         self.allow_registry=allow_registry is True
-        self.graph=LockedBrowserPackages(raw_lock,dependencies,allow_cjs=allow_cjs)
+        self.graph=LockedBrowserPackages(raw_lock,dependencies,allow_cjs=allow_cjs,verify_esm_comments=verify_esm_comments)
         self.loaded={};self.size=0
 
     def _load(self,pin):

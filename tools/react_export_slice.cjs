@@ -219,12 +219,19 @@ function validateRequest(b) {
   try { q=JSON.parse(b.toString('ascii')); }
   catch (_) { throw new Refuse('export_slice_invalid_request'); }
   check(q && typeof q==='object' && !Array.isArray(q) &&
-        Object.keys(q).every(k=>['source','mode','names','sources','localFetchBinding'].includes(k)), 'export_slice_invalid_request');
+        Object.keys(q).every(k=>['source','mode','names','sources','localFetchBinding','spans'].includes(k)), 'export_slice_invalid_request');
   check(typeof q.source==='string' && q.source.length<=MAX_INPUT &&
         /^[\t\r\n\x20-\x7e]*$/.test(q.source), 'export_slice_ascii_or_source_budget');
   const mode=q.mode===undefined?'slice':q.mode;
   check(q.localFetchBinding===undefined || (mode==='links' && typeof q.localFetchBinding==='boolean'),
         'export_slice_invalid_request');
+  if(mode==='esm-comment-spans'){
+    check(q.names===undefined && q.sources===undefined && Array.isArray(q.spans) && q.spans.length>0 && q.spans.length<=64 &&
+          q.spans.every(s=>Array.isArray(s) && s.length===2 && s.every(Number.isSafeInteger) &&
+                        0<=s[0] && s[0]<s[1] && s[1]<=q.source.length),'export_slice_invalid_request');
+    return {source:q.source,mode,spans:q.spans};
+  }
+  check(q.spans===undefined,'export_slice_invalid_request');
   if (mode==='links'||mode==='star-index') {
     check(q.names===undefined && q.sources===undefined,'export_slice_invalid_request');
   } else {
@@ -392,7 +399,38 @@ function reduceStars(ts,source,analysis,requested,sources) {
   };
 }
 
+function commentSpans(ts,source,spans){
+  const result={allCommentOnly:false,spanCount:spans.length};
+  const sf=ts.createSourceFile('input.mjs',source,ts.ScriptTarget.ES2022,true,ts.ScriptKind.JS);
+  if(sf.parseDiagnostics.length!==0 || !sf.externalModuleIndicator ||
+     !sf.statements.some(n=>ts.isImportDeclaration(n)||ts.isExportDeclaration(n)||ts.isExportAssignment(n)&&!n.isExportEquals||
+                         n.modifiers?.some(m=>m.kind===ts.SyntaxKind.ExportKeyword)))return result;
+  const pending=[sf],anchors=new Set(), found=new Set();
+  let count=0;
+  while(pending.length){
+    const n=pending.pop();
+    check(++count<=MAX_NODES,'module_map_ast_budget');
+    if(n!==sf){
+      const pos=n.getFullStart(),start=n.getStart(sf);
+      if(pos<start && !anchors.has(pos) && spans.some(([a,z],i)=>!found.has(i)&&pos<=a&&z<=start)){
+        anchors.add(pos);
+        const ranges=[...(ts.getLeadingCommentRanges(source,pos)||[]),...(ts.getTrailingCommentRanges(source,pos)||[])];
+        for(const r of ranges){
+          if(r.pos<pos||r.end>start||(r.kind!==ts.SyntaxKind.SingleLineCommentTrivia&&r.kind!==ts.SyntaxKind.MultiLineCommentTrivia))continue;
+          spans.forEach(([a,z],i)=>{if(r.pos<=a&&z<=r.end)found.add(i);});
+        }
+        if(found.size===spans.length){result.allCommentOnly=true;return result;}
+      }
+    }
+    // Literal/template and JSX text is code, not a source of trivia anchors.
+    if(ts.isTemplateExpression(n)||ts.isJsxElement(n)||ts.isJsxSelfClosingElement(n)||ts.isJsxFragment(n))continue;
+    for(const c of n.getChildren(sf))pending.push(c);
+  }
+  return result;
+}
+
 function outputFor(ts,q) {
+  if(q.mode==='esm-comment-spans')return commentSpans(ts,q.source,q.spans);
   const result=analyze(ts,q.source,q.mode==='links'?MAX_EDGES:4096,q.localFetchBinding);
   return q.mode==='links'?result.links.map(({node,...link})=>link):
     q.mode==='star-index'?starBarrel(ts,result).map(x=>x.value):
