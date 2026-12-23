@@ -9,6 +9,7 @@ import io
 import json
 import posixpath
 import re
+import sys
 import tarfile
 import urllib.request
 import zlib
@@ -17,7 +18,8 @@ REGISTRY = "https://registry.npmjs.org"
 MAX_LOCK = 2 * 1024**2
 MAX_ARCHIVE = 3 * 1024**2
 MAX_EXPANDED = 32 * 1024**2
-MAX_TOTAL = 64 * 1024**2
+MAX_TOTAL = 64 * 1024**2  # compact resident members and index, not decompression work
+MAX_VALIDATION_EXPANDED = 128 * 1024**2
 MAX_PACKAGES = 16
 MAX_MODULES = 140
 MAX_FILES = 14000
@@ -240,37 +242,77 @@ class BrowserModule:
 
 
 class _TarMembers:
-    # Keep one bounded in-memory archive per package. Index only known safe
-    # ESM members; do not expand thousands of unused icon exports individually.
-    def __init__(self,expanded,offsets):
-        self.expanded=expanded;self.offsets=offsets
+    # Only previously eligible source/manifest members may persist beyond the
+    # one archive being validated. Each member decompresses independently.
+    def __init__(self,budget):
+        self._items={}
+        self.budget=budget
+        self.retained=2048  # package/container baseline, charged before admission
+        _check(self.retained<=budget,"npm_graph_retained_budget")
+
+    def add(self,name,data):
+        packed=zlib.compress(data,3)
+        compressed=len(packed)<len(data)
+        payload=packed if compressed else data
+        # Conservative per-member allowance for keys, tuples and dict slots.
+        self._charge(len(payload)+384+4*len(name))
+        self._items[name]=(compressed,len(data),payload)
+
+    def _charge(self,cost):
+        _check(self.retained+cost<=self.budget,"npm_graph_retained_budget")
+        self.retained+=cost
+
+    def account_metadata(self,*roots):
+        pending=list(roots);seen=set()
+        while pending:
+            item=pending.pop()
+            if id(item) in seen:continue
+            seen.add(id(item))
+            self._charge(sys.getsizeof(item))
+            if isinstance(item,dict):
+                pending.extend(item.keys());pending.extend(item.values())
+            elif isinstance(item,(tuple,list)):
+                pending.extend(item)
+
     def get(self,name):
-        where=self.offsets.get(name)
-        if where is None:return None
-        off,size=where
-        if not 0<=off<=off+size<=len(self.expanded):
-            raise Unsupported('invalid_npm_package_module_offset')
-        return self.expanded[off:off+size]
+        item=self._items.get(name)
+        if item is None:return None
+        compressed,size,payload=item
+        cap=MAX_MANIFEST if name=='package.json' else MAX_SOURCE
+        _check(0<=size<=cap,"invalid_npm_compacted_module")
+        if not compressed:
+            _check(len(payload)==size,"invalid_npm_compacted_module")
+            return payload
+        try:
+            decoder=zlib.decompressobj()
+            data=decoder.decompress(payload,size+1)
+        except zlib.error:raise Unsupported("invalid_npm_compacted_module") from None
+        _check(len(data)==size and decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail,
+               "invalid_npm_compacted_module")
+        return data
 
 @dataclass
 class _Package:
     pin:PackagePin
     manifest:dict
     declarations:dict
-    files:dict
+    files:_TarMembers
     expanded:int
     archive_sha:str
     manifest_sha:str
 
 
-def _open_package(pin,raw):
+def _open_package(pin,raw,*,expand_limit=MAX_EXPANDED,retain_limit=MAX_TOTAL):
+    _check(type(expand_limit) is int and 0<expand_limit<=MAX_EXPANDED,"npm_graph_expanded_budget")
     _check(isinstance(raw,bytes) and 0<len(raw)<=MAX_ARCHIVE,"npm_tarball_byte_budget")
     _check(hashlib.sha512(raw).digest()==_sri(pin.integrity),"npm_tarball_integrity_mismatch")
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as g: expanded=g.read(MAX_EXPANDED+1)
-        _check(1<=len(expanded)<=MAX_EXPANDED,"npm_tarball_expanded_budget")
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as g: expanded=g.read(expand_limit+1)
+        expanded_size=len(expanded)
+        _check(1<=expanded_size<=expand_limit,
+               "npm_tarball_expanded_budget" if expand_limit==MAX_EXPANDED else "npm_graph_expanded_budget")
         with tarfile.open(fileobj=io.BytesIO(expanded),mode='r:',errorlevel=2) as t:
-            files={};seen=set();count=0
+            files=_TarMembers(retain_limit);seen=set();count=0
             for m in t:
                 count+=1
                 _check(count<=MAX_FILES and (m.isfile() or m.isdir()) and m.size>=0,"npm_archive_unsupported_member")
@@ -283,18 +325,21 @@ def _open_package(pin,raw):
                 if m.isfile() and (n=='package.json' or n.endswith(('.js','.mjs','.cjs'))):
                     cap=MAX_MANIFEST if n=='package.json' else MAX_SOURCE
                     if m.size>cap:continue
-                    _check(0<=m.offset_data<=m.offset_data+m.size<=len(expanded),"truncated_npm_package_module")
-                    files[n]=(m.offset_data,m.size)
+                    _check(0<=m.offset_data<=m.offset_data+m.size<=expanded_size,"truncated_npm_package_module")
+                    files.add(n,expanded[m.offset_data:m.offset_data+m.size])
+        del expanded
     except (tarfile.TarError,OSError,EOFError,ValueError,zlib.error) as x:
         if isinstance(x,Unsupported):raise
         raise Unsupported("invalid_npm_package_archive") from None
-    files=_TarMembers(expanded,files)
-    manifest=_json(files.get('package.json'),MAX_MANIFEST,"npm_publish_manifest_invalid")
+    manifest_raw=files.get('package.json')
+    manifest=_json(manifest_raw,MAX_MANIFEST,"npm_publish_manifest_invalid")
     _check(manifest.get('name')==pin.name and manifest.get('version')==pin.version,"npm_package_identity_mismatch")
     _check(not manifest.get('gypfile') and not any(k in manifest for k in ('os','cpu','libc')),"platform_specific_npm_package_not_supported")
     scripts=manifest.get('scripts',{})
     _check(isinstance(scripts,dict) and not {"preinstall","install","postinstall"}.intersection(scripts),"npm_install_hook_package_not_supported")
-    return _Package(pin,manifest,_decl(manifest),files,len(expanded),_sha(raw),_sha(files.get('package.json')))
+    declarations=_decl(manifest)
+    files.account_metadata(manifest,declarations)
+    return _Package(pin,manifest,declarations,files,expanded_size,_sha(raw),_sha(manifest_raw))
 
 def _condition_target(value,depth,branches):
     if isinstance(value,str):
@@ -415,6 +460,7 @@ class LockedBrowserPackages:
         self._issued={}
         self._lock_sha=_sha(lock_raw)
         self._expanded=0
+        self._retained=0
 
     def _pin(self,slot,name):
         chain=_key(slot)
@@ -464,9 +510,17 @@ class LockedBrowserPackages:
             _check(hashlib.sha512(raw).digest()==_sri(pin.integrity),"npm_tarball_integrity_mismatch")
             return pin
         _check(len(self._packages)<MAX_PACKAGES,"npm_graph_package_budget")
-        pkg=_open_package(pin,raw)
-        _check(self._expanded+pkg.expanded<=MAX_TOTAL,"npm_graph_expanded_budget")
-        self._expanded+=pkg.expanded;self._packages[pin.slot]=pkg
+        _check(hashlib.sha512(raw).digest()==_sri(pin.integrity),"npm_tarball_integrity_mismatch")
+        remaining=MAX_VALIDATION_EXPANDED-self._expanded
+        _check(remaining>0,"npm_graph_expanded_budget")
+        reserved=min(MAX_EXPANDED,remaining)
+        self._expanded+=reserved
+        # Keep the reserved charge on signed validation failures, which may
+        # have already incurred arbitrary work inside this finite reservation.
+        pkg=_open_package(pin,raw,expand_limit=reserved,retain_limit=MAX_TOTAL-self._retained)
+        self._expanded-=reserved-pkg.expanded
+        self._retained+=pkg.files.retained
+        self._packages[pin.slot]=pkg
         return pin
 
     def prefetch(self,specifier,importer=None,*,fetch=fetch_official):
@@ -539,9 +593,13 @@ class LockedBrowserPackages:
                     hostExecutedPackageCode=False,installedPackageDependencies=False,compilerNetworkAccess=False,
                     packages=[dict(slot=p.pin.slot,name=p.pin.name,version=p.pin.version,resolved=p.pin.resolved,
                                npmIntegrity=p.pin.integrity,tarballSha256=p.archive_sha,publishedManifestSha256=p.manifest_sha,
+                               validationExpandedBytes=p.expanded,compactedRetainedBytes=p.files.retained,
                                declaredLicense=p.manifest.get('license') if isinstance(p.manifest.get('license'),str) else None)
                               for _,p in sorted(self._packages.items())],
                     modules=[dict(slot=m.slot,path=m.path,sha256=m.sha256,basis=m.basis,bytes=len(m.data))
                              for _,m in sorted(self._issued.items())],
+                    archiveAccounting=dict(validationExpandedBytesCharged=self._expanded,
+                                           compactedRetainedBytes=self._retained),
                     limits=dict(maxPackages=MAX_PACKAGES,maxModules=MAX_MODULES,maxCompressedBytes=MAX_ARCHIVE,
-                                maxTotalExpandedBytes=MAX_TOTAL,maxModuleBytes=MAX_SOURCE))
+                                maxTotalExpandedBytes=MAX_VALIDATION_EXPANDED,maxArchiveExpandedBytes=MAX_EXPANDED,
+                                maxTotalRetainedBytes=MAX_TOTAL,maxModuleBytes=MAX_SOURCE))
