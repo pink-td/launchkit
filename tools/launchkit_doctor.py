@@ -1,0 +1,288 @@
+"""Static LaunchKit copy preflight. Does not import or start the workspace."""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+
+SCHEMA='launchkit.doctor/static-v1'
+MIB=1024*1024
+BASE_MIB=324
+RENDER_MIB=385
+PYTHON=(3,14,2)
+_REQ=re.compile(r'([A-Za-z][A-Za-z0-9_.-]{0,50})==([A-Za-z0-9][A-Za-z0-9.+!-]{0,59})\Z')
+_REQ_MAX=8192
+_META_MAX=4096
+_REPARSE=getattr(stat,'FILE_ATTRIBUTE_REPARSE_POINT',0x400)
+_MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/__init__.py',
+          'httpx/__init__.py','moderngl/__init__.py','imageio_ffmpeg/__init__.py','playwright/__init__.py',
+          'pydantic/__init__.py','dotenv/__init__.py','playwright/driver/node.exe','playwright/driver/package/cli.js')
+_FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
+_STATIC_ASSETS=('backend/cinema/camera.py','backend/cinema/visible.js','backend/cinema/observe.js',
+                'backend/editing/take.frag','backend/editing/space.frag')
+_EDGE=(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+       r'C:\Program Files\Microsoft\Edge\Application\msedge.exe')
+
+
+class _Unsafe(ValueError):
+    pass
+
+
+def _plain(path):
+    st=path.lstat()
+    if stat.S_ISLNK(st.st_mode) or getattr(st,'st_file_attributes',0)&_REPARSE:
+        raise _Unsafe('reparse')
+    return st
+
+
+def _root(candidate):
+    r=Path(os.path.abspath(os.fspath(candidate)))
+    if os.name=='nt' and (not re.fullmatch(r'[A-Za-z]:',r.drive) or r.drive.upper()=='D:'):
+        raise _Unsafe('volume_not_checked')
+    st=_plain(r)
+    if not stat.S_ISDIR(st.st_mode) or r.resolve(strict=True)!=r:
+        raise _Unsafe('unsafe_root')
+    return r
+
+
+def _scope(root,relative):
+    names=relative.split('/')
+    if not names or any(not n or n in ('.','..') or any(c in n for c in '\\:/\0') for n in names):
+        raise _Unsafe('unsafe_relative')
+    p=root
+    try:
+        st=_plain(p)
+        if not stat.S_ISDIR(st.st_mode):raise _Unsafe('unsafe_root')
+        for i,part in enumerate(names):
+            p=p/part
+            st=_plain(p)
+            if i+1<len(names) and not stat.S_ISDIR(st.st_mode):raise _Unsafe('non_directory_parent')
+        return p,st
+    except FileNotFoundError:
+        return None,None
+
+
+def _kind(root,rel,typ):
+    _,st=_scope(root,rel)
+    return st is not None and (stat.S_ISREG(st.st_mode) and st.st_size>0 if typ=='file' else stat.S_ISDIR(st.st_mode))
+
+
+def _small(root,rel,n,*,whole=True):
+    p,st=_scope(root,rel)
+    if st is None or not stat.S_ISREG(st.st_mode):
+        raise FileNotFoundError
+    if whole and st.st_size>n:raise _Unsafe('text_budget')
+    with p.open('rb') as f:
+        data=f.read(n+1) if whole else f.read(n)
+    if len(data)>n:raise _Unsafe('text_budget')
+    return data
+
+
+def _canon(name):
+    return re.sub(r'[-_.]+','-',name).lower()
+
+
+def _requirements(raw):
+    decoded=raw.decode('ascii')
+    expected={}
+    for line in decoded.splitlines():
+        line=line.strip()
+        if not line or line.startswith('#'):continue
+        m=_REQ.fullmatch(line)
+        if not m:raise ValueError('unpinned_requirement')
+        k=_canon(m[1])
+        if k in expected or len(expected)>=64:raise ValueError('ambiguous_requirement')
+        expected[k]=m[2]
+    if not expected:raise ValueError('empty_requirements')
+    return expected
+
+
+def _metadata(raw):
+    start=raw.replace(b'\r\n',b'\n').split(b'\n\n',1)[0]
+    parsed={}
+    for row in start.split(b'\n'):
+        matched=re.fullmatch(rb'(Name|Version): ([a-zA-Z0-9_.!+-]{1,80})[ \t]*',row)
+        if not matched:continue
+        k=matched[1].decode('ascii').lower()
+        if k in parsed:raise ValueError('ambiguous_metadata')
+        parsed[k]=matched[2].decode('ascii')
+    return parsed
+
+
+def _portable_wrapper_version(root):
+    """The copy-shipped FFmpeg wrapper can omit wheel metadata; never import it."""
+    if not all(_kind(root,'.runtime/imageio_ffmpeg/'+p,'file') for p in (
+            '__init__.py','_definitions.py','_io.py','_parsing.py','_utils.py')):
+        return None
+    script=ast.parse(_small(root,'.runtime/imageio_ffmpeg/_definitions.py',_META_MAX))
+    writes=[n for n in ast.walk(script) if isinstance(n,ast.Name) and n.id=='__version__' and isinstance(n.ctx,ast.Store)]
+    if len(writes)!=1:return None
+    found=[x.value.value for x in script.body if isinstance(x,ast.Assign) and x.targets==[writes[0]] and
+           isinstance(x.value,ast.Constant) and isinstance(x.value.value,str)]
+    return found[0] if len(found)==1 else None
+
+
+def _dependencies(root,pins):
+    blocked=[]; wrapper_versions={}
+    for pkg,want in sorted(pins.items()):
+        dist=f".runtime/{pkg.replace('-','_')}-{want}.dist-info/METADATA"
+        try:
+            meta=_metadata(_small(root,dist,_META_MAX,whole=False))
+            if _canon(meta.get('name',''))!=pkg or meta.get('version')!=want:
+                blocked.append(dict(package=pkg,status='version-or-metadata-mismatch'))
+        except FileNotFoundError:
+            try:
+                packaged=_portable_wrapper_version(root) if pkg=='imageio-ffmpeg' else None
+            except (ValueError,OSError,SyntaxError):
+                packaged=None
+            if packaged==want:
+                wrapper_versions[pkg]='accepted-copy-vendored-literal-version-not-imported'
+            else:
+                blocked.append(dict(package=pkg,status='expected-pinned-metadata-missing'))
+        except (OSError,ValueError):
+            blocked.append(dict(package=pkg,status='metadata-unreadable'))
+    return blocked,wrapper_versions
+
+
+def _exe(root,rel):
+    p,st=_scope(root,rel)
+    if st is None or not stat.S_ISREG(st.st_mode) or st.st_size<64:return False
+    # Read only the binary header; this does not attest identity or execute it.
+    with p.open('rb') as f:return f.read(2)==b'MZ'
+
+
+def _ffmpeg(root):
+    rel='.runtime/imageio_ffmpeg/binaries'
+    p,st=_scope(root,rel)
+    if st is None or not stat.S_ISDIR(st.st_mode):return False
+    exe=[]
+    with os.scandir(p) as entries:
+        for i,entry in enumerate(entries):
+            if i>=40:raise _Unsafe('tool_directory_budget')
+            if entry.name.lower().endswith('.exe'):
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{5,120}',entry.name):raise _Unsafe('unsafe_tool_name')
+                exe.append(entry.name)
+    return len(exe)==1 and _exe(root,rel+'/'+exe[0])
+
+
+def _edge():
+    if os.name!='nt':return None
+    for fixed in _EDGE:
+        p=Path(fixed)
+        try:
+            st=_plain(p)
+            if stat.S_ISREG(st.st_mode) and st.st_size>=64 and p.resolve(strict=True)==p:
+                return True
+        except (OSError,ValueError):
+            pass
+    return None
+
+
+def inspect(root):
+    """Return JSON-safe static facts with no personal paths or config values."""
+    checks=[]
+    def finding(i,status,step,**details):
+        checks.append(dict(id=i,status=status,nextStep=step,**details))
+    def path_check(i,test,next_step):
+        try:
+            good=test()
+            finding(i,'ok' if good else 'missing',next_step if not good else '')
+        except (OSError,ValueError):
+            finding(i,'missing',next_step,reason='unsafe-or-unreadable')
+    result=dict(schema=SCHEMA,status='missing',checks=checks,
+                disk=dict(freeMiB=None,baseRequiredMiB=BASE_MIB,renderRequiredMiB=RENDER_MIB,
+                          deliveryNeedsOutputSize=True),
+                runtimeVerified=False,serviceStarted=False,binariesExecuted=False,networkUsed=False)
+    try:
+        root=_root(root)
+    except (OSError,ValueError,TypeError):
+        finding('workspace','missing','Select an existing plain checkout on a supported local volume.')
+        return result
+    finding('workspace','ok','')
+    current=tuple(sys.version_info[:3])
+    finding('python','ok' if current==PYTHON else 'missing',
+            '' if current==PYTHON else 'Use the documented Python version to run this copy.',
+            found='.'.join(map(str,current)),expected='.'.join(map(str,PYTHON)))
+    path_check('portable-runtime',lambda:_kind(root,'.runtime','dir'),
+               'Restore the approved copy-local Python runtime under .runtime. This check never installs it.')
+    try:
+        expected=_requirements(_small(root,'requirements-local.txt',_REQ_MAX))
+        missing,wrapper_versions=_dependencies(root,expected)
+        finding('python-dependencies','missing' if missing else 'ok',
+                'Restore the exact pinned distributions in .runtime (see requirements-local.txt).' if missing else '',
+                expectedCount=len(expected),missing=missing,bundledVersionFacts=wrapper_versions)
+    except (OSError,ValueError):
+        finding('python-dependencies','missing','Restore the checked-in pinned requirements list and copy-local runtime.',
+                reason='requirements-missing-unsafe-or-unpinned')
+    try:
+        missing=[p for p in _MODULES if not _kind(root,'.runtime/'+p,'file')]
+        finding('runtime-entry-files','missing' if missing else 'ok',
+                'Restore the approved .runtime package files and bundled Playwright driver.' if missing else '',
+                missing=missing)
+    except (OSError,ValueError):
+        finding('runtime-entry-files','missing','Restore an unlinked copy-local runtime.',
+                reason='unsafe-or-unreadable')
+    try:
+        missing=[p for p in _FRONTEND+_STATIC_ASSETS if not _kind(root,p,'file')]
+        finding('frontend-and-core-assets','missing' if missing else 'ok',
+                'Restore the generated frontend and the required project source assets.' if missing else '',missing=missing)
+    except (OSError,ValueError):
+        finding('frontend-and-core-assets','missing','Restore the unlinked frontend and project source assets.',
+                reason='unsafe-or-unreadable')
+    path_check('ffmpeg',lambda:_ffmpeg(root),
+               'Provide exactly one approved Windows FFmpeg executable in .runtime/imageio_ffmpeg/binaries/.')
+    path_check('ffprobe',lambda:_exe(root,'node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe'),
+               'Restore the fixed Remotion compositor ffprobe.exe under the copy-local node_modules/.')
+    finding('edge','ok' if _edge() else 'unknown',
+            'If needed, verify Edge locally; custom and user-profile installations were not inspected.',
+            probe='fixed-machine-file-presence-only',runtimeVerified=False)
+    try:
+        free=shutil.disk_usage(root).free
+        result['disk']['freeMiB']=free//MIB
+        if free<BASE_MIB*MIB:
+            finding('workspace-space','missing','Free space on this workspace volume to at least the 324 MiB base floor.')
+        elif free<RENDER_MIB*MIB:
+            finding('workspace-space','missing','Free space on this volume to at least the 385 MiB render floor.')
+        else:
+            finding('workspace-space','ok','Actual rendering and delivery still depend on output size.')
+    except (OSError,ValueError):
+        finding('workspace-space','unknown','Check available space on the selected workspace volume manually.')
+    try:
+        present=_kind(root,'workbench','dir')
+        finding('workbench','ok' if present else 'optional',
+                '' if present else 'This path may be created by normal startup later; doctor never creates it.')
+    except (OSError,ValueError):
+        finding('workbench','missing','Use an unlinked workbench directory within this checkout.')
+    finding('node-feature-tooling','optional',
+            'Some project classes need host-pinned Node and vendor tools; this static check did not probe host tooling.')
+    if not any(c['status']=='missing' for c in checks):
+        result['status']='incomplete' if any(c['status']=='unknown' for c in checks) else 'ready-static'
+    return result
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description='Read-only LaunchKit static preflight.')
+    parser.add_argument('--json',action='store_true',help='emit a compact JSON report')
+    args=parser.parse_args(argv)
+    # The unresolved lexical path matters: do not pre-resolve a symlinked launcher.
+    root=Path(os.path.abspath(__file__)).parent.parent
+    report=inspect(root)
+    if args.json:
+        print(json.dumps(report,ensure_ascii=True,separators=(',',':')))
+    else:
+        print('LaunchKit doctor:',report['status'],'(static; no service or tools started)')
+        for row in report['checks']:
+            print(f"{row['status']:8} {row['id']}: {row['nextStep']}")
+        if report['disk']['freeMiB'] is not None:
+            print('Workspace free:',report['disk']['freeMiB'],'MiB; base 324 MiB; rendering 385 MiB; delivery size not estimated.')
+    return 0 if report['status']=='ready-static' else 2
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

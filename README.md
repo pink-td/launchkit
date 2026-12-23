@@ -19,6 +19,18 @@ LaunchKit Studio 把公开 GitHub 上的浏览器项目做成展示产品功能�
 2. 本机可信 Node 工具和对应的固定依赖、FFmpeg、ffprobe 与 Edge。启动脚本使用 `.runtime/imageio_ffmpeg/binaries/` 的 FFmpeg 和 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
 3. 完整影片流程所需的本地媒体资源、固定编译工具和生成的前端产物。请另外准备这些组件，再运行下面的启动命令。
 
+### 检查本机环境
+
+获取源码后，可以先运行以下命令。它只检查本地文件、固定 Edge 安装位置和磁盘空间，不启动工作台，也不读取配置内容。
+
+```powershell
+.\Motion.cmd --doctor
+# 需要机器可读结果时：
+.\Motion.cmd --doctor --json
+```
+
+预检会区分已找到的依赖、需要补齐的资源和没有实启验证的项目。按报告补齐本地运行资源后，再进入下一步。
+
 ### 启动工作台
 
 在已经准备好环境的项目根目录执行：

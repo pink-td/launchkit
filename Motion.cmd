@@ -2,6 +2,8 @@
 setlocal
 cd /d "%~dp0"
 set "LK_HOME=%CD%"
+rem Early read-only preflight: it works before the portable runtime exists.
+if /i "%~1"=="--doctor" goto :doctor
 if not exist "%LK_HOME%\.runtime" (
  echo Missing .runtime inside this folder. Please restore the local runtime.
  pause
@@ -60,3 +62,20 @@ if /i "%~1"=="--server" (
 python -S -m backend --open
 if errorlevel 1 pause
 
+exit /b %errorlevel%
+
+:doctor
+set "errorlevel="
+if not "%~3"=="" goto :doctor_usage
+if "%~2"=="" goto :doctor_plain
+if /i not "%~2"=="--json" goto :doctor_usage
+python -ISB tools\launchkit_doctor.py --json
+exit /b %errorlevel%
+
+:doctor_plain
+python -ISB tools\launchkit_doctor.py
+exit /b %errorlevel%
+
+:doctor_usage
+echo Usage: Motion.cmd --doctor [--json]
+exit /b 2
