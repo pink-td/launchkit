@@ -135,5 +135,36 @@ class ComparisonTests(unittest.TestCase):
         _,last=L.comparison_frame(clips,rows,plan,.95,'Palette',None)
         self.assertTrue(last['qualifiedForDecode'])
 
+
+    def test_filter_uses_exact_connected_originals_in_two_vertical_views(self):
+        rows=records('native-collection-filter')
+        for i,r in enumerate(rows):
+            r['op']='filter_step'
+            label='Filter by category'
+            selected=('filter:first','filter:contrast')[i]
+            r['actions']=[dict(op='filter_step',label=label,probe=selected)]
+            r['resultROI']=[.50,.47,.52,.20]
+            r['surface']=dict(kind='native-collection-filter',key='demo',collectionKey='table',fieldKey='filter',
+                              baselineSig='a'*64,beforeSig=('a'*64 if not i else 'b'*64),
+                              afterSig=('b'*64 if not i else 'c'*64),probe=selected,
+                              retainedRowROIs=[[.50,.46,.43,.025],[.50,.51,.43,.025]])
+        plan=L.select(rows)
+        self.assertEqual(plan['kind'],'native-filtered-collection')
+        for role in ('baselineSig','collectionKey','fieldKey','beforeSig'):
+            wrong=copy.deepcopy(rows);wrong[1]['surface'][role]='d'*64
+            self.assertIsNone(L.select(wrong))
+        clips=[Clip(frame(r['resultROI'],(125,140,135)),frame(r['resultROI'],(150,20+i*100,20)),i*6+5) for i,r in enumerate(rows)]
+        for u in (.8,.94):
+            _,m=L.comparison_frame(clips,rows,plan,u,'Catalog',None)
+            self.assertTrue(m['qualifiedForDecode'])
+            a,b=m['layers']
+            self.assertLessEqual(a['targetRect'][1]+a['targetRect'][3],b['targetRect'][1])
+            for row,layer in zip(rows,(a,b)):
+                self.assertEqual(row['sourceFrames'][1],layer['sourceFrame'])
+                self.assertTrue(layer['controlROI'])
+                for roi in row['surface']['retainedRowROIs']:
+                    shown=L._map(L._bbox_px(L._roi(roi),(1600,1000)),layer['sourceCrop'],layer['targetRect'])
+                    self.assertIsNotNone(shown)
+
 if __name__=='__main__':
     unittest.main()

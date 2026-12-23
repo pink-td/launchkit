@@ -188,7 +188,7 @@ def select(rows):
         if not 0<=starts[0][0]<starts[0][1]<=starts[1][0]<starts[1][1]:
             return None
     a_action,b_action=map(_action,rows)
-    if (not a_action or not b_action or a_action[0] not in ("fill","select","choose","click","enter","adjust","toggle","numeric_panel")
+    if (not a_action or not b_action or a_action[0] not in ("fill","select","choose","click","enter","adjust","toggle","numeric_panel","filter_step")
         or not a_action[1] or a_action[:3]!=b_action[:3]
         or not a_action[3] or not b_action[3] or a_action[3]==b_action[3]):
         return None
@@ -203,6 +203,16 @@ def select(rows):
                 {a_action[3][-1],b_action[3][-1]}!={"numeric:a","numeric:b"} or
                 sum(x!=y for x,y in zip(a_action[3][:-1],b_action[3][:-1]))!=1):
             return None
+    filtered=a_action[0]=='filter_step'
+    if filtered:
+        first,second=(r.get('surface') or {} for r in rows)
+        if (first.get('kind')!='native-collection-filter' or
+            any(not first.get(k) or first[k]!=second.get(k) for k in ('kind','key','collectionKey','fieldKey','baselineSig')) or
+            first.get('probe')!='filter:first' or second.get('probe')!='filter:contrast' or
+            first.get('afterSig')!=second.get('beforeSig') or
+            any(not isinstance(x.get('retainedRowROIs'),list) or len(x['retainedRowROIs'])!=2 or
+                not all(_roi(v) for v in x['retainedRowROIs']) for x in (first,second))):
+            return None
     outcomes=tuple(map(_claimed,rows))
     if not all(outcomes) or outcomes[0][:2]!=outcomes[1][:2] or outcomes[0][-1]==outcomes[1][-1]:
         return None
@@ -210,7 +220,7 @@ def select(rows):
     controls=tuple(_roi(r.get("control")) for r in rows)
     if not all(outputs+controls) or not _association(*outputs,.40) or not _association(*controls,.50):
         return None
-    return {"kind":"native-different-inputs", "rows":[0,1], "sourceSha256":sha,
+    return {"kind":"native-filtered-collection" if filtered else "native-different-inputs", "rows":[0,1], "sourceSha256":sha,
             "sourceFile":a["file"],"control":{"op":a_action[0],"label":a_action[1]},
             "nativeResultROIs":[list(r) for r in outputs],
             "recordedSettingContext":context_pair(rows),"selectionHistory":selection_history(rows),
@@ -421,6 +431,7 @@ def comparison_frame(clips,rows,plan,u,product,colors):
         proofs=plan.get('layoutProbes')
         if not isinstance(proofs,list) or len(proofs)!=2 or not all(k in names for k in proofs):raise ValueError("Unverified document layout caption")
         settings=[dict(kind="markup",tag="Recorded",value=names[k],source="observed native parsed structure") for k in proofs]
+    stacked=plan.get("kind")=="native-filtered-collection"
     bands=bool(settings and all(s['kind']=='color' and s.get('color') for s in settings))
     visual=_band_ground(settings,.65+.35*_ease(u)) if bands else Image.new("RGB",(W,H),base)
     if u>=.22:
@@ -439,10 +450,13 @@ def comparison_frame(clips,rows,plan,u,product,colors):
     split=_ease((u-.024)/.395)
     for i,(im,fr) in enumerate(raws):
         result=rois[i]
-        unit=_unit_context(rows[i],result)
+        unit=_roi(rows[i].get('control')) if stacked else _unit_context(rows[i],result)
         framing=_union_roi(result,unit)
         sw,sh=im.size;must=_bbox_px(framing,im.size)
-        if bands:
+        if stacked:
+            aw=1770;pw,ph=_box(im,framing,aw,390)
+            fixed=(75+(aw-pw)//2,(102 if i==0 else 572)+(390-ph)//2,pw,ph)
+        elif bands:
             aw=1528;pw,ph=_box(im,framing,aw,394)
             fixed=(338+(aw-pw)//2,(106 if i==0 else 584)+(394-ph)//2,pw,ph)
         else:
@@ -454,7 +468,7 @@ def comparison_frame(clips,rows,plan,u,product,colors):
         else:
             show=_ease((u-.37)/.148)
             if show<=0:continue
-            if bands:
+            if bands or stacked:
                 dy=min(H-ph,int(round(fixed[1]+78*(1-show))))
                 rect=(fixed[0],dy,pw,ph)
             else:
@@ -475,16 +489,16 @@ def comparison_frame(clips,rows,plan,u,product,colors):
             underneath=visual.crop((rect[0],rect[1],rect[0]+rect[2],rect[1]+rect[3]))
             patch=Image.blend(underneath,patch,opacity)
         visual.paste(patch,rect[:2])
-        layer=_record(im,i,rows[i],fr,crop,rect,opacity,result=result)
+        layer=_record(im,i,rows[i],fr,crop,rect,opacity,result=result,control=unit if stacked else None)
         if unit:
             visible_context=_map(_bbox_px(unit,im.size),crop,rect)
             if visible_context:
                 layer.update(nativeUnitLabelROI=visible_context,sourceNativeUnitLabelROI=list(unit))
         specs.append(layer)
     clear=False
-    if len(specs)==2 and all(s["resultROI"] and s["opacity"]==1 for s in specs):
+    if len(specs)==2 and all(s["resultROI"] and s["opacity"]==1 and (not stacked or s["controlROI"]) for s in specs):
         a,b=(s['targetRect'] for s in specs)
-        clear=(a[1]+a[3]<=b[1]) if bands else (a[0]+a[2]<=b[0])
+        clear=(a[1]+a[3]<=b[1]) if bands or stacked else (a[0]+a[2]<=b[0])
     if clear:
         # Subtle source framing accents; every annotated pixel remains off-image.
         d=ImageDraw.Draw(visual)

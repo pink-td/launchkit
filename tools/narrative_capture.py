@@ -262,6 +262,10 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="filter_step":
+        from tools.native_collection_filter_action import KINDS,TAG
+        allowed=(tag==typ==TAG and probe in KINDS and bool(spec.get("filterKey")) and
+                 all(row.get(k)==spec.get(k) for k in ("filterKey","filterPhase")))
     elif op=="shadow_step":
         from tools.native_shadow_action import PROBES,TAG
         allowed=(tag==typ==TAG and probe in PROBES and bool(spec.get("shadowKey")) and
@@ -386,10 +390,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001)) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001)) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -417,7 +421,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
@@ -449,6 +453,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="filter_step":
+                if not isinstance(delivered,dict):raise Stop("action","native_filter_action_receipt_missing")
+                filter_receipt=delivered;act=delivered["at"]
             if s["op"]=="shadow_step":
                 if not isinstance(delivered,dict):raise Stop("action","shadow_native_action_receipt_missing")
                 shadow_receipt=delivered;act=delivered["at"]
@@ -515,7 +522,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -777,7 +784,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                                   live_numeric_prior=older if older.get("kind")=="native-live-numeric" else None,
                                   live_text_prior=older if older.get("kind")=="native-live-text" else None,
                                   text_metrics_prior=older if older.get("kind")=="native-text-metrics" else None,
-                                   shadow_prior=older if older.get("kind")=="native-box-shadow" else None)
+                                   shadow_prior=older if older.get("kind")=="native-box-shadow" else None,
+                                   filter_prior=older if older.get("kind")=="native-collection-filter" else None)
     from tools.business_outcome import bound
     if not observed or not bound(observed.get("surface")):
         failure=gate.rejection_after_replay(*[dict(r,errors={"page_error":r.get("routing",{}).get("page_error",0)}) for r in (control,real,replay)])
@@ -971,7 +979,8 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                                   live_numeric_prior=older if older.get("kind")=="native-live-numeric" else None,
                                   live_text_prior=older if older.get("kind")=="native-live-text" else None,
                                   text_metrics_prior=older if older.get("kind")=="native-text-metrics" else None,
-                                   shadow_prior=older if older.get("kind")=="native-box-shadow" else None)
+                                   shadow_prior=older if older.get("kind")=="native-box-shadow" else None,
+                                   filter_prior=older if older.get("kind")=="native-collection-filter" else None)
                     if not check or m["text"] not in check["matched"]:
                         raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
                     layout = result_layout(actual,check,m["text"])

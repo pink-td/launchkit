@@ -746,10 +746,12 @@ def available_controls(page):
     jobs += [dict(r,hint="") for r in clean_tables(page)]
     from tools.native_shadow_action import candidate_rows as shadow_rows
     jobs += [dict(r,hint="") for r in shadow_rows(page)]
+    from tools.native_collection_filter_action import candidate_rows as native_filter_rows
+    jobs += [dict(r,hint="") for r in native_filter_rows(page)]
     return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -856,7 +858,14 @@ def native_shadow_action(page,row,value,*,control):
     except Rejected as why:raise Rejection("action",str(why)) from None
 
 
+def native_filter_action(page,row,value,*,control):
+    from tools.native_collection_filter_action import perform,Rejected
+    try:return perform(page,row,value,control=control)
+    except Rejected as why:raise Rejection("action",str(why)) from None
+
+
 def hover_action(page,row,el,op,value):
+    if op=="filter_step":return native_filter_action(page,row,value,control=True)
     if op=="shadow_step":return native_shadow_action(page,row,value,control=True)
     if op=="data_reduction":return data_reduction_action(page,row,value,control=True)
     if op=="choose_sample" and value=="sample:csv-dedup":
@@ -915,6 +924,7 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="filter_step":return native_filter_action(page,row,probe,control=False)
     if op=="shadow_step":return native_shadow_action(page,row,probe,control=False)
     if op=="data_reduction":return data_reduction_action(page,row,probe,control=False)
     if op=="text_metrics_step":return text_metrics_action(page,row,probe,control=False)
@@ -993,13 +1003,17 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("filterKey"):
+            if c.get("filterPhase") in ("filter:first","filter:contrast"):
+                native_filter.append([{"row":c,"op":"filter_step","value":c["filterPhase"]}])
+            continue
         if c.get("shadowKey"):
             if c.get("shadowPhase") in ("shadow:first","shadow:contrast"):
                 shadow.append([{"row":c,"op":"shadow_step","value":c["shadowPhase"]}])
@@ -1113,13 +1127,13 @@ def plans(rows):
     authored_clean_samples=[plan for plan in samples if plan[0]["value"]=="sample:csv-dedup"]
     samples=[plan for plan in samples if plan[0]["value"]!="sample:csv-dedup"]
     samples=authored_clean_samples[:1]+samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (data_clean[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1215,6 +1229,9 @@ def surface_samples(page):
         from tools.native_shadow_widgets import observe as native_shadow
         authored_shadow=native_shadow(page)
         if isinstance(authored_shadow,dict):items.append(authored_shadow)
+        from tools.native_collection_filter_widgets import observe as native_filter
+        authored_filter=native_filter(page)
+        if isinstance(authored_filter,dict):items.append(authored_filter)
         from tools.live_numeric_widgets import observe as live_readout
         computed=live_readout(page)
         if isinstance(computed,dict):items.append(computed)
@@ -1273,7 +1290,10 @@ def surface_samples(page):
             if len(checked_event)<=16000 and not SECRET.search(checked_event):items.append(event)
         return items
     except ImportError:return []
-def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None):
+def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    if any(s.get("op")=="filter_step" for s in plan):
+        from tools.native_collection_filter_proof import verify as verify_filter
+        return verify_filter(negative,one,two,plan,prior=filter_prior) if len(plan)==1 else (None,0)
     if any(s.get("op")=="shadow_step" for s in plan):
         from tools.native_shadow_proof import verify as verify_shadow
         return verify_shadow(negative,one,two,plan,prior=shadow_prior) if len(plan)==1 else (None,0)
@@ -1521,7 +1541,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-box-shadow':
+    if (proof or {}).get('kind')=='native-collection-filter':
+        from tools.native_collection_filter_proof import state_at
+    elif (proof or {}).get('kind')=='native-box-shadow':
         from tools.native_shadow_proof import state_at
     elif (proof or {}).get('kind')=='native-data-reduction':
         from tools.data_reduction_proof import state_at
@@ -1819,7 +1841,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None
+        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None
         end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
@@ -1914,6 +1936,7 @@ def observe(browser, snapshot, entry, plan, mode):
                     if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
+                if p["op"]=="filter_step":filter_receipt=native
                 if p["op"]=="shadow_step":shadow_receipt=native
                 if p["op"]=="data_reduction" or (p["op"]=="choose_sample" and p["value"]=="sample:csv-dedup"):
                     if not isinstance(native,dict):raise Rejection("action","data_reduction_action_receipt_missing")
@@ -1949,7 +1972,7 @@ def observe(browser, snapshot, entry, plan, mode):
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
-                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"textPreparation":declared_text_sample,
+                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"textPreparation":declared_text_sample,
                 **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else
                    {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
     finally:

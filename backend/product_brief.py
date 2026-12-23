@@ -149,6 +149,12 @@ def creative_premise(research,rows):
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
     va,vb=a.get('surface') or {},b.get('surface') or {}
+    if (va.get('kind')==vb.get('kind')=='native-collection-filter' and va.get('key')==vb.get('key') and
+        va.get('baselineSig')==vb.get('baselineSig') and va.get('afterSig')==vb.get('beforeSig') and
+        (va.get('probe'),vb.get('probe'))==('filter:first','filter:contrast')):
+        return pack('native-table-category-filter','Which rows belong together?',
+                    'Two filters narrow the same native sample table, each keeping the matching rows in order.',
+                    ref(r'filter|records|category|table'),[a['after'],b['after']])
     if (va.get('kind')==vb.get('kind')=='native-box-shadow' and va.get('key')==vb.get('key') and
             (va.get('probe'),vb.get('probe'))==('shadow:first','shadow:contrast') and
             va.get('afterSig')==vb.get('beforeSig') and va.get('newX')!=vb.get('newX') and

@@ -479,6 +479,18 @@ def render(work,folder,j,intent,rows,tool,min_free):
                             m.get('kind')!='native-quiz-question-comparison' or ri!=side):
                         raise ValueError('Quiz comparison must preserve both native question outcomes')
                     native_checks.append(capture_layer(work,clips[ri],layer,rows[ri],frame_count,num,side))
+                    if (director.compare or {}).get('kind')=='native-filtered-collection':
+                        if ri!=side:raise ValueError('Filtered result was substituted from another scene')
+                        owner=rows[ri]
+                        original_filter=dict(owner,resultROI=owner['control'],after='',resultKind='native-filter-control-and-selected-value',resultIsLiteralText=False)
+                        q=capture_layer(work,clips[ri],layer,original_filter,frame_count,num,6+side)
+                        q['verificationRole']=f'filter-end-side-{side+1}-condition';native_checks.append(q)
+                        keep=owner['surface']['retainedRowROIs']
+                        for witness,roi in enumerate(keep):
+                            row=dict(rows[ri],resultROI=roi,after='',resultKind='native-filtered-original-row',resultIsLiteralText=False)
+                            q=capture_layer(work,clips[ri],layer,row,frame_count,num,2+2*side+witness)
+                            if q['screenROI'][3]<20:raise ValueError('Filtered native row is too small in the final image')
+                            q['verificationRole']=f'filter-end-side-{side+1}-row-{witness+1}';native_checks.append(q)
             if (director.compare or {}).get('kind')=='native-calendar-day':
                 head=m.get('headerLayer') or {}
                 if m.get('kind')!='native-calendar-day-comparison' or head.get('row')!=1:
