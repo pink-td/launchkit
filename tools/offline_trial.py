@@ -590,14 +590,30 @@ def available_controls(page):
     calendars=calendar_rows(page)
     from tools.native_markdown_editor import candidate_rows as native_editor_rows
     native_editors=native_editor_rows(page)
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors
+    from tools import native_numeric_panel as NP
+    numeric_facts=page.evaluate(NP.OBSERVE_JS)
+    recipes=NP.plans(numeric_facts)
+    numeric=[recipes[0][0]["row"]] if recipes else []
+    if numeric:
+        binding=NP.binding(numeric_facts,numeric[0])
+        handled=[binding["button"]["box"],*(f["box"] for f in binding["fields"])]
+        rows=[r for r in rows if not (len(r.get("box",[]))==4 and any(
+            max(abs(a-b) for a,b in zip(r["box"],q))<=2 for q in handled))]
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
+def numeric_panel_action(page,row,value,*,control):
+    from tools.numeric_panel_transport import perform, Rejected
+    try:return perform(page,row,value,control=control)
+    except Rejected as e:raise Rejection("action",str(e)) from None
+
+
 def hover_action(page,row,el,op,value):
+    if op=="numeric_panel":return numeric_panel_action(page,row,value,control=True)
     if op=="fill_native_markup":
         from tools import native_markdown_editor as M
         try:return M.hover(page,row,value)
@@ -639,6 +655,7 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="numeric_panel":return numeric_panel_action(page,row,probe,control=False)
     if op=="fill_native_markup":
         from tools import native_markdown_editor as M
         try:return M.apply(page,row,probe)
@@ -706,13 +723,17 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("numericPanelKey"):
+            from tools.native_numeric_panel import PROBES
+            numbers.extend([[{"row":c,"op":"numeric_panel","value":v}] for v in PROBES])
+            continue
         if c.get("markupKey"):
             from tools.markup_proof import SAMPLES
             markups.extend([[{"row":c,"op":"fill_native_markup","value":v}] for v in SAMPLES])
@@ -785,13 +806,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -873,7 +894,10 @@ def surface_samples(page):
             fields=page.evaluate(OBSERVE_FIELDS_JS)
         except ImportError:fields=[]
         if not isinstance(items,list) or not isinstance(fields,list) or len(items)>24 or len(fields)>42:return []
-        items+=fields
+        from tools.native_numeric_result import OBSERVE_JS as RESULT_NUMBERS
+        numeric=page.evaluate(RESULT_NUMBERS)
+        if not isinstance(numeric,list) or len(numeric)>8:return []
+        items+=fields+numeric
         wire=json.dumps(items,ensure_ascii=False)
         if len(wire)>52000 or SECRET.search(wire):return []
         try:
@@ -917,6 +941,40 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None):
+    if any(s.get("op")=="numeric_panel" for s in plan):
+        from tools.native_numeric_result import verify as numeric_verify
+        if len(plan)!=1:return None,0
+        facts=[r.get("numericReceipt") for r in (negative,one,two)]
+        key=plan[0]["row"].get("numericPanelKey")
+        probe=plan[0]["value"]
+        if not all(isinstance(x,dict) and x.get("sameDocument") is True and
+                   x.get("key")==key and x.get("probe")==probe and x.get("control") is (i==0)
+                   for i,x in enumerate(facts)):
+            return None,0
+        ref=facts[0]
+        if any(x.get("inputs")!=ref.get("inputs") or x.get("fieldBoxes")!=ref.get("fieldBoxes") for x in facts[1:]):
+            return None,0
+        # The action owner and the passive result are intentionally different
+        # components. Never turn the button's identity into evidence identity.
+        panels=[]
+        for sample in (negative,one,two):
+            for items in sample.get("surfaces",[]):
+                found=[x for x in items if x.get("kind")=="native-numeric-panel"]
+                if len(found)!=1:return None,0
+                panels.append(found[0])
+        if len(panels)!=9:return None,0
+        anchor=panels[0]
+        if not isinstance(anchor.get("key"),str) or any(x.get("key")!=anchor["key"] for x in panels):
+            return None,0
+        for slot in range(min(len(anchor.get("rows",[])),8)):
+            target=dict(plan[0]["row"],numericPanelKey=anchor["key"],numericSlot=slot)
+            checked,pixels=numeric_verify(negative,one,two,[dict(
+                plan[0],row=target,numericInputs=ref["inputs"],numericFieldBoxes=ref["fieldBoxes"])])
+            if checked:
+                checked["surface"]["calculatorKey"]=key
+                checked["surface"]["syntheticInputs"]=True
+                return checked,pixels
+        return None,0
     if any(s.get("op")=="calendar_step" for s in plan):
         from tools.native_calendar_proof import verify as calendar_verify
         return calendar_verify(negative,one,two,plan,prior=calendar_prior)
@@ -1002,7 +1060,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-calendar':
+    if (proof or {}).get('kind')=='native-numeric-panel':
+        from tools.native_numeric_result import state_at
+    elif (proof or {}).get('kind')=='native-calendar':
         from tools.native_calendar_proof import state_at
     elif (proof or {}).get('kind')=='native-quiz':
         from tools.native_quiz_proof import state_at
@@ -1257,8 +1317,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup") for p in plan))
+        native_drop=None;native_raster=None;numeric_receipt=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1271,6 +1331,9 @@ def observe(browser, snapshot, entry, plan, mode):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")
                     authorize_form_step(page,live,p["op"],p["value"])
+                if p["op"]=="numeric_panel" and (not c.get("numericPanelKey") or any(
+                        c.get(k)!=live.get(k) for k in ("numericPanelKey","numericSlot"))):
+                    raise Rejection("action","numeric_panel_identity_changed")
                 if p["op"]=="fill_native_markup" and (not c.get("markupKey") or any(
                         c.get(k)!=live.get(k) for k in ("markupKey","markupPreviewKey"))):
                     raise Rejection("action","native_markdown_editor_or_preview_identity_changed")
@@ -1299,9 +1362,11 @@ def observe(browser, snapshot, entry, plan, mode):
                 if p["op"]=="calendar_step" and p["value"]=="calendar:commit":
                     surface_states[0]=surface_samples(page)
                 if i == len(plan) - 1 and mode == "control":
-                    hover_action(page,live,el,p["op"],p["value"])
+                    native=hover_action(page,live,el,p["op"],p["value"])
+                    if p["op"]=="numeric_panel":numeric_receipt=native
                 else:
                     native=apply_action(page,live,el,p["op"],p["value"])
+                    if p["op"]=="numeric_panel":numeric_receipt=native
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
                 page.wait_for_timeout(110)
@@ -1310,7 +1375,8 @@ def observe(browser, snapshot, entry, plan, mode):
             # Give a documented board animation/move-settle window the same time
             # in both positive and negative sessions. No state is skipped.
             temporal=any(p["op"]=="timer_transport" for p in plan)
-            page.wait_for_timeout(1150 if temporal else 980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
+            # Observe the same late windows after positive click and matched hover.
+            page.wait_for_timeout(1250 if numeric_receipt else 1150 if temporal else 980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             snap()
@@ -1332,7 +1398,7 @@ def observe(browser, snapshot, entry, plan, mode):
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,
+                "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before}
     finally:
         ctx.close()
@@ -1504,7 +1570,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

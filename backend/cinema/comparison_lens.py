@@ -126,7 +126,7 @@ def selection_history(rows):
 
 def _unit_context(row,result):
     ctx=row.get("nativeResultContext") or {}
-    if not isinstance(ctx,dict) or ctx.get("kind")!="native-unit-label" or ctx.get("visibleInResultFrame") is not True:
+    if not isinstance(ctx,dict) or ctx.get("kind") not in ("native-unit-label","native-readonly-result-label") or ctx.get("visibleInResultFrame") is not True:
         return None
     context=_roi(ctx.get("roi"))
     if context is None:return None
@@ -188,10 +188,21 @@ def select(rows):
         if not 0<=starts[0][0]<starts[0][1]<=starts[1][0]<starts[1][1]:
             return None
     a_action,b_action=map(_action,rows)
-    if (not a_action or not b_action or a_action[0] not in ("fill","select","choose","click","enter","adjust","toggle")
+    if (not a_action or not b_action or a_action[0] not in ("fill","select","choose","click","enter","adjust","toggle","numeric_panel")
         or not a_action[1] or a_action[:3]!=b_action[:3]
         or not a_action[3] or not b_action[3] or a_action[3]==b_action[3]):
         return None
+    calculated=a_action[0]=="numeric_panel"
+    if calculated:
+        left,right=(r.get("surface") or {} for r in rows)
+        keys=("kind","calculatorKey","slot","label")
+        if (left.get("kind")!="native-numeric-panel" or not left.get("calculatorKey") or
+                any(left.get(k)!=right.get(k) for k in keys) or
+                any(s.get("syntheticInputs") is not True for s in (left,right)) or
+                tuple(q[0] for q in a_action[2][:-1]) not in (("fill","fill"),("fill","fill","fill"),("fill","fill","fill","fill")) or
+                {a_action[3][-1],b_action[3][-1]}!={"numeric:a","numeric:b"} or
+                sum(x!=y for x,y in zip(a_action[3][:-1],b_action[3][:-1]))!=1):
+            return None
     outcomes=tuple(map(_claimed,rows))
     if not all(outcomes) or outcomes[0][:2]!=outcomes[1][:2] or outcomes[0][-1]==outcomes[1][-1]:
         return None
@@ -203,7 +214,7 @@ def select(rows):
             "sourceFile":a["file"],"control":{"op":a_action[0],"label":a_action[1]},
             "nativeResultROIs":[list(r) for r in outputs],
             "recordedSettingContext":context_pair(rows),"selectionHistory":selection_history(rows),
-            "settingsAreNotOutputUnits":True}
+            "settingsAreNotOutputUnits":True,**({"syntheticCalculationExamples":True} if calculated else {})}
 
 
 def _bbox_px(roi, size):
@@ -402,6 +413,9 @@ def comparison_frame(clips,rows,plan,u,product,colors):
     cw=920
     base,accent=_color_pair(images,colors)
     settings=context_pair(rows)
+    if plan.get('syntheticCalculationExamples') is True:
+        if len(settings)!=2:raise ValueError("Calculator comparison requires one visible changed example setting")
+        settings=[dict(setting,tag='Example input') for setting in settings]
     if plan.get('kind')=='native-markdown-layouts':
         names={'markup:heading':'Heading + emphasis','markup:list':'Heading + list'}
         proofs=plan.get('layoutProbes')

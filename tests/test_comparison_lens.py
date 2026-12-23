@@ -54,6 +54,23 @@ class ComparisonTests(unittest.TestCase):
                 if changed=='overlap':r[1]['sourceFrames']=[4,9]
                 self.assertIsNone(L.select(r))
 
+    def test_calculator_pair_requires_one_example_change_and_the_same_result_slot(self):
+        rows=records()
+        for i,(r,n) in enumerate(zip(rows,('10','20'))):
+            r.update(surface={'kind':'native-numeric-panel','key':'result','slot':1,'label':'Measured total',
+                              'calculatorKey':'inputs','syntheticInputs':True,'afterSig':str(i)*64},
+                     actions=[{'op':'fill','label':'Distance','probe':n,'setupOnly':True},
+                              {'op':'fill','label':'Duration','probe':'6','setupOnly':True},
+                              {'op':'numeric_panel','label':'Calculate','probe':('numeric:a','numeric:b')[i]}])
+        plan=L.select(rows)
+        self.assertTrue(plan['syntheticCalculationExamples'])
+        self.assertEqual([s['value'] for s in plan['recordedSettingContext']],['10','20'])
+        copied=copy.deepcopy(rows)
+        copied[1]['actions'][1]['probe']='8'
+        self.assertIsNone(L.select(copied))
+        rows[1]['surface']['slot']=2
+        self.assertIsNone(L.select(rows))
+
     def test_opening_uses_first_frame_and_safe_crop_of_actual_control(self):
         r=records()[0]
         cold=frame(r['resultROI'],(170,140,10))
