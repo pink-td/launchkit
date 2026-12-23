@@ -231,7 +231,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
     native_checks=[]
     segments[0]['text']=director.hook
     if director.readout_design:
-        segments[0].update(row=0,text='Original calculator workspace before changing any input')
+        segments[0].update(row=0,text='Original workspace before changing any input')
     elif director.palette_design:
         segments[0].update(row=0,text='Original palette workspace before generating colors')
     elif director.single_ending:
@@ -249,7 +249,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
             if director.readout_design:
                 i=s["row"]
                 label=director.readout_design["labelROIs"][i]
-                named=dict(rows[i],resultROI=label,after='',resultKind='native-number-associated-label',resultIsLiteralText=False)
+                named=dict(rows[i],resultROI=label,after='',resultKind='native-readout-associated-label',resultIsLiteralText=False)
                 q=capture_reference(work,clips[i],director.last_map,named,frame_count,num,identity=True)
                 q["verificationRole"]=f'readout-original-action-label-{i+1}';native_checks.append(q)
             identity=((director.art or {}).get("journey") or {}).get("identityROI")
@@ -280,7 +280,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 label_roi=director.readout_design["labelROIs"][i]
                 if not label or not label_roi or label.get('row')!=1:
                     raise ValueError('Numerical ending lost its associated native label')
-                named=dict(target,resultROI=label_roi,after='',resultKind='native-number-associated-label',resultIsLiteralText=False)
+                named=dict(target,resultROI=label_roi,after='',resultKind='native-readout-associated-label',resultIsLiteralText=False)
                 q=capture_layer(work,source,label,named,frame_count,num,1)
                 q['verificationRole']='readout-original-end-label';native_checks.append(q)
         if director.palette_design and s['role'] in ('hook','end') and k in (round(s['frames']*.24),round(s['frames']*.84)):

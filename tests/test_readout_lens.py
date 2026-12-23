@@ -37,6 +37,8 @@ def data(family):
                resultROI=result,labelROI=label,beforeSig=str(i+1)*64,afterSig=str(i+2)*64,probe=probes[i])
         if family=='native-live-numeric':
             s.update(resultKey='id:result',labelKey='id:title')
+        elif family=='native-live-text':
+            s.update(inputKey='id:original',resultKey='id:result',labelKey='id:title',resultLabel=s.pop('label'))
         else:
             s.update(calculatorKey='panel',slot=0,textKey='id:result')
         return dict(id=i,proved=True,mediaSource=next(iter(NATIVE)),file='actual.clip',hash='c'*64,
@@ -49,7 +51,7 @@ def data(family):
 
 
 class Readout(unittest.TestCase):
-    def test_genuine_separate_label_value_mapping_both_numeric_kinds(self):
+    def test_genuine_separate_label_and_readout_mapping_across_families(self):
         for family in lens._FAMILIES:
             rows,clips=data(family)
             plan=lens.select(rows,clips)
