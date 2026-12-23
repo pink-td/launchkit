@@ -226,7 +226,8 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase"):
+        if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
             return False
@@ -255,6 +256,10 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="interval_task":
+        from tools.native_interval_action import PROBES,TAG
+        allowed=(tag==typ==TAG and bool(spec.get("intervalChartKey")) and probe in PROBES and
+                 all(row.get(k)==spec.get(k) for k in ("intervalKey","intervalChartKey","intervalPhase")))
     elif op=="pixel_grid":
         allowed=(tag==typ=="native-pixel-grid" and bool(spec.get("pixelGridKey"))
                  and bool(spec.get("pixelGridInputKey")) and all(row.get(k)==spec.get(k) for k in ("pixelGridKey","pixelGridSize","pixelGridInputKey"))
@@ -351,10 +356,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001)) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -382,11 +387,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -414,6 +419,16 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="interval_task" and isinstance(delivered,dict):
+                interval_receipt=delivered
+                act=delivered["at"]
+                named=delivered.get("setup") or []
+                if not negative and s["probe"]=="interval:create" and len(named)==1:
+                    u,v,w,h=delivered["fieldBoxes"]["action"]
+                    actions.append({"op":"click","label":"Add local task","probe":"","at":act,"setupOnly":True,
+                                    "nativeControlROI":[(u+w*.5)/W,(v+h*.5)/H,w/W,h/H]})
+                    act=named[0]["at"]
+                    row=dict(row,box=named[0]["box"])
             if s["op"] in ("numeric_panel","dated_record") and isinstance(delivered,dict):
                 if s["op"]=="numeric_panel":numeric_receipt=delivered
                 else:dated=gate.dated_receipt(delivered,dated_anchor)
@@ -461,7 +476,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -522,6 +537,14 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-interval-chart" in ((surface or {}).get("kind"),old.get("kind")):
+            now=surface or {}
+            if (now.get("kind")==old.get("kind")=="native-interval-chart" and
+                    all(now.get(k)==old.get(k) for k in ("key","name","startIndex"))
+                    and now.get("probe")=="interval:extend" and old.get("probe")=="interval:create" and
+                    old.get("afterSig")==now.get("beforeSig") and shows(run,0,prior)):
+                return "same_named_native_task_keeps_start_and_extends_its_actual_bar"
+            return None
         if "native-pixel-grid" in ((surface or {}).get("kind"),old.get("kind")):
             now=surface or {}
             if (now.get("kind")==old.get("kind")=="native-pixel-grid" and
@@ -656,7 +679,8 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                                   raster_prior=older if older.get("kind")=="native-raster" else None,
                                   quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                   calendar_prior=older if older.get("kind")=="native-calendar" else None,
-                                  pixel_prior=older if older.get("kind")=="native-pixel-grid" else None)
+                                  pixel_prior=older if older.get("kind")=="native-pixel-grid" else None,
+                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None)
     from tools.business_outcome import bound
     if not observed or not bound(observed.get("surface")):
         failure=gate.rejection_after_replay(*[dict(r,errors={"page_error":r.get("routing",{}).get("page_error",0)}) for r in (control,real,replay)])
@@ -713,6 +737,8 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-interval-chart" and len(plan)==1
+                and last["op"]=="interval_task" and last["probe"]=="interval:extend"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-pixel-grid" and len(plan)==1
                 and last["op"]=="pixel_grid" and last["probe"]=="grid:accent"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-dated-record" and len(plan)==1
@@ -834,7 +860,8 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                                           raster_prior=older if older.get("kind")=="native-raster" else None,
                                           quiz_prior=older if older.get("kind")=="native-quiz" else None,
                                           calendar_prior=older if older.get("kind")=="native-calendar" else None,
-                                  pixel_prior=older if older.get("kind")=="native-pixel-grid" else None)
+                                  pixel_prior=older if older.get("kind")=="native-pixel-grid" else None,
+                                  interval_prior=older if older.get("kind")=="native-interval-chart" else None)
                     if not check or m["text"] not in check["matched"]:
                         raise Stop("result", "recording_did_not_preserve_positive_vs_negative_visual_proof")
                     layout = result_layout(actual,check,m["text"])

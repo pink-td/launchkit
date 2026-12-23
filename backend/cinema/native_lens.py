@@ -67,7 +67,7 @@ def scene_type(r):
     value=clean(r.get('value',''))
     if r.get('op') in ('drag','ink','pixel_grid') or r.get('resultKind') in ('svg','canvas','ink-canvas','native-pixel-grid'):return 'shape'
     if r.get("resultKind")=="markup-preview":return "paper"
-    if r.get('resultKind') in ('list','inventory'):return 'collection' 
+    if r.get('resultKind') in ('list','inventory','native-interval-chart'):return 'collection'
     if len(value)>9 and ('#' in value or bool(re.search('[\u3400-\u9fff]{6}',value))) and not re.search('[{}<>]',value):return 'paper'
     return 'instrument'
 def subject(r):

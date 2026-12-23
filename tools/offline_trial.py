@@ -607,10 +607,12 @@ def available_controls(page):
     from tools.native_dated_form import candidate_rows as dated_forms
     date_actions=dated_forms(page)
     routes=local_tabs(page)
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels
+    from tools.native_interval_action import candidate_rows as intervals
+    jobs=[dict(r,hint="") for r in intervals(page)]
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -665,7 +667,17 @@ def pixel_action(page,row,value,*,control):
     except (ValueError,RuntimeError):raise Rejection("action","native_pixel_canvas_not_safely_painted") from None
 
 
+def interval_action(page,row,value,*,control):
+    from tools.native_interval_action import perform,Rejected
+    try:return perform(page,row,value,control=control)
+    except Rejected as exc:
+        why=str(exc)
+        if not re.fullmatch(r"interval_[a-z_]{5,76}",why):why="interval_native_action_not_available"
+        raise Rejection("action",why) from None
+
+
 def hover_action(page,row,el,op,value):
+    if op=="interval_task":return interval_action(page,row,value,control=True)
     if op=="pixel_grid":return pixel_action(page,row,value,control=True)
     if op=="dated_record":return dated_record_action(page,row,value,control=True)
     if op=="local_tab":return local_tab_action(page,row,value,control=True)
@@ -711,6 +723,7 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="interval_task":return interval_action(page,row,probe,control=False)
     if op=="pixel_grid":return pixel_action(page,row,probe,control=False)
     if op=="dated_record":return dated_record_action(page,row,probe,control=False)
     if op=="local_tab":return local_tab_action(page,row,probe,control=False)
@@ -782,13 +795,17 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("intervalChartKey"):
+            if c.get("intervalPhase") in ("interval:create","interval:extend"):
+                interval.append([{"row":c,"op":"interval_task","value":c["intervalPhase"]}])
+            continue
         if c.get("pixelGridKey"):
             pixel.extend([[{"row":c,"op":"pixel_grid","value":v}] for v in ("grid:outline","grid:accent")])
             continue
@@ -873,13 +890,13 @@ def plans(rows):
         combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     samples=samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -964,6 +981,9 @@ def surface_samples(page):
         from tools.native_numeric_result import OBSERVE_JS as RESULT_NUMBERS
         numeric=page.evaluate(RESULT_NUMBERS)
         if not isinstance(numeric,list) or len(numeric)>8:return []
+        from tools.native_interval_widgets import observe as native_intervals
+        schedule=native_intervals(page)
+        if isinstance(schedule,dict):items.append(schedule)
         from tools.native_pixel_grid import observe as native_grid
         px=native_grid(page)
         if isinstance(px,dict):items.append(px)
@@ -1013,7 +1033,24 @@ def surface_samples(page):
             if len(checked_event)<=16000 and not SECRET.search(checked_event):items.append(event)
         return items
     except ImportError:return []
-def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None):
+def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None):
+    if any(s.get("op")=="interval_task" for s in plan):
+        from tools.native_interval_result import verify as interval_verify
+        if len(plan)!=1:return None,0
+        action=plan[-1]
+        key=action["row"].get("intervalChartKey")
+        receipts=[r.get("intervalReceipt") for r in (negative,one,two)]
+        for i,item in enumerate(receipts):
+            if (not isinstance(item,dict) or not key or item.get("key")!=key or not item.get("sameDocument")
+                    or item.get("probe")!=action.get("value") or item.get("control") is not (i==0)):
+                return None,0
+        after=receipts[1].get("afterDuration")
+        if after!=receipts[2].get("afterDuration") or not isinstance(after,str) or not re.fullmatch(r"[1-9][0-9]{0,4}",after):
+            return None,0
+        from tools.native_interval_action import NAME
+        if any(x.get("name")!=NAME for x in receipts):return None,0
+        intent={"name":NAME,"duration":int(after)}
+        return interval_verify(negative,one,two,[dict(action,intervalIntent=intent)],prior=interval_prior)
     if any(s.get("op")=="pixel_grid" for s in plan):
         if len(plan)!=1:return None,0
         from tools.native_pixel_grid_proof import verify as grid_verify
@@ -1170,7 +1207,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-pixel-grid':
+    if (proof or {}).get('kind')=='native-interval-chart':
+        from tools.native_interval_result import state_at
+    elif (proof or {}).get('kind')=='native-pixel-grid':
         from tools.native_pixel_grid_proof import state_at
     elif (proof or {}).get('kind')=='native-dated-record':
         from tools.native_dated_record_proof import state_at
@@ -1449,8 +1488,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid") for p in plan))
+        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1463,6 +1502,9 @@ def observe(browser, snapshot, entry, plan, mode):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")
                     authorize_form_step(page,live,p["op"],p["value"])
+                if p["op"]=="interval_task" and (len(plan)!=1 or not c.get("intervalChartKey") or any(
+                        c.get(k)!=live.get(k) for k in ("intervalChartKey","intervalKey","intervalPhase"))):
+                    raise Rejection("action","interval_native_workspace_identity_changed")
                 if p["op"]=="pixel_grid":
                     if len(plan)!=1 or not c.get("pixelGridKey") or any(
                             c.get(k)!=live.get(k) for k in ("pixelGridKey","pixelGridSize","pixelGridInputKey")):
@@ -1514,10 +1556,12 @@ def observe(browser, snapshot, entry, plan, mode):
                 if i == len(plan) - 1 and mode == "control":
                     native=hover_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="numeric_panel":numeric_receipt=native
+                    if p["op"]=="interval_task":interval_receipt=native
                     if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                 else:
                     native=apply_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="numeric_panel":numeric_receipt=native
+                    if p["op"]=="interval_task":interval_receipt=native
                     if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
@@ -1552,7 +1596,7 @@ def observe(browser, snapshot, entry, plan, mode):
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
-                "calendarBefore":calendar_before,"datedReceipt":dated,
+                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,
                 **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else
                    {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
     finally:
@@ -1716,7 +1760,8 @@ def handle_browser(args, out, snapshot, report):
                 schedule=[p for p in schedule if not any(s["op"]=="raster_scene" and s["value"]=="raster:grayscale" or
                           s["op"]=="quiz_step" and s["value"]!="quiz:start" or
                           s["op"]=="calendar_step" and s["value"]=="calendar:day" or
-                          s["op"]=="pixel_grid" and s["value"]!="grid:outline" for s in p)]
+                          s["op"]=="pixel_grid" and s["value"]!="grid:outline" or
+                          s["op"]=="interval_task" and s["value"]!="interval:create" for s in p)]
                 group.update(found, stage="action", eligiblePlans=len(schedule))
                 update("action", "no_supported_safe_native_action")
                 priority=[]
@@ -1726,7 +1771,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:
