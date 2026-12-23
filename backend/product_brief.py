@@ -149,6 +149,13 @@ def creative_premise(research,rows):
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
     va,vb=a.get('surface') or {},b.get('surface') or {}
+    if (va.get('kind')==vb.get('kind')=='native-box-shadow' and va.get('key')==vb.get('key') and
+            (va.get('probe'),vb.get('probe'))==('shadow:first','shadow:contrast') and
+            va.get('afterSig')==vb.get('beforeSig') and va.get('newX')!=vb.get('newX') and
+            all(q.get('horizontalTranslationProved') is True for q in (va,vb))):
+        return pack('original-shadow-directions','Where should the shadow fall?',
+                    'See the same object cast a shadow in two directions, beside the CSS it generated.',
+                    ref(r'box.?shadow|css|shadow generator'),[va['value'],vb['value']])
     if (va.get('kind')==vb.get('kind')=='native-data-reduction' and va.get('key')==vb.get('key') and
             va.get('probe')=='import' and vb.get('probe')=='deduplicate' and
             va.get('afterSig')==vb.get('beforeSig') and va.get('authoredDuplicatesVisible') is True and

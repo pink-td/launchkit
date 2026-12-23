@@ -99,7 +99,8 @@ class Director:
         from backend.cinema.raster_lens import select as raster
         from backend.cinema.quiz_lens import select as quiz
         from backend.cinema.calendar_lens import select as calendar
-        self.compare=(raster(rows) or quiz(rows) or calendar(rows) or timer(rows) or board(rows) or reading(rows) or select(rows)) if self.native else None
+        from backend.cinema.shadow_lens import select as shadow
+        self.compare=(shadow(rows) or raster(rows) or quiz(rows) or calendar(rows) or timer(rows) or board(rows) or reading(rows) or select(rows)) if self.native else None
         from backend.cinema.launch_art import prepare
         self.art=prepare(j,intent,rows,clips) if self.native else None
         self.single_ending=None
@@ -124,6 +125,8 @@ class Director:
             self.art["openingStyle"]="native-readout-causal-question" if self.readout_question else "native-readout-context-before-adjustment"
         elif self.single_ending:
             self.art["openingStyle"]="original-native-workspace-into-action"
+        elif (self.compare or {}).get('kind')=='native-shadow-translation':
+            self.art['openingStyle']='original-shadow-question-before-adjustment'
         elif self.native and not self.compare and not self.art.get('journey') and not self.art.get('ink'):
             from backend.cinema.default_native_hook import select as true_preview
             self.default_hook=true_preview(rows[0],clips[0])
@@ -180,6 +183,13 @@ class Director:
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame
             visual,self.map_overlay=drawing_frame(self.art,self.clips[-1],self.rows,u,role)
+            return visual
+        if self.native and role in ('hook','end') and (self.compare or {}).get('kind')=='native-shadow-translation':
+            from backend.cinema import shadow_lens as SL
+            if role=='hook':
+                visual,self.map_overlay=SL.opening(self.clips,self.rows,self.compare,u)
+            else:
+                visual,self.map_overlay=SL.ending(self.clips,self.rows,self.compare,u,self.product)
             return visual
         if self.native and role in ('hook','end') and (self.compare or {}).get('kind')=='native-calendar-day':
             from backend.cinema import calendar_lens
@@ -329,7 +339,7 @@ class Director:
         self.last_map=(p,vbox)
         d=ImageDraw.Draw(visual)
         ring=(k-(clock['actionFrame']-2))/(.21*FPS) if clock else (u-.14)/.20
-        if 0<ring<1 and r['op'] not in ('ink','drop_markup','pixel_grid') and r.get('mediaSource')!='operator_recording_matched_to_verified_step':
+        if 0<ring<1 and r['op'] not in ('ink','drop_markup','pixel_grid','shadow_step') and r.get('mediaSource')!='operator_recording_matched_to_verified_step':
             a=ring;sw,sh=im.size
             cx=(r['point'][0]*sw-vbox[0])*W/vbox[2];cy=(r['point'][1]*sh-vbox[1])*H/vbox[3]
             if 20<cx<W-20 and 20<cy<H-20:
@@ -338,7 +348,7 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,readoutOpening=(self.readout_question or {}).get("mode"),
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind')=='native-raster-grayscale' else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'original_shadow_workspace' if (self.compare or {}).get('kind')=='native-shadow-translation' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,readoutOpening=(self.readout_question or {}).get("mode"),
            metricSecondary=bool((self.readout_design or {}).get("secondary")),hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

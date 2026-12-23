@@ -181,7 +181,7 @@ def render(work,folder,j,intent,rows,tool,min_free):
     if soundtrack not in SCORES:raise ValueError('Unknown project score')
     score=dict(soundtrack=soundtrack,bpm=j['finalPlan'].get('bpm') or SCORES[soundtrack]['bpm'],studio={'arrangement':theme.get('arrangement','chamber')},
       shots=[dict(start=s['start'],end=s['end'],role='peak' if s['role']=='result' else s['role'],energy=.7 if s['role']=='result' else .5,device='screen') for s in segments],
-      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup','fill_native_markup') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
+      events=[dict(time=(s.get('actionClock') or {}).get('actionSec',s['start']+.23*(s['end']-s['start'])),action='key' if rows[s['row']]['op'] in ('fill','enter','fill_markup','fill_native_markup','shadow_step') else 'tap',gain=.30) for s in segments[1:-1] if rows[s['row']].get('mediaSource')!='operator_recording_matched_to_verified_step'])
     if j.get('nativeProduction'):
         from backend.cinema.action_clock import position
         from backend.cinema.brush_sound import cue as brush_cue
@@ -238,6 +238,9 @@ def render(work,folder,j,intent,rows,tool,min_free):
         segments[0].update(row=0,text='Original palette workspace before generating colors')
     elif director.single_ending:
         segments[0].update(row=0,text='Original workspace before any recorded action')
+    elif (director.compare or {}).get('kind')=='native-shadow-translation':
+        segments[0].update(row=0,text='Original shadow workspace and native control')
+        segments[-1].update(text='Two original shadow directions with both original CSS outputs')
     elif director.default_hook:
         segments[0].update(row=0,text='Verified result preview, then original operation')
     elif director.native and not director.compare and not director.art.get('journey') and not director.art.get('ink'):
@@ -427,7 +430,35 @@ def render(work,folder,j,intent,rows,tool,min_free):
             anchor=SimpleNamespace(get=lambda _position:clips[0].get(0))
             q=capture_layer(work,anchor,layer,reference,frame_count,num,0)
             q['verificationRole']='timer-opening-native-baseline';native_checks.append(q)
-        if s['role']=='end'  and director.compare and k in (round(s['frames']*.80),round(s['frames']*.94)):
+        shadow=(director.compare or {}).get('kind')=='native-shadow-translation'
+        if shadow and s['role']=='hook' and k==round(s['frames']*.75):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or m.get('kind')!='original-shadow-workspace' or len(layers)!=1:
+                raise ValueError('Opening lost the native pre-adjustment shadow workspace')
+            l=layers[0];r=rows[0]
+            if l.get('row')!=0 or l.get('sourceFrame')!=r['sourceFrames'][0]:
+                raise ValueError('Shadow opening did not use the original baseline')
+            ref=dict(r,resultROI=l['sourceResultROI'],after='',resultIsLiteralText=False)
+            q=capture_layer(work,SimpleNamespace(get=lambda p:clips[0].get(0)),l,ref,frame_count,num,0)
+            q['verificationRole']='shadow-native-original-baseline';native_checks.append(q)
+        if shadow and s['role']=='end' and k in (round(s['frames']*.80),round(s['frames']*.94)):
+            from backend.cinema.frame_check import capture_layer
+            layers=m.get('layers',[])
+            if not m.get('qualifiedForDecode') or m.get('kind')!='original-shadow-results-pair' or len(layers)!=4:
+                raise ValueError('Closing lost the two original shadows or their own CSS')
+            for slot,l in enumerate(layers):
+                side=slot//2;mode=('preview','css')[slot%2];row=rows[side]
+                exact=director.compare['views'][side]
+                roi=exact['nativePaint' if mode=='preview' else 'nativeCSS']
+                value=exact['css'] if mode=='css' else ''
+                if l.get('row')!=side or l.get('sourceFrame')!=row['sourceFrames'][1] or l.get('role')!='shadow-'+mode:
+                    raise ValueError('Shadow CSS or picture was substituted or moved between states')
+                ref=dict(row,resultROI=roi,after=value,resultIsLiteralText=mode=='css',resultKind='shadow-native-'+mode)
+                q=capture_layer(work,clips[side],l,ref,frame_count,num,slot)
+                q['verificationRole']=f'shadow-native-{mode}-{side+1}';native_checks.append(q)
+        if s['role']=='end' and director.compare and not shadow and k in (round(s['frames']*.80),round(s['frames']*.94)):
             m=director.map_overlay or {}
             if not m.get('qualifiedForDecode') or len(m.get('layers',[]))!=2:raise ValueError('Comparison did not preserve both true outcomes')
             from backend.cinema.frame_check import capture_layer
