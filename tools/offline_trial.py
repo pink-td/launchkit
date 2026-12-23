@@ -1870,8 +1870,12 @@ def handle_browser(args, out, snapshot, report):
             candidates.append(entry)
     if not candidates:
         reasons={r.get("reason") for r in report["runs"] if r.get("stage")=="build"}
-        if len(reasons)==1 and all(snapshot.module_preflights.get(e,{}).get("status")=="blocked" for e in entries):
-            why=next(iter(reasons))
+        one=next(iter(reasons)) if len(reasons)==1 else None
+        precise=isinstance(one,str) and (
+            one in ("external_script_required","unbuilt_or_missing_script","unsupported_script_reference") or
+            re.fullmatch(r"(?:tailwind|theme|class|offline_typescript|cdn)_[a-z0-9 _-]{1,96}",one))
+        if one and (precise or all(snapshot.module_preflights.get(e,{}).get("status")=="blocked" for e in entries)):
+            why=one
         else:
             why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "no_entry_with_bundled_dependencies"
         raise Rejection("build",why)
