@@ -149,6 +149,13 @@ def creative_premise(research,rows):
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
     va,vb=a.get('surface') or {},b.get('surface') or {}
+    if (va.get('kind')==vb.get('kind')=='native-data-reduction' and va.get('key')==vb.get('key') and
+            va.get('probe')=='import' and vb.get('probe')=='deduplicate' and
+            va.get('afterSig')==vb.get('beforeSig') and va.get('authoredDuplicatesVisible') is True and
+            vb.get('orderedValueDeduplication') is True and va.get('datasetFingerprint')==vb.get('datasetFingerprint')):
+        return pack('remove-repeated-native-rows','Which records repeat?',
+                    'The original table loses one duplicate without changing the order of the other rows.',
+                    ref(r'csv|duplicate|cleaning'),[a['after'],b['after']])
     if (va.get('kind')==vb.get('kind')=='native-palette' and va.get('key')==vb.get('key') and
             va.get('afterSig')==vb.get('beforeSig') and va.get('probe')=='palette:generate' and
             vb.get('probe')=='palette:resize' and type(va.get('count')) is int and

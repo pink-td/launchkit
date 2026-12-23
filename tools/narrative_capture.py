@@ -262,6 +262,10 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="data_reduction":
+        from tools.data_reduction_action import PROBE,TAG
+        allowed=(tag==typ==TAG and probe==PROBE and bool(spec.get("dataReductionKey")) and
+                 all(row.get(k)==spec.get(k) for k in ("dataReductionKey","dataReductionSampleSha256")))
     elif op=="text_metrics_step":
         from tools.text_metrics_action import PROBES,TAG
         allowed=(tag==typ==TAG and bool(spec.get("textMetricsKey")) and probe in PROBES and
@@ -378,10 +382,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001)) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -409,7 +413,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
@@ -441,6 +445,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="data_reduction" or (s["op"]=="choose_sample" and s["probe"]=="sample:csv-dedup"):
+                if not isinstance(delivered,dict):raise Stop("action","data_reduction_action_receipt_missing")
+                data_reduction_receipt=delivered.get("dataReductionReceipt",delivered)
             if s["op"] in ("live_text_step","text_metrics_step") and isinstance(delivered,dict):live_text_receipt=delivered
             if s["op"]=="live_numeric_step" and isinstance(delivered,dict):live_numeric_receipt=delivered
             if s["op"]=="palette_step" and isinstance(delivered,dict):palette_receipt=delivered
@@ -501,7 +508,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -638,6 +645,17 @@ def continuity(run, prior, region, text, surface=None):
                     now.get("probe")!=old.get("probe") and old.get("afterSig")==now.get("beforeSig")
                     and now.get("beforeSig")!=now.get("afterSig") and shows(run,0,prior)):
                 return "same_calculator_with_a_single_changed_example_input"
+            return None
+        if "native-data-reduction" in ((surface or {}).get("kind"),old.get("kind")):
+            now=surface or {}
+            if (old.get("kind")==now.get("kind")=="native-data-reduction"
+                and old.get("probe")=="import" and now.get("probe")=="deduplicate"
+                and old.get("key")==now.get("key") and bool(old.get("sourceSampleSha256"))
+                and old.get("sourceSampleSha256")==now.get("sourceSampleSha256")
+                and old.get("datasetFingerprint")==now.get("datasetFingerprint")
+                and old.get("afterSig")==now.get("beforeSig") and now.get("beforeSig")!=now.get("afterSig")
+                and shows(run,0,prior)):
+                return "same_original_table_with_duplicate_rows_removed"
             return None
         if "native-raster" in ((surface or {}).get("kind"),old.get("kind")):
             from tools.raster_scene_proof import linked as same_raster

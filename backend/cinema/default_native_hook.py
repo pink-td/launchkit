@@ -122,6 +122,9 @@ def frame(clip, row, plan, u):
     base = Image.new("RGB", _SIZE, (22, 25, 27))
     x, y, w, h = rect
     base.paste(_view(image, crop, rect), (x, y))
-    ImageDraw.Draw(base).text((x, y + h + 21), "Result preview", font=_font(24),
+    source=row.get('surface') or {}
+    label="Before cleanup: repeated rows" if (source.get('kind')=='native-data-reduction' and
+             source.get('probe')=='import' and source.get('authoredDuplicatesVisible') is True) else "Result preview"
+    ImageDraw.Draw(base).text((x, y + h + 21), label, font=_font(24),
                              fill=(220, 226, 225), anchor="lt")
     return base, dict(kind=KIND, qualifiedForDecode=True, layers=[layer], identityLayer=identity_layer)

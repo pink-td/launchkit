@@ -54,6 +54,15 @@ class Rejected(ValueError):
 
 def dataset(key):
     """Return finite immutable bytes, raw text, and explicitly synthetic origin."""
+    if key=="sample:csv-dedup":
+        from tools.data_reduction_action import HEADERS,ROWS
+        rows=(HEADERS,*ROWS)
+        text="".join(",".join(row)+chr(10) for row in rows)
+        raw=text.encode("ascii")
+        name="studio-quality-example.csv"
+        return dict(key=key,name=name,mimeType="text/csv",buffer=raw,text=text,rows=rows,
+                    identity=dict(source="studio-generated-synthetic-input",filename=name,
+                                  bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest()))
     if key not in KEYS:
         raise Rejected("only_builtin_table_samples")
     rows=tuple(tuple(v for v in r) for r in demo_inputs._ROWS)
@@ -194,6 +203,7 @@ return (Array.isArray(nodes)?nodes:[nodes]).slice(0,180).map((e,index)=>{
   return {index,tag,type:'file-picker',id:safeStr(e.id,70),label:labels(e),hint:hints(e),
           box:box(e),visible:true,form:false,samplePicker:true,
           nativeDirect:nativeFile(e),nativeLinked:!!file,
+          fileSlot:file?[...document.querySelectorAll('input[type=file]')].indexOf(file):null,
           fieldHint:file?hints(file):'',accept:file?(file.getAttribute('accept')||'').slice(0,140):''};
 }).filter(Boolean);
 }"""
@@ -261,6 +271,21 @@ def picker_candidates(page):
             out.append(checked)
         if len(out)>=12:
             break
+    fits=[c for c in out if "sample:csv" in c["sampleKeys"] and type(c.get("fileSlot")) is int
+          and 0<=c["fileSlot"]<180]
+    explicit=[c for c in out if "sample:csv" in c["sampleKeys"] and not c.get("nativeLinked") and
+              re.fullmatch(r"(?:choose|browse|select|open|load) (?:a |local )?csv(?: file)?",
+                           re.sub(r"^[^\w]+","",c["label"]).strip(),re.I)]
+    source=None
+    if fits and len({c["fileSlot"] for c in fits})==1 and not explicit:
+        # Native field and its explicit label are the same chooser, not two imports.
+        source=min(fits,key=lambda c:(not c["nativeDirect"],c["pickerIndex"]))
+    elif not fits and len(explicit)==1:
+        # Only the actual isolated FileChooser event may confirm the unlinked native control.
+        source=explicit[0]
+    if source:
+        from tools.data_reduction_action import KEY,can_prepare
+        if can_prepare(page):source["sampleKeys"].insert(0,KEY)
     return out
 
 
@@ -297,6 +322,7 @@ def _text_target(page,row,key):
 def _picker_target(page,row,key):
     if row.get("samplePicker") is not True or key not in (row.get("sampleKeys") or []):
         raise Rejected("not_a_verified_visible_picker_candidate")
+    actual_type="sample:csv" if key=="sample:csv-dedup" else key
     options=picker_candidates(page)
     matching=[x for x in options if x["pickerIndex"]==row.get("pickerIndex") and
               _same_control(row,x) and key in x["sampleKeys"]]
@@ -305,7 +331,7 @@ def _picker_target(page,row,key):
     target=page.locator(PICKER_SELECTOR).nth(matching[0]["pickerIndex"]).element_handle(timeout=1200)
     current=target.evaluate(PICKERS_JS)
     current=_picker(current[0]) if isinstance(current,list) and len(current)==1 else None
-    if not current or not _same_control(row,current) or key not in current["sampleKeys"]:
+    if not current or not _same_control(row,current) or actual_type not in current["sampleKeys"]:
         raise Rejected("visible_picker_became_unavailable")
     return target,current
 
@@ -327,6 +353,8 @@ def apply_sample(page,row,op,key):
         raise Rejected("unknown_sample_action")
     start=_offline_page(page)
     data=dataset(key)
+    if key=="sample:csv-dedup" and op!="choose_sample":
+        raise Rejected("cleanup_sample_requires_native_file_chooser")
     if op=="paste_sample":
         handle,current=_text_target(page,row,key)
         capacity=current.get("maxLength")
@@ -360,13 +388,14 @@ def apply_sample(page,row,op,key):
     if not _safe_hints(own):
         raise Rejected("actual_filechooser_is_not_local_sample_intake")
     allowed=_accept(native.get("accept"))
+    actual_type="sample:csv" if key=="sample:csv-dedup" else key
     explicit=_format(own)
     if re.search(r"\bhtml\b",own,re.I) and "sample:html" not in explicit:
         explicit.append("sample:html")
     if allowed:
-        if not ACCEPTS[key]&allowed:
+        if not ACCEPTS[actual_type]&allowed:
             raise Rejected("actual_filechooser_does_not_accept_requested_sample_format")
-    elif key not in explicit:
+    elif actual_type not in explicit:
         raise Rejected("actual_filechooser_has_no_matching_dataset_format")
     if _offline_page(page)!=start:
         raise Rejected("offline_page_navigated_before_file_selection")
@@ -375,4 +404,9 @@ def apply_sample(page,row,op,key):
     chooser.set_files({"name":data["name"],"mimeType":data["mimeType"],"buffer":data["buffer"]},timeout=1900)
     if _offline_page(page)!=start:
         raise Rejected("offline_page_navigated_during_file_selection")
-    return {"action":op,"identity":data["identity"],"nativeChooser":True,"proof":False}
+    receipt={"action":op,"identity":data["identity"],"nativeChooser":True,"proof":False}
+    if key=="sample:csv-dedup":
+        from tools.data_reduction_action import note_import,Rejected as BindingRejected
+        try:receipt["dataReductionReceipt"]=note_import(page,data["identity"])
+        except BindingRejected as why:raise Rejected(str(why)) from None
+    return receipt
