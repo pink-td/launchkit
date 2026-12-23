@@ -103,6 +103,9 @@ def native_story_durations(rows,bpm,fps):
     """Frame budgets follow actual setup actions, outcome length and score beats."""
     import re
     if not 2<=len(rows)<=3:return None
+    if len(rows)==2 and all(r.get('resultKind')=='native-palette' for r in rows):
+        before,after=(max(.6,min(3.5,float(r['sourceClock']['recordedSeconds']))) for r in rows)
+        return 'native-chromatic-two-step',[round(t*fps) for t in (2.18,4.25+.25*before,5.05+.23*after,4.0)]
     beat=60.0/max(60.,min(170.,float(bpm or 108)))
     snap=lambda seconds,quantum=.5:round(seconds/(beat*quantum))*(beat*quantum)
     def observed_values(r):
@@ -227,7 +230,9 @@ def render(work,folder,j,intent,rows,tool,min_free):
     director=Director(j,intent,clips,rows,primary,secondary)
     native_checks=[]
     segments[0]['text']=director.hook
-    if director.single_ending:
+    if director.palette_design:
+        segments[0].update(row=0,text='Original palette workspace before generating colors')
+    elif director.single_ending:
         segments[0].update(row=0,text='Original workspace before any recorded action')
     elif director.default_hook:
         segments[0].update(row=0,text='Verified result preview, then original operation')
@@ -245,6 +250,32 @@ def render(work,folder,j,intent,rows,tool,min_free):
                 q=capture_reference(work,clips[-1],director.last_map,full,frame_count,num,identity=True)
                 q["verificationRole"]="same-named-object-at-result";native_checks.append(q)
         m=director.map_overlay or {}
+        if director.palette_design and s['role'] in ('hook','end') and k in (round(s['frames']*.24),round(s['frames']*.84)):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            layers=m.get('layers',[])
+            side=s['role']=='hook';i=0 if side else 1
+            target=rows[i]
+            native_index=target['sourceFrames'][0 if side else 1]
+            if (m.get('kind')!=('native-palette-original-opening' if side else 'native-palette-original-ending') or
+                    len(layers)!=1 or layers[0].get('sourceFrame')!=native_index or layers[0].get('row')!=i):
+                raise ValueError('Palette lens lost its original source boundary')
+            source=(SimpleNamespace(get=lambda u:clips[0].get(0)) if side else clips[i])
+            if side:
+                roi=m.get('sourceNativeContextROI')
+                if not roi:raise ValueError('Palette opening lost original context')
+                target=dict(target,resultROI=roi,after='',resultKind='native-palette-pre-action',resultIsLiteralText=False)
+            q=capture_layer(work,source,layers[0],target,frame_count,num,0)
+            q['verificationRole']='palette-original-before' if side else 'palette-original-result'
+            native_checks.append(q)
+            if not side:
+                label=m.get('identityLayer')
+                original_ink=target.get('surface',{}).get('labelROI')
+                if not label or not original_ink or label.get('row')!=1:
+                    raise ValueError('Palette ending lost its original hex readout')
+                ink=dict(target,resultROI=original_ink,after='',resultKind='native-palette-exact-hex-layout',resultIsLiteralText=False)
+                q=capture_layer(work,source,label,ink,frame_count,num,1)
+                q['verificationRole']='palette-original-visible-hex';native_checks.append(q)
         if s['role']=='hook' and j.get('completeWorkflow') and k in (round(s['frames']*.22),round(s['frames']*.56)):
             from backend.cinema.frame_check import capture_layer
             from types import SimpleNamespace

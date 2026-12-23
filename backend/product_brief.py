@@ -125,6 +125,14 @@ def creative_premise(research,rows):
         return dict(schema='studio/editorial-premise/1',motif=motif,openingQuestion=question,viewingPayoff=payoff,documentReference=source,
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
+    va,vb=a.get('surface') or {},b.get('surface') or {}
+    if (va.get('kind')==vb.get('kind')=='native-palette' and va.get('key')==vb.get('key') and
+            va.get('afterSig')==vb.get('beforeSig') and va.get('probe')=='palette:generate' and
+            vb.get('probe')=='palette:resize' and type(va.get('count')) is int and
+            type(vb.get('count')) is int and va['count']!=vb['count']):
+        return pack('generate-and-shape-native-palette','See what these colors can become.',
+                    f"The original workspace moves from {va['count']} to {vb['count']} native swatches.",
+                    ref(r'palette|color generator|colour generator'),[a['after'],b['after']])
     from backend.cinema.raster_lens import select as verified_raster
     if verified_raster(rows):
         return pack('native-color-to-grayscale','Color is one way to see it.',
