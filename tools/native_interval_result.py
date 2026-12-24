@@ -160,6 +160,28 @@ def _patch(im,cx,cy):
     return tuple(round(median(p[c] for p in z)) for c in range(3))
 
 
+def _extension_lane(left, right, top, height, labels):
+    # A right-aligned title can cover every standard fractional sample on a
+    # short extension even though part of its new fill is visible. Preserve the
+    # same 3x3 patch checks. Seek one column with two disjoint interior patches
+    # clear of BOTH frames' label bounds, not samples on the reflowed text.
+    ys=[round(top+height*f) for f in (.22,.78)]
+    if ys[1]-ys[0]<4 or any(not top+2<=y<=top+height-2 for y in ys):
+        return []
+    options=[]
+    for x in range(math.ceil(left+2),math.floor(right-2)+1):
+        clearance=min(x-left,right-x)
+        for y in ys:
+            for a,b,w,h in labels:
+                if b-2<=y<=b+h+2:
+                    clearance=min(clearance,max(a-x,x-a-w))
+        if clearance>2:
+            options.append((clearance,x))
+    if not options:return []
+    _,x=max(options)
+    return [(x,y) for y in ys]
+
+
 def verify(negative,one,two,plan,prior=None):
     if not isinstance(plan,list) or not 1<=len(plan)<=20 or not isinstance(plan[-1],dict):return None,0
     p=plan[-1];row=p.get('row');probe=p.get('value')
@@ -216,6 +238,8 @@ def verify(negative,one,two,plan,prior=None):
         if right-left<8:return None,0
         points=[(left+(right-left)*fraction,b+h*height) for fraction in (.28,.52,.76) for height in (.22,.78)]
         points=[(x,y) for x,y in points if not any(q[0]-2<=x<=q[0]+q[2]+2 and q[1]-2<=y<=q[1]+q[3]+2 for q in (label,old_label))]
+        if len(points)<2 and old_bar:
+            points=_extension_lane(left,right,b,h,(label,old_label))
         if len(points)<2:return None,0
         stable=0
         for x,y in points:

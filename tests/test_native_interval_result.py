@@ -49,6 +49,26 @@ def run(stamp,mode,alter=None):
     return dict(surfaces=[state(phase0),state(phase1),state(phase1)],frames=[(0,f0),(1,f1),(2,f1)])
 
 
+def narrow_run(stamp, mode, *, false_paint=False):
+    # Doc-visible duration changes from 3 to 4. The label at a fixed
+    # right-side margin occupies the former fixed extension sampling lanes.
+    old = row(P.TITLE, stamp, 3, 220)
+    end = row(P.TITLE, stamp, 3 if mode == 'held' else 4, 220)
+    for named in (old, end):
+        bar = named['bar']
+        bar['box'][2:4] = [18 * named['duration'], 20]
+        bx, by, bw, bh = bar['box']
+        bar['labelBox'] = [bx + bw + 7, by + 1, 110, bh - 2]
+    def state(named):
+        return [dict(kind=P.KIND, key=KEY, stamp=stamp, box=BOX, rows=[named])]
+    actual = end
+    if false_paint:
+        actual = dict(end, bar=dict(end['bar'], box=old['bar']['box']))
+    f0, f1 = frame([old]), frame([actual])
+    return dict(surfaces=[state(old), state(end), state(end)],
+                frames=[(0, f0), (1, f1), (2, f1)])
+
+
 def plan(probe):
     return [dict(op='interval_task',value=probe,row=dict(intervalChartKey=KEY,box=[300,400,60,20]))]
 
@@ -68,3 +88,14 @@ class NativeIntervalTest(unittest.TestCase):
         for probe in ('move-old','move-id','heading','unscaled','detached-label','offscreen-subject','no-camera'):
             self.assertEqual(P.verify(held,x,run(3,'extend',probe),e,prior=first),(None,0))
         self.assertEqual(P.verify(held,x,x,e,prior=first),(None,0))
+
+
+    def test_label_aware_check_for_a_narrow_true_extension(self):
+        neg = narrow_run(1, 'held')
+        one, two = narrow_run(2, 'extend'), narrow_run(3, 'extend')
+        result, pixels = P.verify(neg, one, two, plan(P.EXTEND))
+        self.assertGreater(pixels, 0)
+        self.assertEqual(result['surface']['duration'], 4)
+        # A changed DOM readout and moved label, with old bar pixels, do not count.
+        self.assertEqual(P.verify(neg, one, narrow_run(3,'extend',false_paint=True),
+                                  plan(P.EXTEND)), (None, 0))
