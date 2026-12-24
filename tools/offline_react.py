@@ -596,6 +596,18 @@ def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_bindi
     except ValueError:raise Unsupported('browser_module_link_analysis_invalid') from None
 
 
+def _link_failure_at(error, importer, requested):
+    """Carry the fixed graph position, not code or an exception traceback."""
+    if not isinstance(getattr(error,"blockAt",None),dict):
+        error.blockAt={"importer":importer,"requested":requested}
+    return error
+
+
+def _cjs_failure(error,module):
+    wrapped=Unsupported(error.code)
+    return _link_failure_at(wrapped,module.pin.name+"@"+module.pin.version,module.path)
+
+
 def _named_links(raw,deadline,*,local_fetch_binding=False):
     text=raw.decode('ascii')
     data=_export_check(text,'links',deadline,local_fetch_binding=local_fetch_binding)
@@ -894,7 +906,11 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         out=_run(binary,source,loader,deadline,jsx_source=jsx_source)
         if len(out)>ts.MAX_OUTPUT:
             raise Unsupported("react_module_output_budget")
-        ascii_text,links=_named_links(out,deadline);patches=[];imports=[]
+        try:
+            ascii_text,links=_named_links(out,deadline)
+        except Unsupported as exc:
+            raise _link_failure_at(exc,path,"static browser module links") from None
+        patches=[];imports=[]
         for dep,lo,hi,side_effect,names in links:
             is_relative=dep.startswith(('./','../'))
             mapped=(_declared_alias_target(local_view[0],path,base,dep,has,set(manifest_deps)|set(bare))
@@ -963,11 +979,14 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
             except bridge.Refuse as exc:
                 if (exc.code!="cjs_runtime_reference_not_supported" or not fixed_production_18 or
                         not data.pin.resolved.startswith("https://registry.npmjs.org/") or _sha(data.data)!=data.sha256):
-                    raise
+                    raise _cjs_failure(exc,data) from None
                 # A published bytes-verified module may keep one audited typeof
                 # feature-test in the existing no-network isolated browser. The
                 # parser still refuses every broader use of browser/host globals.
-                facts=bridge.analyze(data.data,isolated_dom_feature=True)
+                try:
+                    facts=bridge.analyze(data.data,isolated_dom_feature=True)
+                except bridge.Refuse as refused:
+                    raise _cjs_failure(refused,data) from None
                 probe=True
             links={}
             for dep in facts["requires"]:
@@ -996,7 +1015,7 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
             _,resolved,probe=collect(root,module)
             out,proof=bridge.wrap(module.data,resolved,sorted(requested),graph=edges,module_id=root,
                                   isolated_dom_feature=probe)
-        except bridge.Refuse as exc:raise Unsupported(exc.code) from None
+        except bridge.Refuse as exc:raise _cjs_failure(exc,module) from None
         return out,proof
     lib_budget=0;passes=0
     while package_pending:
