@@ -33,6 +33,44 @@ def example():
 
 
 class SingleOutcome(unittest.TestCase):
+    def test_completed_retained_record_has_two_independent_result_glyphs(self):
+        from tools.inventory_native_proof import _id, _sig
+        code,name="DEMO-042","Amber notebook"
+        s,c=example()
+        key=_id(code,name)
+        s.update(resultKind="inventory",resultIsLiteralText=False,
+                 visibleResult="Amber notebook (DEMO-042) retained after reopening")
+        s["proof"]["separateReopenWitnesses"]=2
+        s["surface"]=dict(kind="inventory",key=key,id=key,evidence="separate_native_item_code_and_name_with_matched_replays",
+                          beforeSig=_sig(key,None,False),afterSig=_sig(key,0,True),scope="retained",
+                          before={"present":False,"count":None},after={"present":True,"count":0},
+                          literalText=False,resultROI=s["resultROI"],sampleCode=code,sampleName=name,
+                          materializedRecord="retained-local-record/v1",nativeCodeROI=[.675,.6,.05,.022],
+                          nativeNameROI=[.73,.6,.05,.022],nativeCodePixels=54,nativeNamePixels=88)
+        s["actions"][0].update(probe=code)
+        s["actions"][1].update(probe=name)
+        s["actions"][2].update(op="click",probe="")
+        v=qualify(s,c)
+        self.assertIsNotNone(v)
+        self.assertEqual(v["viewKind"],"retained-record-creation")
+        self.assertEqual({"native-record-code":code,"native-record-name":name},
+                         {w["role"]:w["value"] for w in v["terminalWitnesses"]})
+        for mutate in (
+            lambda q: q["proof"].update(separateReopenWitnesses=1),
+            lambda q: q["proof"].update(negativeHoverFocusDidNotProduceResult=False),
+            lambda q: q["surface"].update(scope="in_session"),
+            lambda q: q["surface"].pop("nativeCodeROI"),
+            lambda q: q["surface"].update(nativeCodeROI=q["surface"]["nativeNameROI"]),
+            lambda q: q["surface"].update(nativeNamePixels=31),
+            lambda q: q["surface"].update(afterSig=_sig(key,1,True)),
+            lambda q: q["surface"]["before"].update(present=0),
+            lambda q: q["actions"][0].update(probe="DEMO-087"),
+            lambda q: q["actions"][0].update(nativeControlROI=[.675,.6,.05,.022]),
+            lambda q: q.update(visibleResult="Sample permanently saved and shared"),
+        ):
+            bad=copy.deepcopy(s);mutate(bad)
+            self.assertIsNone(qualify(bad,c))
+
     def test_positive_and_bound_media(self):
         step, clip = example()
         contract = qualify(step, clip)

@@ -1379,6 +1379,16 @@ def build(did, archive, out, report):
                                  if e.get("ok") is False and seed_semantic(e.get("stage"),e.get("reason"))
                                  and e.get("seedTake",old.get("seedTakeIndex",first_seed.take_id))==bound.take_id
                                  and isinstance(e.get("opSequence"),list)}
+                        if fresh_seed.get("kind")=="inventory" and routing_clean(audit):
+                            from tools.single_outcome_story import retained_record_anchors
+                            reopens=first.get("inventoryRetainedPair",[])
+                            if (retained_record_anchors(fresh_seed) and len(reopens)==2 and all(reopens) and
+                                    [x["op"] for x in specs]==["fill","fill","click"] and
+                                    [x["probe"] for x in specs]==[fresh_seed["sampleCode"],fresh_seed["sampleName"],""]):
+                                # Do not invent a disconnected follow-up for a completed record.
+                                # The single-outcome frame and persistence checks still run below.
+                                return Probe(bound,"partial",dict(proof(milestones,0,avoided),retainedRecordTerminal=True),
+                                             routing_clean=True,finished=True)
                         if fresh_seed.get("kind") in ("native-merge-grid","native-table-sort","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-local-keypad"):
                             # A complete single native workflow needs terminal proof, not
                             # unrelated extra moves or a second exercise.
@@ -1424,6 +1434,8 @@ def build(did, archive, out, report):
                     initial=probe(first_seed,exploration_deadline=deadline-21,followup_limit=None)
                     if initial.state=='linked':
                         option=Choice(initial,(initial,),"first_seed_linked")
+                    elif initial.proof and initial.proof.get("retainedRecordTerminal") is True:
+                        option=Choice(initial,(initial,),"complete_retained_native_record_selected")
                     elif (len(seeds)==1 or not initial.finished or not initial.routing_clean or
                           any(not seed_semantic(*why) for why in initial.failures)):
                         option=Choice(initial,(initial,),"preserve_original_partial_without_fallback")

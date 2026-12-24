@@ -227,11 +227,44 @@ def _proof(proof):
     return proof["controlFrame"]["sha256"] != proof["replayFrame"]["sha256"]
 
 
+def retained_record_anchors(surface):
+    """Original record identity plus two nonoverlapping, visible native glyph bounds."""
+    from tools.inventory_native_proof import SAMPLES, _id, _number, _sig
+    if (not isinstance(surface,dict) or surface.get("kind")!="inventory" or
+            surface.get("materializedRecord")!="retained-local-record/v1" or
+            surface.get("scope")!="retained" or surface.get("literalText") is not False or
+            surface.get("evidence")!="separate_native_item_code_and_name_with_matched_replays"):
+        return None
+    code,name=surface.get("sampleCode"),surface.get("sampleName")
+    if not isinstance(code,str) or code not in SAMPLES or SAMPLES[code]!=name:return None
+    before,after=surface.get("before"),surface.get("after")
+    if (not isinstance(before,dict) or set(before)!={"present","count"} or before["present"] is not False or
+            before["count"] is not None or not isinstance(after,dict) or set(after)!={"present","count"} or
+            after["present"] is not True or (after["count"] is not None and not _number(after["count"]))):
+        return None
+    key=_id(code,name)
+    if (surface.get("key")!=key or surface.get("id")!=key or
+            surface.get("beforeSig")!=_sig(key,None,False) or
+            surface.get("afterSig")!=_sig(key,after["count"],True)):return None
+    name_roi,code_roi=surface.get("nativeNameROI"),surface.get("nativeCodeROI")
+    if (not _disjoint(name_roi,code_roi) or
+            not all(_inside(surface.get("resultROI"),roi) for roi in (name_roi,code_roi)) or
+            not all(type(surface.get(k)) is int and 32<=surface[k]<=1600000 for k in ("nativeNamePixels","nativeCodePixels"))):
+        return None
+    return [dict(role="native-record-name",roi=list(name_roi),literalText=True,value=name),
+            dict(role="native-record-code",roi=list(code_roi),literalText=True,value=code)]
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="inventory":
+        anchors=retained_record_anchors(surface)
+        return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
+                used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
+                all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
     if kind=="native-local-keypad":
         from tools.native_keypad import OP,PROBES,SCOPE
         expected=("2+3","5") if probe==PROBES[0] else ("","12")
@@ -374,6 +407,12 @@ def qualify(step, clip):
         if terminal is None:return None
     elif not _complete(surface,actions):
         return None
+    if surface["kind"]=="inventory":
+        witness_count=step["proof"].get("separateReopenWitnesses")
+        terminal=retained_record_anchors(surface)
+        if (type(witness_count) is not int or witness_count!=2 or not terminal or
+                visible!=f'{surface["sampleName"]} ({surface["sampleCode"]}) retained after reopening'):
+            return None
 
     times, sources = clip.get("seconds"), clip.get("frameSources")
     start, stop = step.get("beginFrameIndex"), step.get("resultFrameIndex")
@@ -412,6 +451,7 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="inventory":contract.update(viewKind="retained-record-creation",terminalWitnesses=terminal)
     if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
         role="native-preserved-heading-format" if rich_preview else "native-document-neighbor"
         contract.update(viewKind="edit-to-read-only-preview",terminalWitnesses=[

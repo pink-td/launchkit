@@ -139,7 +139,7 @@ def prepare(did):
                  control=control,effect=s['resultROI'],resultROI=s['resultROI'],point=control[:2],resultKind=s.get('resultKind','native-text'),resultIsLiteralText=s.get('resultIsLiteralText',True),
                  after=visible,before=prepared[-1]['after'] if prepared else '',change=visible,purpose=cue+' → '+visible,
                  surface=component,linkage=s.get('linkage'),pixels=int(s['pixels']),sourceRange=[raw['times'][idx],raw['times'][fr]],sourceFrames=[idx,fr],sourceClock=clock,actions=a,proved=True)
-        if existing and existing.get('viewKind') in ('single-native-action','edit-to-read-only-preview'):
+        if existing and existing.get('viewKind') in ('single-native-action','edit-to-read-only-preview','retained-record-creation'):
             from backend.cinema.comparison_lens import _union_roi
             extras=[{k:w[k] for k in ('role','roi','literalText','value')}
                     for w in existing['terminalWitnesses']]

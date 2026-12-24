@@ -476,6 +476,12 @@ def verify(negative,one,two,plan):
         surface={**tag,"beforeSig":initial_sig,"afterSig":expected_sig,"scope":"retained" if saved else "in_session",
                  "evidence":"separate_native_item_code_and_name_with_matched_replays",
                  "before":{"present":op=="quantity","count":old},"after":{"present":True,"count":expected}}
+        if op=="add" and saved and not _overlap(target["nameBox"],target["codeBox"]):
+            # Only new native objects that survived two verified reopens can
+            # qualify as terminal. Preserve actual separate result glyph boxes.
+            surface.update(materializedRecord="retained-local-record/v1",literalText=False,resultROI=roi,
+                           nativeNameROI=_norm(target["nameBox"]),nativeCodeROI=_norm(target["codeBox"]),
+                           nativeNamePixels=int(parts[1]),nativeCodePixels=int(parts[0]))
         effect=_norm(_union(fields,2))
         return {"ok":True,"kind":KIND,"matched":[claim],"claim":claim,"surface":surface,
                 "region":effect,"effect":effect,"resultROI":roi,"targetROI":roi,
