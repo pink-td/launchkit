@@ -392,13 +392,14 @@ def recovery(doc):
 def finalize_failure(doc,archive,announce,*,author=None):
     """Keep the primary blocked outcome and attach independently proven fallback."""
     recovery(doc);record(doc);announce(dict(doc))
-    from backend.automatic_recovery import eligible,run,run_selected
+    from backend.automatic_recovery import eligible,run,run_selected,run_source_only
     def recovered(progress):
         doc['automaticRecovery']=progress
         doc['updated']=utc()
         recovery(doc);record(doc);announce(dict(doc))
     if archive is None:
-        run_selected(doc,report=recovered)
+        if run_selected(doc,report=recovered) is None:
+            run_source_only(doc,report=recovered)
     elif eligible(doc):
         run(doc,archive,report=recovered,author=author)
     return doc

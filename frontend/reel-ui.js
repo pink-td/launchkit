@@ -418,6 +418,7 @@ function automaticProgress(item){
  if(m==='candidate')return '主流程未通过，已有备用静音资料片';
  if(m==='preserving-material')return '主流程未通过；正在保留授权截图与署名';
  if(m==='material')return '主流程未通过；已保存授权原始画面的审阅图';
+ if((m==='no-material'||m==='unavailable')&&checkedSourceBrief(item))return '未生成影片；已保存固定源码、可核来源和失败阶段';
  if(m==='no-material')return '主流程未通过；自动兜底未找到足够授权素材';
  if(m==='unavailable')return '主流程未通过；自动兜底未产出可核验资料片';
  return '';
@@ -690,6 +691,69 @@ function failureDisclosure(item){
  details.addEventListener('toggle',()=>{void reveal();});
  return details;
 }
+function checkedSourceBrief(item){
+ const r=item?.automaticRecovery,s=r?.sourceBrief;
+ if(!s||item.nativeCandidate||item.stagedCandidate||
+    !['no-material','unavailable'].includes(r.editorial?.status)||r.authorPreview?.status==='candidate'||
+    r.partialAction?.status==='candidate'||s.schema!=='studio/source-recovery-brief/v1'||!['failed','partial'].includes(item.status)||
+    !FAILURE_DID.test(item.id||'')||s.diagnosis!==item.id||s.repo!==item.repo||
+    !/^[A-Za-z0-9-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(s.repo||'')||s.repo.includes('..')||
+    s.revision!==item.revision||!/^[a-f0-9]{40}$/.test(s.revision||'')||s.stage!==item.stage||
+    s.reason!==item.reason||s.filmPass!==false||s.nativeResultVerified!==false||s.releaseApproved!==false||
+    typeof s.previewOpened!=='boolean'||!Array.isArray(s.sources)||s.sources.length>12)return null;
+ const root='https://github.com/'+s.repo, frozen=root+'/tree/'+s.revision;
+ if(s.sourceUrl!==frozen)return null;
+ const full=s.archiveCoverage==='verified-archive';
+ if(full){
+   if(s.archiveSha256!==item.archiveSha256||!/^[a-f0-9]{64}$/.test(s.archiveSha256||''))return null;
+ }else if(!['pinned-source-only','archive-unverified'].includes(s.archiveCoverage)||
+           s.archiveSha256!==null||s.sources.length||s.previewOpened)return null;
+ const labels={'documentation':'项目文档','build-declaration':'构建或启动配置','page-candidate':'候选页面','license':'许可文本'};
+ const seen=new Set(), links=[];
+ for(const f of s.sources){
+   if(!f||!Object.hasOwn(labels,f.kind)||typeof f.member!=='string'||f.member.length>160||seen.has(f.member))return null;
+   const parts=f.member.split('/');
+   if(parts.length>6||parts.some(p=>!(/^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,110}|\.github)$/).test(p)||p==='..'))return null;
+   const href=root+'/blob/'+s.revision+'/'+parts.map(encodeURIComponent).join('/');
+   if(f.url!==href||f.sha256!=null&&!/^[a-f0-9]{64}$/.test(f.sha256))return null;
+   seen.add(f.member);links.push({name:labels[f.kind],member:f.member,href,sha:f.sha256||''});
+ }
+ return {s,links,full,frozen};
+}
+function sourceBriefDetails(item){
+ const checked=checkedSourceBrief(item);
+ if(!checked)return null;
+ const {s,links,full,frozen}=checked;
+ const box=document.createElement('details'), summary=document.createElement('summary');
+ summary.textContent='文档摘要（未生成影片）';box.append(summary);
+ const scope=full?'已核对同一提交的归档和下列公开文件。文件存在不等于能运行。':
+   s.archiveCoverage==='pinned-source-only'?'已固定官方源码提交，尚未取得完整归档；没有检查项目文件。':
+   '已固定官方源码提交；本机归档无法核验，没有引用其中的文件。';
+ const observations=s.previewOpened?'这次浏览器已打开同一来源的页面；此摘要没有核验实机业务结果。':'此摘要没有已核验的实机业务结果。';
+ const blocked='停在 '+(stageCN[s.stage]||s.stage)+'：'+explain(s.reason);
+ const next=s.stage==='download'?'恢复会重新获取同一提交。':
+   '可从本次判定核对缺项，再决定是否对同一提交恢复。';
+ box.append(proofLine(scope),proofLine(observations),proofLine(blocked),proofLine(next));
+ const external=(label,href)=>{const a=document.createElement('a');a.textContent=label;a.href=href;
+   a.target='_blank';a.rel='noopener noreferrer';return a;};
+ const take=external('查看固定提交源码',frozen);
+ box.append(take);
+ const list=document.createElement('ul');
+ for(const f of links){
+   const li=document.createElement('li');li.append(external(f.name+' · '+f.member,f.href));list.append(li);
+ }
+ if(links.length)box.append(list);
+ const download=document.createElement('button');download.type='button';download.textContent='下载文字摘要';
+ download.onclick=()=>{
+   const text=['LaunchKit 固定源码摘要（未生成影片）',s.repo+' @ '+s.revision,frozen,scope,observations,blocked,next,
+     ...links.map(f=>f.name+' · '+f.member+' · '+f.href+(f.sha?' · SHA-256 '+f.sha:''))].join('\n')+'\n';
+   const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+   const a=document.createElement('a');a.href=url;a.download='launchkit-'+s.diagnosis+'-source.txt';a.click();
+   setTimeout(()=>URL.revokeObjectURL(url),4000);
+ };
+ box.append(download);
+ return box;
+}
 function automaticRecoveryDetails(row,item){
  const rec=item.automaticRecovery;
  if(!rec||rec.schema!=='studio/automatic-recovery/v1')return;
@@ -749,6 +813,8 @@ function automaticRecoveryDetails(row,item){
  }else if(media.status==='checking'||media.status==='rendering'){
   row.append(proofLine(media.status==='rendering'?'正在剪辑静音资料片。':'正在扫描此提交中的授权项目界面图。'));
  }
+ const sourceSummary=sourceBriefDetails(item);
+ if(sourceSummary)row.append(sourceSummary);
 }
 function renderDiagnosisCard(item,host){
  const row=document.createElement('div');row.className='row';

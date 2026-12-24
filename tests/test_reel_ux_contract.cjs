@@ -34,7 +34,7 @@ const ctx=vm.createContext({document,fetch:async(route)=>{
 const body=[
  section('function addFootageTools(','function exactDiagnosis('),
  section('function diagnosisLabel(','function attemptSteps('),
- section('function automaticRecoveryDetails(','function diagnosisSearch('),
+ section('function checkedSourceBrief(','function diagnosisSearch('),
  section('async function pollDiag(){',"el('diagForm').onsubmit"),
 ].join('\n');
 vm.runInContext(body,ctx);
@@ -117,6 +117,30 @@ test('a partial official source announces disclosure and binds playback to route
  assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/documentary/film.mp4')).length,1);
  assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/documentary/review.json')).length,1);
  assert.equal(item.status,'failed');
+});
+
+test('source-only details require the exact failed task and only canonical GitHub links',()=>{
+ const frozen='https://github.com/'+base.repo+'/tree/'+rev;
+ const readme={kind:'documentation',member:'README.md',url:'https://github.com/'+base.repo+'/blob/'+rev+'/README.md',sha256:'d'.repeat(64)};
+ const brief={schema:'studio/source-recovery-brief/v1',repo:base.repo,diagnosis:did,revision:rev,stage:base.stage,reason:base.reason,
+   sourceUrl:frozen,archiveCoverage:'verified-archive',archiveSha256:sha,previewOpened:false,
+   nativeResultVerified:false,filmPass:false,releaseApproved:false,sources:[readme]};
+ const withBrief=(s=brief,p={})=>({...base,...p,automaticRecovery:{...rec,editorial:{status:'no-material'},sourceBrief:s}});
+ let n=card(withBrief());
+ assert.match(n.textContent,/\u6587\u6863\u6458\u8981.*\u672a\u751f\u6210\u5f71\u7247/);
+ assert.equal(all(n,x=>x.href===frozen).length,1);
+ assert.equal(all(n,x=>x.href===readme.url&&x.rel==='noopener noreferrer').length,1);
+ assert.equal(all(n,x=>x.href?.endsWith('.mp4')).length,0);
+ assert.equal(all(n,x=>x.tag==='button'&&x.textContent==='\u4e0b\u8f7d\u6587\u5b57\u6458\u8981').length,1);
+ for(const bad of [{diagnosis:'diag-'+'1'.repeat(18)},{revision:'2'.repeat(40)},{archiveSha256:'5'.repeat(64)},
+   {sourceUrl:'javascript:alert(1)'},{filmPass:true},{stage:'startup'},{sources:[{...readme,url:'https://elsewhere.invalid'}]},
+   {sources:[{...readme,member:'../../etc/passwd'}]}]){
+  n=card(withBrief({...brief,...bad}));assert.equal(all(n,x=>x.href?.startsWith('https://github.com')).length,0);
+ }
+ n=card(withBrief({...brief,stage:'download',archiveCoverage:'pinned-source-only',archiveSha256:null,sources:[]},
+                  {stage:'download',archiveSha256:null}));
+ assert.equal(all(n,x=>x.href===frozen).length,1);
+ assert.equal(all(n,x=>x.href===readme.url).length,0);
 });
 
 test('primary status stays failed while fallback is checked or runs out of material',async()=>{

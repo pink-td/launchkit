@@ -59,6 +59,35 @@ def _preserved_material(found, src, *, publisher, accepted, film_reason):
             "nativeResultVerified":False,"publicationReviewRequired":True}
 
 
+def _retain_source_summary(result, doc, archive=None):
+    """Document-only terminal output, after every usable visual path is exhausted."""
+    if (result.get("editorial",{}).get("status") not in ("no-material","unavailable") or
+        any(result.get(k,{}).get("status")=="candidate" for k in ("authorPreview","partialAction"))):
+        return False
+    try:
+        from backend.source_recovery_brief import build
+        summary=build(doc,archive)
+    except (AttributeError,ImportError,KeyError,OSError,ValueError,TypeError):
+        return False
+    if not summary:return False
+    result["sourceBrief"]=summary
+    return True
+
+
+def run_source_only(doc, *, report):
+    """An official pinned source can be named even when its ZIP never arrived."""
+    if not isinstance(doc,dict) or doc.get("stage")!="download" or doc.get("archiveSha256") is not None:
+        return None
+    result=dict(schema="studio/automatic-recovery/v1",primaryStage="download",
+                primaryReason=_reason(doc.get("reason"),"see_original_receipt"),
+                authorPreview={"status":"not-eligible"},partialAction={"status":"not-eligible"},
+                editorial={"status":"unavailable","reason":"source_archive_unavailable_for_materials"},
+                sameSnapshotRequired=True,substitutesNativeEvidence=False,releaseApproved=False)
+    if not _retain_source_summary(result,doc):return None
+    report(dict(result))
+    return result
+
+
 def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None, partial_renderer=None,
         material_publisher=None):
     """Receive an unchanged terminal diagnosis; publish bounded progress snapshots.
@@ -130,6 +159,7 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
             result["editorial"]={"status":"no-material","acceptedCount":0,
                                   "withheldUnclearScope":missing if type(missing) is int and 0<=missing<=20000 else None,
                                   "reason":_reason(receipt.get("reason"),"no_licensed_project_images")}
+            _retain_source_summary(result,doc,archive)
             tell();return result
         if accepted==1:
             result["editorial"]={"status":"preserving-material","acceptedCount":accepted}
@@ -164,6 +194,7 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
                              "audio":"silent","nativeResultVerified":False}
     except (AttributeError,ImportError,KeyError,OSError,ValueError,SubprocessError,TypeError) as exc:
         result["editorial"]={"status":"unavailable","reason":_reason(getattr(exc,"code",None),"editorial_pipeline_unavailable")}
+    _retain_source_summary(result,doc,archive)
     tell()
     return result
 
@@ -219,5 +250,6 @@ def run_selected(doc, *, report):
     except (ValueError,OSError,SubprocessError,TypeError):
         result["editorial"]={"status":"unavailable","reason":"tracked_material_worker_unavailable",
                              "sourceCoverage":TS.COVERAGE,"sourceArchiveAcquired":False}
+    _retain_source_summary(result,doc)
     report(dict(result))
     return result
