@@ -44,7 +44,10 @@ def markers(row,segment,bpm,fps=30):
     if segment.get('visibleStoryPacing')=='single-complete-native-workflow':
         span=float(ref['recordedSeconds'])
         if not math.isfinite(span) or not .6<=span<=30:raise ValueError('Invalid measured complete workflow time')
-        if row.get('resultKind') in ('native-merge-grid','native-table-sort') and not ref.get('setup'):
+        record=segment.get("originalRecordInput")
+        if record:
+            lead=int(clamp(round((1.36+span*x*.86)*fps),round(1.76*fps),round(frames*.41)))
+        elif row.get('resultKind') in ('native-merge-grid','native-table-sort') and not ref.get('setup'):
             lead=int(clamp(round((.34+span*x*.77)*fps),round(.52*fps),round(frames*.28)))
         else:
             lead=int(clamp(round((.48+span*x*.88)*fps),round(.80*fps),round(frames*.38)))
@@ -54,8 +57,16 @@ def markers(row,segment,bpm,fps=30):
         clock=dict(actionFrame=lead,revealFrame=reveal,lockedFrame=locked,actionSource=x,firstStableSource=y,
                    actionSec=round(start+lead/fps,6),resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
                    role="complete workflow pacing follows real setup, action and native change",fps=fps)
+        if record:
+            native=record["sourcePosition"]
+            # A short exact original frame hold makes the entered name legible.
+            # Resume the same source in order before the physically observed commit.
+            right=lead-max(3,round(.18*fps)); left=right-round(.63*fps)
+            if not 0<left<right<lead or not 0<native<x:raise ValueError("Record input or save time is not bound")
+            clock.update(recordInputFirstFrame=left,recordInputUntilFrame=right,recordInputSource=native,
+                         recordCommitWitnessFrame=lead-1,recordInputSourceIndex=record["sourceIndex"])
         cues=[]
-        for setup in ref.get('setup',[])[:3]:
+        for setup in ref.get('setup',[])[:4 if record else 3]:
             fraction=setup['fraction']
             if not 0<=fraction<x or not isinstance(setup.get('roi'),list):continue
             k=min(range(lead),key=lambda f:(abs(position(clock,f)-fraction),f))
@@ -106,6 +117,11 @@ def position(mark,k):
     if 'realTimeStartFrame' in mark:
         return clamp((k-mark['realTimeStartFrame'])/mark['realTimeFrameCount'],0.,1.)
     t=mark['actionFrame'];r=mark['revealFrame'];end=mark['lockedFrame'];a=mark['actionSource'];b=mark['firstStableSource']
+    if k<=t and "recordInputSource" in mark:
+        l,r,q=mark["recordInputFirstFrame"],mark["recordInputUntilFrame"],mark["recordInputSource"]
+        if k<l:return q*ease(k/max(1,l))
+        if k<=r:return q
+        return q+(a-q)*ease((k-r)/max(1,t-r))
     if k<=t:return a*ease(k/max(1,t))
     if k<r:return a+(b-a)*ease((k-t)/max(1,r-t))
     if k<end:return b+(1-b)*ease((k-r)/max(1,end-r))

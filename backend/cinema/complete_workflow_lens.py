@@ -428,6 +428,61 @@ def select(row, clip):
         return None
 
 
+def record_input_binding(row):
+    """Pick a recorded original pre-commit frame, not a terminal title crop."""
+    if not local_record_reveal(row):return None
+    clock=row.get("sourceClock") or {}
+    actions=row.get("actions") or []
+    record=row.get("surface") or {}
+    value=record.get("value")
+    if not isinstance(value,str) or value!=row.get("after") or not 3<=len(value)<=65:return None
+    if not 3<=len(actions)<=6 or actions[-1].get("setupOnly") is not False:return None
+    typed=[a for a in actions[:-1] if a.get("op")=="fill" and a.get("setupOnly") is True and a.get("probe")==value]
+    if len(typed)!=1 or typed[0] is not actions[-2]:return None
+    field=_safe_roi(typed[0].get("nativeControlROI"));commit=_safe_roi(actions[-1].get("nativeControlROI"))
+    if not field or not commit or commit!=_safe_roi(row.get("control")) or field==commit:return None
+    if _intersection(_bbox_px(field,(1600,1000)),_bbox_px(commit,(1600,1000)))>1:return None
+    try:
+        span=float(clock["recordedSeconds"]);a=float(clock["act"]);t=float(typed[0]["atSec"])
+        zero=float(actions[-1]["atSec"])-a*span
+        fill=(t-zero)/span
+        sr,er=map(float,row["sourceRange"]);times=row["times"]
+        if not .65<=span<=12 or not 0<fill<a<.86 or er<=sr:return None
+        i,z=row["sourceFrames"]
+        if not 0<=i<z<len(times):return None
+        candidates=[(k,(float(times[k])-sr)/(er-sr)) for k in range(i+1,z)
+                    if fill+.012/span<=(float(times[k])-sr)/(er-sr)<=a-.012/span]
+        if not candidates:return None
+        source,at=candidates[-1]
+        if not a-at<.22/span:return None
+        return dict(field=field,commit=commit,typedAt=fill,sourcePosition=at+.00000001,sourceIndex=source,
+                    firstAction=(float(actions[0]["atSec"])-zero)/span)
+    except (TypeError,ValueError,KeyError,IndexError,ArithmeticError):
+        return None
+
+
+def record_input_shot(clip,row,plan,position,stage,*,matte=None,progress=0.):
+    binding=record_input_binding(row)
+    if (not binding or _compatible(row,clip) is None or not isinstance(plan,dict) or
+            not local_record_reveal(row) or stage not in ("input","submit") or
+            row.get("actions")!=clip.row.get("actions")):
+        raise ValueError("Unbound original record input shot")
+    native,k=clip.get(position)
+    if native.size!=plan.get("sourceSize"):raise ValueError("Record input changed viewport")
+    if stage=="input" and k!=binding["sourceIndex"]:
+        raise ValueError("Record input held a different original source frame")
+    src=binding["field"] if stage=="input" else binding["commit"]
+    placement=_placement(native.size,src,_union_roi(binding["field"],binding["commit"]))
+    if not placement:raise ValueError("Original input or submit control is off camera")
+    crop,rect=placement;x,y,w,h=rect
+    if matte:
+        base=paint(matte,SIZE,.15 if stage=="input" else .32,min(1.,progress))
+    else:base=_ground(plan["openingPalette"]).copy()
+    base.paste(_view(native,crop,rect),(x,y))
+    l,t,r,b=crop;sx,sy=(r-l)/w,(b-t)/h
+    return base,(l-x*sx,t-y*sy,SIZE[0]*sx,SIZE[1]*sy),src
+
+
 def record_reveal(clip,row,plan,position,*,verify=False,matte=None,progress=0.):
     """Frame from the same continuous clip, never a replay or replacement still."""
     basis=_compatible(row,clip)

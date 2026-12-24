@@ -161,8 +161,14 @@ def edit(j,intent,rows,*,video_only=False):
         raw=max(.75,min(12.,float(rows[0]['sourceClock']['recordedSeconds'])))
         settings=sum(q.get('setupOnly') is True for q in rows[0]['actions'])
         sequential=max(7.56,min(17.,raw*.85+3.+min(4,settings)*.6))
-        from backend.cinema.complete_workflow_lens import full_state
-        if not settings and rows[0].get('resultKind')=='native-typing-completion':
+        from backend.cinema.complete_workflow_lens import full_state,record_input_binding
+        record=record_input_binding(rows[0]) if video_only else None
+        if record:
+            # Spend the removed opening/ending hold on the proved title and save.
+            chosen_timing=('single-complete-native-workflow',[round(1.07*FPS),round(9.56*FPS),round(4.40*FPS)])
+            seg[1]['originalRecordInput']=record
+            seg[-1]['nativeHoldFrames']=round(3.63*FPS)
+        elif not settings and rows[0].get('resultKind')=='native-typing-completion':
             # Establish the practice quickly, but show the actual clock and
             # keystrokes at their original speed rather than implying a score.
             typing_span=float(rows[0]['sourceClock']['recordedSeconds'])
@@ -299,6 +305,18 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
         nonlocal poster
         visual=director.frame(s,k)
         current=rows[s["row"]]
+        if (director.map_overlay or {}).get("kind")=="record-original-input":
+            clock=s["actionClock"]; detail=director.map_overlay
+            phase=detail["phase"]
+            when=clock["recordInputFirstFrame"]+round(.48*FPS) if phase=="input" else clock["recordCommitWitnessFrame"]
+            if k==when:
+                from backend.cinema.frame_check import capture_reference
+                witness=dict(current,resultROI=detail["roi"],after="",resultKind="native-record-"+phase+"-control",resultIsLiteralText=False)
+                q=capture_reference(work,clips[s["row"]],director.last_map,witness,frame_count,num,require_intact=True)
+                if phase=="input" and q["sourceIndex"]!=clock["recordInputSourceIndex"]:
+                    raise ValueError("The input witness did not decode from the held before-save original")
+                q["verificationRole"]="record-original-input-before-save" if phase=="input" else "record-original-save-control-before-result"
+                native_checks.append(q)
         if (director.map_overlay or {}).get("kind")=="record-first-result":
             clock=s["actionClock"]
             for name,key in (("first-original-result",clock["revealFrame"]),("original-result-held",clock["revealFrame"]+round(1.2*FPS))):

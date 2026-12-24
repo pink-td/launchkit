@@ -162,6 +162,15 @@ class Director:
             from backend.cinema.action_clock import position
             from backend.cinema.complete_workflow_lens import full_state, rich_heading_state, scoped_action, native_result_reveal, record_reveal
             clock=s['actionClock']
+            if (self.single_ending and s.get("originalRecordInput") and
+                    clock["recordInputFirstFrame"]<=k<=clock["recordCommitWitnessFrame"]):
+                from backend.cinema.complete_workflow_lens import record_input_shot
+                p=position(clock,k)
+                phase="input" if k<=clock["recordInputUntilFrame"] else "submit"
+                visual,lens,roi=record_input_shot(clip,r,full_plan,p,phase,matte=self.state_matte,progress=u)
+                self.last_map=(p,lens)
+                self.map_overlay={"kind":"record-original-input","phase":phase,"roi":roi}
+                return visual
             if self.single_ending and native_result_reveal(r) and k>=clock["revealFrame"]:
                 p=position(clock,k)
                 confirm=k in (clock["revealFrame"],clock["revealFrame"]+round(1.2*FPS))
