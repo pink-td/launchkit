@@ -212,6 +212,14 @@ def resume_saved(did,expected,progress):
     from backend.core import BRANCH_ID
     from backend.github_trial import resume
     from tools.local_public_resume import Rejected,open_plan
+    try:
+        initial,_=open_plan(did,expected_digest=expected,validate_media=True)
+    except Rejected as exc:raise CLIError(exc.code) from None
+    if initial.mode=="reuse-evidence-finish":
+        assert_workbench_idle(BRANCH_ID)
+        from tools.private_evidence_finish import run as finish_only
+        try:return finish_only(initial,progress)
+        except Rejected as exc:raise CLIError(exc.code) from None
     with _lock(temp):
         online=assert_workbench_idle(BRANCH_ID)
         try:plan,_=open_plan(did,expected_digest=expected,validate_media=True)

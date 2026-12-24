@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = ROOT / "tools" / "run_public_repository.py"
 _DID = re.compile(r"diag-[0-9a-f]{18}")
 _FILM = re.compile(r"[0-9a-f]{16}")
+_PRIVATE_FINISH = re.compile(r"finish-[0-9a-f]{18}")
 _REV = re.compile(r"[0-9a-f]{40}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 _CODE = re.compile(r"[a-z][a-z0-9]{0,30}(?:_[a-z0-9]{1,25}){1,13}")
@@ -45,13 +46,14 @@ _KIND = {
     "licensed-documentation-still": "editorial-material",
     "no-film": None,
 }
-_FILM_FOLDERS = r"(?:reels/[0-9a-f]{16}|(?:partial-native-preview|editorial-fallback)/diag-[0-9a-f]{18})"
+_FILM_FOLDERS = r"(?:reels/[0-9a-f]{16}|private-finish/finish-[0-9a-f]{18}/[0-9a-f]{16}|(?:partial-native-preview|editorial-fallback)/diag-[0-9a-f]{18})"
 _OUTPUTS = {
     "receipt": re.compile(r"workbench/diagnoses/diag-[0-9a-f]{18}\.json"),
     "video": re.compile(r"workbench/" + _FILM_FOLDERS + r"/film\.mp4"),
     "movieReceipt": re.compile(r"workbench/" + _FILM_FOLDERS + r"/review\.json"),
     "still": re.compile(r"workbench/editorial-material/diag-[0-9a-f]{18}/poster\.jpg"),
     "materialReceipt": re.compile(r"workbench/editorial-material/diag-[0-9a-f]{18}/review\.json"),
+    "privateReceipt": re.compile(r"workbench/private-finish/finish-[0-9a-f]{18}/finish\.json"),
 }
 _WIN_ENV = frozenset({"SYSTEMROOT","WINDIR","SYSTEMDRIVE","PROGRAMFILES","PROGRAMFILES(X86)","PROGRAMW6432"})
 _WIN_VALUE = re.compile(r"[A-Za-z]:(?:\\[A-Za-z0-9 _().-]+)*\\?")
@@ -322,7 +324,16 @@ def _final(body, code, selected, latest):
                 video.rsplit("/",1)[0]==receipt.rsplit("/",1)[0]):
             return None
         if folder=="reels":
-            if not video.startswith("workbench/reels/") or not _matches(_FILM,video.split("/")[-2]):
+            rid=video.split("/")[-2]
+            if not _matches(_FILM,rid):return None
+            if j.get("continuationMode")=="private-evidence-finish":
+                hold=j.get("privateRun")
+                if (kind!="native-candidate" or not _matches(_PRIVATE_FINISH,hold) or j.get("resumedFrom")!=did or
+                        result["firstPass"] is not False or not _matches(_HASH,j.get("originalDiagnosisSha256"))):return None
+                prefix=f"workbench/private-finish/{hold}/"
+                if (video!=prefix+rid+"/film.mp4" or j.get("privateReceipt")!=prefix+"finish.json"):return None
+                result.update(privateReceipt=j["privateReceipt"],privateRun=hold,originalDiagnosisSha256=j["originalDiagnosisSha256"])
+            elif not video.startswith("workbench/reels/"):
                 return None
         elif video!=f"workbench/{folder}/{did}/film.mp4":
             return None
@@ -331,6 +342,23 @@ def _final(body, code, selected, latest):
     if add:
         result["automaticRecovery"]=add
     return result
+
+
+def _private_receipt_matches(row,plan):
+    # The old workbench cannot publish or resolve this private file by URL.
+    try:
+        p=output_path(row.get("privateReceipt"),"privateReceipt")
+        if p is None or p.stat().st_size>32768:return False
+        saved=_json(p.read_bytes()) or {}
+        return (saved.get("schema")=="studio/private-evidence-finish/v1" and saved.get("id")==row.get("privateRun") and
+                saved.get("originalDiagnosis")==plan.diagnosis and saved.get("originalDiagnosisSha256")==plan.digest and
+                saved.get("repo")==plan.source.repo and saved.get("revision")==plan.source.revision and saved.get("archiveSha256")==plan.archive and
+                saved.get("filmId")==row["video"].split("/")[-2] and saved.get("commercialApproved") is False and
+                saved.get("reopenedRepository") is False and saved.get("createdListeningService") is False and
+                saved.get("recordedAnyNewFrames") is False and saved.get("videoOnly") is True and
+                output_path(row.get("video"),"video") is not None and output_path(row.get("movieReceipt"),"movieReceipt") is not None)
+    except (OSError,ValueError,TypeError,AttributeError,KeyError):
+        return False
 
 
 def _drain(pipe, ready, *, line_handler=None, stdout=None):
@@ -381,8 +409,8 @@ def inspect_resume(did):
     try:plan,raw=open_plan(did,validate_media=True)
     except ResumeRejected as exc:raise RunnerRejected(exc.code) from None
     from tools.run_public_repository import CLIError,assert_workbench_idle,outcome
-    if plan.mode.startswith("reuse-evidence-"):
-        # An existing legacy workbench does not share the desktop file lease.
+    if plan.mode=="reuse-evidence-capture":
+        # A missing shot would mutate the capture; the private finish never opens a repository.
         try:online=assert_workbench_idle(hashlib.sha256(("dot-studio-v1:"+str(ROOT)).encode()).hexdigest()[:24])
         except CLIError as exc:raise RunnerRejected(str(exc)) from None
         if online:raise RunnerRejected("local_resume_use_running_workbench")
@@ -466,14 +494,19 @@ def _run(selected,args,progress,*,resume=None):
         raise RunnerRejected('local_repository_progress_identity_mismatch')
     row=_final(bytes(stdout),code,selected,latest) if len(stdout)<=_MAX_STDOUT else None
     if row is not None:
+        if row.get("privateRun") and not resume:
+            raise RunnerRejected("local_finish_result_not_bound")
         if resume:
             raw=_json(bytes(stdout)) or {}
+            mode=raw.get("continuationMode")
+            private=(mode=="private-evidence-finish" and resume.mode=="reuse-evidence-finish")
             lineage_ok=(row['id']==resume.diagnosis) if resume.mode.startswith('reuse-evidence-') else (row['id']!=resume.diagnosis)
-            if (not lineage_ok or raw.get('resumedFrom')!=resume.diagnosis or raw.get('continuationMode')!=resume.mode or
+            if (not lineage_ok or raw.get('resumedFrom')!=resume.diagnosis or not (mode==resume.mode or private) or
                 row['firstPass'] is not False or row['revision']!=resume.source.revision or
-                resume.archive is not None and row['archiveSha256']!=resume.archive):
+                resume.archive is not None and row['archiveSha256']!=resume.archive or
+                private and (row.get("originalDiagnosisSha256")!=resume.digest or not _private_receipt_matches(row,resume))):
                 raise RunnerRejected('local_resume_result_identity_mismatch')
-            row.update(resumedFrom=resume.diagnosis,continuationMode=resume.mode)
+            row.update(resumedFrom=resume.diagnosis,continuationMode=mode)
         return row
     if latest and latest["status"]=="not-started":
         raise RunnerRejected(latest["reason"])

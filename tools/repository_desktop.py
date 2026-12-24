@@ -25,6 +25,11 @@ STATES={"registered":"已登记","working":"正在处理","failed":"未通过","
         "candidate":"技术检查通过","author_candidate":"作者工件候选","not-started":"未启动",
         "interrupted":"已中断","staged":"母版尚未归档"}
 REASONS={
+    "local_finish_using_existing_native_recording":"核对原录像后剪辑，不重新打开仓库",
+    "local_finish_candidate_original_receipt_unchanged":"独立候选已生成，原失败记录保持不变",
+    "local_finish_complete_source_required":"无法核实整条原始录像与正反证据，未生成替代影片",
+    "local_finish_original_evidence_changed":"原收据或录像在检查时有变化，本次未交付",
+    "local_finish_render_not_verified":"录制证据已保留，这次只重做的剪辑没有通过技术核验",
     "no_supported_safe_native_action":"没有找到可安全操作、可复验的核心控件",
     "no_repeatable_visible_business_result":"已经尝试候选操作，但未复验到真实业务结果",
     "no_second_linked_replay_verified_result":"首个状态有证据，尚未验证下一相连状态",
@@ -53,7 +58,7 @@ KINDS={
 SAFE_CODE=re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,115}\Z")
 HEX64=re.compile(r"[a-f0-9]{64}\Z")
 HEX40=re.compile(r"[a-f0-9]{40}\Z")
-RESUME_NAMES={"same-source-download":"重新获取固定提交","same-snapshot-new-check":"用当前版本重查同一归档",
+RESUME_NAMES={"private-evidence-finish":"用已有原录像生成独立的本机候选，未改原失败记录","same-source-download":"重新获取固定提交","same-snapshot-new-check":"用当前版本重查同一归档",
               "same-snapshot-after-interruption":"从已中断的阶段重查同一归档",
               "reuse-evidence-capture":"保留已验证动作，补采缺失镜头","reuse-evidence-finish":"沿用已有证据，继续制作或归档"}
 RESUME_SETUP_ERRORS={"local_resume_receipt_unverified":"找不到可核验的本机原始记录",
@@ -328,6 +333,8 @@ class RepositoryDesktop:
         if detail:lines.append("原阶段："+(STAGES.get(phase,phase) or "")+" · "+detail)
         mode=doc.get('continuationMode')
         if mode in RESUME_NAMES:lines.append("本次为同一提交续做："+RESUME_NAMES[mode])
+        if doc.get("privateReceipt") and output_path(doc["privateReceipt"],"privateReceipt") is not None:
+            lines.append("独立恢复凭证："+doc["privateReceipt"])
         if self.saved_plan:lines.append("可以继续："+RESUME_NAMES[self.saved_plan.mode])
         for k,label in (("video","影片"),("still","资料截图"),("receipt","原判定"),("movieReceipt","影片来源"),("materialReceipt","截图来源")):
             v=doc.get(k)

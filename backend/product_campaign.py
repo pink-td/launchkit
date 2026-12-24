@@ -238,7 +238,7 @@ def _assert_video_only_receipt(doc):
     _final_tracks(dict(streams=doc.get('streams'),format={'duration':doc.get('duration')}),cut.get('duration'),video_only=True)
 
 
-def build(did,operator_key=None,*,recut_from=None):
+def build(did,operator_key=None,*,recut_from=None,private_finish=None):
     from backend.cinema.reel_render import render
     folder,nar,gate,proof,rows=prepare(did)
     record=E.read(E.secure(DATA,'diagnoses',did+'.json'))
@@ -313,14 +313,23 @@ def build(did,operator_key=None,*,recut_from=None):
     from tools.media_workspace import enough_for
     qa_d=(kind=='synthetic-local-regression')
     if qa_d and not writable_media(folder):raise Blocked('edit','legacy_fixture_read_only')
-    dest=E.secure(folder,'qa-screening') if qa_d else E.secure(DATA,'reels')
-    dest.mkdir(exist_ok=True);out=E.secure(dest,rid)
+    private=private_finish is not None
+    if private:
+        from tools.private_evidence_finish import renderer_context
+        if kind!='native-github-single-session' or author or chosen or operator_key or recut_from is not None:
+            raise Blocked('edit','private_finish_requires_the_original_native_capture')
+        dest=renderer_context(private_finish,did,folder,nar,gate,proof,rows)
+    else:
+        dest=E.secure(folder,'qa-screening') if qa_d else E.secure(DATA,'reels')
+        dest.mkdir(exist_ok=True)
+    out=E.secure(dest,rid)
     if out.exists():
+        if private:raise Blocked('delivery','private_finish_output_already_exists')
         doc=E.read(E.secure(out,'review.json'))
         if video_only:_assert_video_only_receipt(doc)
         return doc if doc.get('sha256')==E.sha(E.secure(out,'film.mp4')) else _bad()
-    scratch=E.scratch_root();pending=E.secure(scratch,'ready-'+rid)
-    if pending.exists() and not qa_d:
+    scratch=dest if private else E.scratch_root();pending=E.secure(scratch,'ready-'+rid)
+    if not private and pending.exists() and not qa_d:
         if video_only:_assert_video_only_receipt(E.read(E.secure(pending,'review.json')))
         return E.promote(pending,out,rid)
     if qa_d:enough_for(dest,48*1024**2)
@@ -329,6 +338,9 @@ def build(did,operator_key=None,*,recut_from=None):
         work=Path(temp)
         for key in ('TEMP','TMP','TMPDIR'):os.environ[key]=str(work)
         source_dir=nar
+        if private:
+            from tools.private_evidence_finish import copy_clip
+            source_dir=copy_clip(work,nar,private_finish)
         if match:
             from backend.assisted_media import render_sources
             try:source_dir,rows,operator_info=render_sources(work,nar,rows,match,operator_meta,operator_path)
@@ -562,6 +574,7 @@ def build(did,operator_key=None,*,recut_from=None):
           duration=d,bytes=f.stat().st_size,sha256=E.sha(f),streams=info['streams'],research=brief,cut=cut,
           limitations=['Only observed same-session outcomes are certified.','Commercial quality, brand use and distribution rights require human review.'])
         if video_only:_assert_video_only_receipt(doc)
+        if private:doc.update(automaticFirstPass=False,privateFinish=dest.name,originalDiagnosisSha256=private_finish.parent_sha)
         if author:
             doc.update(authorRelease=record["authorRelease"],sourceArchiveSha256=record["sourceArchiveSha256"],
                        sourceBuildReproduced=False,automaticFirstPass=False)
@@ -573,6 +586,12 @@ def build(did,operator_key=None,*,recut_from=None):
             # Python has an individual emitted candidate, not a general move/cleanup tool.
             if (bundle.resolve()!=bundle or bundle.parent!=work or work.parent!=scratch or out!=E.secure(folder,'qa-screening',rid) or out.exists() or bundle.drive!=out.drive or sorted(x.name for x in bundle.iterdir())!=['contact.jpg','film.mp4','poster.jpg','review.json'] or doc.get('provenance')!='synthetic-local-regression' or E.sha(bundle/'film.mp4')!=doc['sha256']):raise Blocked('delivery','invalid_synthetic_owned_workspace')
             bundle.rename(out);return doc
+        if private:
+            if (bundle.resolve()!=bundle or bundle.parent!=work or work.parent!=dest or out.exists() or
+                    out!=E.secure(dest,rid) or sorted(x.name for x in bundle.iterdir())!=['contact.jpg','film.mp4','poster.jpg','review.json'] or
+                    E.sha(bundle/'film.mp4')!=doc['sha256']):raise Blocked('delivery','private_finish_owned_workspace_unverified')
+            bundle.rename(out)
+            return doc
         bundle.replace(pending)
         return E.promote(pending,out,rid)
 def _bad():raise Blocked('delivery','existing_candidate_checksum_mismatch')
