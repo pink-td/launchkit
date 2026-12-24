@@ -847,6 +847,8 @@ def available_controls(page):
     if series:
         rows=[r for r in rows if not any(c.get("id") and c.get("id")==r.get("id") for c in series)]
         jobs += [dict(c,hint="") for c in series]
+    from tools.nested_article_action import candidates as nested_article_rows
+    jobs += nested_article_rows(page)
     sample=getattr(page,"_studio_committed_sort_example",None)
     if sample:
         from tools.committed_sort_import_action import candidate_rows as sort_import_rows
@@ -854,6 +856,7 @@ def available_controls(page):
     return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs+workspaces
 
 def actual_locator(page,row):
+    if row.get("nestedArticleKey"):return None
     if row.get("svgKey") or row.get("workspaceKey") or row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
@@ -1239,10 +1242,15 @@ def plans(rows):
     svg_series=[];ink=[];markups=[];workspace_markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
+    articles=[]
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("nestedArticleKey"):
+            from tools.nested_article_action import OP,PROBE,allowed
+            if allowed(c,PROBE):articles.append([{"row":c,"op":OP,"value":PROBE}])
+            continue
         if c.get("svgKey"):
             from tools.native_svg_series import OP,PROBE
             svg_series.append([{"row":c,"op":OP,"value":PROBE}])
@@ -1400,14 +1408,14 @@ def plans(rows):
         possibilities=[p for b in apply_buttons[:8] if (p:=bound_combination(plan+[{"row":b,"op":"click","value":""}]))]
         if len(possibilities)==1:scoped_samples.extend(possibilities)
     samples=authored_clean_samples[:1]+samples[:2]+scoped_samples
-    return (svg_series[:1]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (articles[:1]+svg_series[:1]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
              **({"workflowScope":p["workflowScope"]} if workflow_scope(p.get("workflowScope")) else {}),
-             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey","nestedArticleKey","nestedArticleColumn") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1593,6 +1601,9 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    if any(p.get("op")=="nested_article" for p in plan):
+        from tools.nested_article_proof import verify as verify_article
+        return verify_article(negative,one,two,plan)
     from tools.local_named_collection_action import intent as named_collection_intent
     if named_collection_intent(plan):
         from tools.local_named_collection_flow import verify as verify_named_collection
@@ -2288,6 +2299,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 cdp = None
         native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
         record_execution=None;record_observations=[]
+        from tools import nested_article_action as A
+        article=None;article_states=[]
         from tools.local_named_collection_flow import start as named_start,Unverified as NamedUnverified
         nested=named_start(plan)
         svg_series_mode=any(p["op"]=="svg_series" for p in plan)
@@ -2296,7 +2309,7 @@ def observe(browser, snapshot, entry, plan, mode):
             if len(plan)!=1:raise Rejection("action","native_svg_series_requires_one_control")
             from tools.native_svg_series import observe as observed_svg_series
             svg_series_states.append(observed_svg_series(page))
-        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or any(p["op"]==A.OP for p in plan) or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2386,7 +2399,17 @@ def observe(browser, snapshot, entry, plan, mode):
                         return frames[-1]
                     dated_anchor=prepare_dated_camera(page,history_snap)
                     surface_states[0]=dated_anchor["surface"]
-                if p["op"]=="record_create":
+                if p["op"]==A.OP:
+                    if len(plan)!=1 or not A.allowed(live,p["value"],c):
+                        raise Rejection("action","native_workspace_exact_identity_unverified")
+                    def guard_article():
+                        observed(page)
+                        if end_form_watch.pending():raise A.Rejected("native_workspace_attempted_service_or_navigation")
+                    def empty_photo():
+                        snap()
+                        return frames[-1]
+                    article=A.perform(page,live,p["value"],negative=mode=="control",guard=guard_article,checkpoint=empty_photo)
+                elif p["op"]=="record_create":
                     if len(plan)!=1:raise Rejection("action","local_record_requires_one_modal_workflow")
                     from tools import modal_record_action as M
                     try:
@@ -2461,6 +2484,7 @@ def observe(browser, snapshot, entry, plan, mode):
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
+            if article:article_states.append(A.state(page,live,article))
             if nested:nested.snapshot(page)
             if svg_series_mode:svg_series_states.append(observed_svg_series(page))
             snap()
@@ -2468,10 +2492,11 @@ def observe(browser, snapshot, entry, plan, mode):
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
+            if article:article_states.append(A.state(page,live,article))
             if nested:nested.snapshot(page)
             if svg_series_mode:svg_series_states.append(observed_svg_series(page))
             snap()
-        except NamedUnverified as exc:
+        except (NamedUnverified,A.Rejected) as exc:
             raise Rejection("action",str(exc)) from None
         except Error:
             raise Rejection("action", "input_not_executed") from None
@@ -2496,16 +2521,24 @@ def observe(browser, snapshot, entry, plan, mode):
                 nested_proof["recordRetained"]=nested.retained(page,monitor_form_requests,observed) if mode!="control" else None
         except NamedUnverified as exc:
             raise Rejection("action",str(exc)) from None
+        article_proof={}
+        if article:
+            try:
+                page._studio_check_retained_state()
+                observed(page)
+                article_proof=A.proof_output(article,*article_states,A.state(page,live,article,reopened=True),frames)
+            except A.Rejected as exc:
+                raise Rejection("result",str(exc)) from None
         record_retained=M.retained(page,live,record_execution) if record_execution and mode!="control" else None
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
-        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested else []
-        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested else None
+        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested and not article else []
+        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested and not article else None
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,"nativeFollowupHint":followup,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,
                 **({"recordExecution":record_execution,"recordObservations":record_observations,
                     "recordRetained":record_retained,"surfaceFrames":[frames[0],frames[-2],frames[-1]]} if record_execution else {}),
-                **nested_proof,**({"svgSeriesStates":svg_series_states} if svg_series_mode else {}),
+                **nested_proof,**article_proof,**({"svgSeriesStates":svg_series_states} if svg_series_mode else {}),
                 "workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
@@ -2519,7 +2552,7 @@ def observe(browser, snapshot, entry, plan, mode):
 def take_put(out, number, plan, negative, first, replay, check):
     from PIL import Image
     target = plan[-1]
-    x, y, w, h = target["row"]["box"]
+    x, y, w, h = (first["nestedArticle"]["controlBoxes"][0] if target["op"]=="nested_article" else target["row"]["box"])
     ctl = [(x + w/2)/W, (y + h/2)/H, w/W, h/H]
     name = "take%02d" % number
     file = out / (name + ".clip")
@@ -2714,7 +2747,7 @@ def handle_browser(args, out, snapshot, report):
                     if matched:guidance['testHint']=matched
                     priority.append((plan,guidance))
                 def typed_workflow(plan):
-                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in ("record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
+                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in ("nested_article","record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                 def priority_key(row):
                     plan,hint=row
                     return (-int(typed_workflow(plan)),-hint["score"],not bool(hint.get("testHint")))
@@ -2778,7 +2811,7 @@ def handle_browser(args, out, snapshot, report):
                         if transition:
                             group["verifiedSeedHandoff"]={**transition,"retainedTake":row["id"],"deferredCandidates":len(remaining)}
                             break
-                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in ("native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
+                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in ("native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
                         break
                 if takes:
                     break

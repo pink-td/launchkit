@@ -33,6 +33,8 @@ def local_record_reveal(row):
     if not (row.get("proved") is True and s.get("kind")==row.get("resultKind")):return False
     return (s.get("kind")=="native-persisted-record" and s.get("scope") in ("same-local-owner-record-reopened/v1","same-named-container-record-reopened/v1") and
             s.get("persistedAfterIndependentReopens") is True or
+            s.get("kind")=="native-workspace-article" and s.get("scope")=="native-workspace-article/v1" and
+            s.get("persistedAfterIndependentReopens") is True and s.get("nativeArticle") is True or
             s.get("kind")=="inventory" and s.get("materializedRecord")=="retained-local-record/v1" and s.get("scope")=="retained")
 
 

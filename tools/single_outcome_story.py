@@ -287,6 +287,15 @@ def _complete(surface, actions):
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-workspace-article":
+        from tools.nested_article_action import OP,PROBE,PROTOCOL,WORKSPACE
+        return (surface.get("scope")==PROTOCOL and surface.get("value")==PROBE and
+                all(surface.get(k) is True for k in ("nativeExactTitle","persistedAfterIndependentReopens","negativeNoCommit","syntheticTitle","nativeArticle","literalText")) and
+                all(type(surface.get(k)) is int and surface[k]==v for k,v in (("beforeCount",0),("afterCount",1),("independentReplays",2),("separateReopenWitnesses",2))) and
+                all(re.fullmatch(r"[0-9]+(?:/[0-9]+){0,19}",str(surface.get(key) or "")) for key in ("key","columnKey")) and
+                _sha(surface.get("headingHash")) and [a["op"] for a in setup]==["fill","click","click","fill"] and
+                used==[WORKSPACE,"","",PROBE] and op==OP and probe==PROBE and
+                _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-persisted-record":
         from tools.modal_record_action import OP,PROBE
         from tools.persisted_record_proof import SCOPE as RECORD_SCOPE
@@ -472,7 +481,7 @@ def qualify(step, clip):
         if terminal is None:return None
     elif not _complete(surface,actions):
         return None
-    if surface["kind"]=="native-persisted-record" and (type(step["proof"].get("separateReopenWitnesses")) is not int or
+    if surface["kind"] in ("native-persisted-record","native-workspace-article") and (type(step["proof"].get("separateReopenWitnesses")) is not int or
             step["proof"]["separateReopenWitnesses"]!=2):
         return None
     if surface["kind"]=="inventory":
