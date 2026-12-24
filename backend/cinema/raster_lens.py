@@ -120,19 +120,35 @@ def closing(art, clips, rows, plan, u):
     if not plan or plan.get("kind") not in KINDS:
         raise ValueError("Expected a verified raster pair")
     base = _paper()
-    right = 1008 + round(24 * (1 - _ease(u * 3.4)))
-    slots = ((91, 209, 820, 598), (right, 209, 820, 598))
-    layers = [_pane(base, clip, row, i, slot, _roi(roi))
-              for i, (clip, row, slot, roi) in enumerate(zip(clips, rows, slots, plan["nativeResultROIs"]))]
-    if len(layers) != 2:
+    if len(clips)!=2 or len(rows)!=2 or not 0<=u<=1.0:
         raise ValueError("Expected both native raster panes")
+    travel = _ease((u-.045)/.45)
+    reveal = _ease((u-.30)/.33)
+    def slide(start,stop,v):
+        return tuple(round(a+(b-a)*v) for a,b in zip(start,stop))
+    # Follow the already-recorded result, rather than freezing on two cards.
+    # Only enlargement and placement of original pixels change. Both final
+    # panes stop by .63, so the encoder can sample a comfortable still hold.
+    right = slide((408,153,1104,670),(1008,209,820,598),travel)
+    left = slide((136,257,560,450),(91,209,820,598),reveal) if u>=.30 else None
+    if left and left[0]+left[2]+30>=right[0]:
+        raise ValueError("Raster result and original views overlap")
     d = ImageDraw.Draw(base)
-    d.text((90, 102), "COLOR STUDY   /   02", font=_font(24), fill=_QUIET, anchor="lt")
-    for side, x, title, sub in (("01", 91, "Original", "Built-in artwork"),
-                                 ("02", right, "Lower brightness" if plan.get("kind")==BRIGHTNESS else "Grayscale", "Recorded in the app")):
-        d.text((x, 860), side, font=_font(23), fill=_QUIET, anchor="lt")
-        d.text((x + 48, 846), title, font=_font(49), fill=_INK, anchor="lt")
-        d.text((x + 48, 913), sub, font=_font(25), fill=_QUIET, anchor="lt")
-    l, r = (x["targetRect"] for x in layers)
-    return base, dict(kind="native-raster-proof-comparison", qualifiedForDecode=l[0] + l[2] < r[0],
-                      layers=layers, playOrder="original recorded artwork beside the same image with the verified adjustment")
+    d.text((90,102),"NATIVE IMAGE RESULT" if u<.30 else "SAME IMAGE  /  BEFORE AND AFTER",
+           font=_font(24),fill=_QUIET,anchor="lt")
+    layers=[]
+    title="Lower brightness" if plan.get("kind")==BRIGHTNESS else "Grayscale"
+    panes=([(0,left,"Original","Built-in artwork")] if left else [])+[(1,right,title,"Recorded in the app")]
+    for i,slot,headline,description in panes:
+        layer=_pane(base,clips[i],rows[i],i,slot,_roi(plan["nativeResultROIs"][i]))
+        if layer["sourceFrame"]!=rows[i]["sourceFrames"][1] or layer.get("sourceSha256")!=rows[i]["hash"]:
+            raise ValueError("Raster close-up must use the exact recorded outcome")
+        layers.append(layer)
+        x=slot[0]; d=ImageDraw.Draw(base)
+        d.text((x,860),f"{i+1:02}",font=_font(23),fill=_QUIET,anchor="lt")
+        d.text((x+48,846),headline,font=_font(49),fill=_INK,anchor="lt")
+        d.text((x+48,913),description,font=_font(25),fill=_QUIET,anchor="lt")
+    comparable=(len(layers)==2 and layers[0]["targetRect"][0]+layers[0]["targetRect"][2]<layers[1]["targetRect"][0])
+    return base, dict(kind="native-raster-proof-comparison",qualifiedForDecode=comparable,
+                      layers=layers, cameraPhase="result-close-up" if not left else "comparison-settle" if u<.63 else "comparison-hold",
+                      playOrder="verified adjustment close-up, then original recorded artwork and the same adjusted image")
