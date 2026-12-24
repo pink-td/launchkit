@@ -78,17 +78,27 @@ def bind(did, stream):
     repo, rev = receipt.get("repo", ""), receipt.get("revision", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}", repo) or ".." in repo or not re.fullmatch("[a-f0-9]{40}", rev):
         raise Stop("input", "invalid_pinned_identity")
+    # Bind to the precise verified worker winner before considering any seed.
+    from tools.preview_contract import selected as select_preview
+    preview = select_preview(receipt,digest,need_action=True)
+    if not preview:
+        raise Stop("input","source_preview_evidence_is_not_bound_to_entry")
+    chosen_ids = (receipt.get("chosenEvidence") or {}).get("takeIds")
     # Link seed to an actually verified run, not a freely edited action list.
     from tools.seed_fallback import BoundSeed
     seeds=[]
     receipt_sha=hash_path(receipt_path)
     evidence = receipt.get("evidence") or []
     for group in receipt.get("runs", []):
+        if group.get("entry")!=preview["entry"]:
+            continue
         for attempt in group.get("attempts", []):
             if attempt.get("stage") != "verified":
                 continue
             number = attempt.get("take")
             if type(number) is not int or not 0 <= number < len(evidence) or not 0 <= number < len(rows):
+                continue
+            if chosen_ids is not None and number not in chosen_ids:
                 continue
             row, proof = rows[number], evidence[number]
             name = "take%02d.clip" % number
@@ -118,7 +128,8 @@ def bind(did, stream):
         "selectedEntry":override,"entrySelection":"operator-selected-entry" if override else "automatic",
         "repo": repo, "revision": rev, "archiveSha256": digest,
         "trialSha256": receipt_sha, "trialRunnerSha256": runner,
-        "seedEntry": entry, "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
+        "seedEntry": entry, "previewContract":preview.get("schema"),
+        "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
     }
     return snap, entry, seeds, provenance
 
@@ -193,14 +204,11 @@ def session(browser, snapshot, entry):
         page.on("pageerror", lambda _: intercepted.update(["page_error"]))
         page.set_default_timeout(1900)
         try:
-            page.goto(gate.ORIGIN + "/" + quote(page_name), wait_until="domcontentloaded", timeout=7000)
+            navigation=page.goto(gate.ORIGIN + "/" + quote(page_name), wait_until="domcontentloaded", timeout=7000)
             page.wait_for_timeout(360)
         except Error:
             raise Stop("startup", "document_unavailable") from None
-        from tools.visible_workspace import wait as workspace_visible
-        if not workspace_visible(page):
-            raise Stop("startup","no_visible_application_workspace")
-        try:gate.verify_document(page)
+        try:gate.begin_preview(page,page_name,navigation,doc_served)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         gate.observed(page)
         try:
@@ -631,6 +639,8 @@ def one_group(page, specs, negative=False, need_frames=True):
     finally:
         remote_form_attempt=end_form_watch()
     if remote_form_attempt:raise Stop("action","local_form_attempted_service_or_navigation")
+    try:gate.settled_preview(page)
+    except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     if dated:
         try:gate.position_dated_camera(page,dated_anchor,return_to_form=True)
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None

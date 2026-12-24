@@ -116,11 +116,13 @@ class PreviewContractTest(unittest.TestCase):
     def test_action_must_belong_to_same_healthy_entry(self):
         h=self.ready()
         visual={"entry":h["entry"],"previewHealth":h,"attempts":[]}
-        action={"entry":"other.html","attempts":[{"stage":"verified","reason":"repeatable_visible_result"}]}
+        action={"entry":"other.html","attempts":[{"stage":"verified","reason":"repeatable_visible_result","take":0}]}
         gate={"archiveSha256":SHA,"browser":{"offlineRouting":True,"sandboxRequested":True},
               "runs":[visual,action]}
         self.assertIsNone(selected(gate,SHA,need_action=True))
         self.assertIsNotNone(selected(gate,SHA))
         visual["attempts"]=action["attempts"]
+        self.assertIsNone(selected(gate,SHA,need_action=True))
+        action["attempts"]=[]
         self.assertEqual(selected(gate,SHA,need_action=True)["entry"],h["entry"])
         self.assertIsNone(selected(gate,"2"*64,need_action=True))

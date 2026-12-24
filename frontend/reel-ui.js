@@ -217,6 +217,12 @@ Object.assign(reasonCN,{
  offline_typescript_public_browser_package_not_admitted:'该依赖未通过离线浏览器核验，未加载。',
  offline_typescript_official_npm_connection_failed:'无法连接 npm 官方源；没有切换到镜像或跳过哈希核验。',
  no_visible_application_workspace:'文档已加载，但未找到真正可见的应用工作区',
+ ready_preview_document_identity_mismatch:'没有核实这个预览仍是固定提交中的原始入口。',
+ ready_preview_entry_changed:'操作使页面离开了原始预览入口；这次动作不能作为原产品证据。',
+ ready_preview_document_changed_before_result:'结果出现前，浏览器中的原始文档已更换；未把它剪成产品结果。',
+ ready_preview_replays_not_bound_to_entry:'三次独立验证没有落在同一个固定入口；已保留失败记录。',
+ source_preview_evidence_is_not_bound_to_entry:'不能把准备续拍的证据核对到唯一的已验证入口。',
+ ready_preview_contract_missing:'已有动作记录，但缺少同一入口的完整复验，未进入成片。',
  no_supported_safe_native_action:'应用打开了，但没有找到受支持且可安全验证的动作。'
 });
 const explain=x=>reasonCN[x]||x||'';

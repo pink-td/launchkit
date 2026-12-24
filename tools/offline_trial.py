@@ -1864,6 +1864,7 @@ def route_step(page,row,op,value):
     return True
 
 def observed(page):
+    check_preview_location(page)
     if page.evaluate(AUTH_JS) or SECRET.search(page.evaluate(SECRET_JS) or ""):
         raise Rejection("action", "authentication_or_sensitive_surface")
     return page.evaluate(TEXT_JS)
@@ -1886,6 +1887,58 @@ def owned_worker_env(out):
 def verify_document(page):
     from tools.entry_gate import verify_visible
     if not verify_visible(page):raise Rejection("startup","visible_unrendered_template_after_load")
+
+
+def begin_preview(page, entry, navigation, served):
+    """Bind the real document response and original browser document, not a page assertion."""
+    from playwright.sync_api import Error
+    from tools.preview_contract import health
+    from tools.visible_workspace import wait
+    if not wait(page):
+        raise Rejection("startup", "no_visible_application_workspace")
+    verify_document(page)
+    stamp = secrets.token_hex(12)
+    try:
+        receipt = health(entry, response_url=navigation.url if navigation else None,
+                         status=navigation.status if navigation else None, current_url=page.url,
+                         served=served, viewport_ready=True, document_checked=True, document_stamp=stamp)
+        original_document = page.evaluate_handle("document")
+    except (ValueError, Error):
+        raise Rejection("startup", "ready_preview_document_identity_mismatch") from None
+    page._studio_bound_preview = (entry, navigation, served, stamp, original_document)
+    return receipt
+
+
+def check_preview_location(page, stage="action"):
+    from tools.preview_contract import same_document
+    state = getattr(page, "_studio_bound_preview", None)
+    if state is not None and not same_document(state[0], page.url):
+        raise Rejection(stage, "ready_preview_entry_changed")
+
+
+def settled_preview(page):
+    from playwright.sync_api import Error
+    from tools.preview_contract import health
+    from tools.visible_workspace import wait
+    state = getattr(page, "_studio_bound_preview", None)
+    if state is None:
+        raise Rejection("startup", "ready_preview_document_identity_mismatch")
+    entry, navigation, served, stamp, original_document = state
+    check_preview_location(page)
+    try:
+        if original_document.evaluate("original => original === document") is not True:
+            raise ValueError
+        verify_document(page)
+        if not wait(page,timeout_ms=450):
+            raise Rejection("startup", "no_visible_application_workspace")
+        # Re-check document identity after the wait as well, before any
+        # optional controlled persistence/reload probe.
+        if original_document.evaluate("original => original === document") is not True:
+            raise ValueError
+        return health(entry, response_url=navigation.url, status=navigation.status, current_url=page.url,
+                      served=served, viewport_ready=True, document_checked=True, document_stamp=stamp)
+    except (ValueError,Error):
+        raise Rejection("action", "ready_preview_document_changed_before_result") from None
 
 
 def observe(browser, snapshot, entry, plan, mode):
@@ -1948,17 +2001,9 @@ def observe(browser, snapshot, entry, plan, mode):
             page.wait_for_timeout(360)
         except Error:
             raise Rejection("startup", "document_unavailable") from None
-        from tools.visible_workspace import wait as workspace_visible
-        if not workspace_visible(page):
-            raise Rejection("startup","no_visible_application_workspace")
-        verify_document(page)
-        details = {"entry": entry, "intercepted": dict(intercepted)}
+        details = {"entry": entry, "intercepted": dict(intercepted),
+                   "previewHealth": begin_preview(page,subpath,navigation,doc_served)}
         baseline = observed(page)
-        from tools.preview_contract import health
-        try:details['previewHealth']=health(subpath,response_url=navigation.url if navigation else None,
-                    status=navigation.status if navigation else None,current_url=page.url,served=doc_served,
-                    viewport_ready=True,document_checked=True)
-        except ValueError as e:raise Rejection("startup",str(e)) from None
         declared_text_sample=prepared_text_sample(page,snapshot.raw(entry),intercepted)
         if declared_text_sample:
             details["textPreparation"]=declared_text_sample
@@ -1972,6 +2017,7 @@ def observe(browser, snapshot, entry, plan, mode):
         page._studio_committed_sort_example=committed_sort_example(page,snapshot)
         locator = page.locator(SELECT)
         available = available_controls(page)
+        check_preview_location(page,"startup")
         if mode == "inspect":
             if not available and not baseline:
                 raise Rejection("startup", "no_visible_document")
@@ -2067,6 +2113,7 @@ def observe(browser, snapshot, entry, plan, mode):
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
             for i, p in enumerate(plan):
+                check_preview_location(page)
                 c = p["row"]
                 live = {r["i"]: r for r in available_controls(page)}.get(c["i"], {})
                 if not all(live.get(k) == c[k] for k in ("tag", "type", "id", "label")):
@@ -2219,10 +2266,12 @@ def observe(browser, snapshot, entry, plan, mode):
                 except Error:
                     pass
         if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
+        final_health = settled_preview(page)
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
-        return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
+        return {"previewHealth": details["previewHealth"], "previewSettled": final_health,
+                "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
@@ -2305,6 +2354,7 @@ def base_report(args):
             "selectedEntry":getattr(args,"entry",None) or None,"entrySelection":"operator-selected-entry" if getattr(args,"entry",None) else "automatic",
             "runnerSha256": identity, "archiveSha256": None, "startedAt": timestamp(),
             "status": "failed", "failureStage": "input", "reason": "not_started",
+            "previewContract": "studio/ready-preview/v2",
             "evidence": [], "runs": [], "filmPass": False, "offline": True,
             "artifactScope": "visible static UI proof only; captured actions are independent clean sessions"}
 
@@ -2323,6 +2373,7 @@ def save_progress(out, report):
 def handle_browser(args, out, snapshot, report):
     from tools.scene_intent import rank as rank_existing
     from tools.workflow_hints import scan as study_tests,matched_plan
+    from tools.preview_contract import bind_replays
     from playwright.sync_api import sync_playwright, Error
     deadline = time.monotonic() + 75
     selected=getattr(args,"entry",None)
@@ -2451,6 +2502,11 @@ def handle_browser(args, out, snapshot, report):
                             group["rejectedSamples"] = reject_put(out, len(report["runs"]), n, a, b)
                         update("result", attempt["reason"])
                         continue
+                    binding = bind_replays(entry,n,a,b)
+                    if not binding:
+                        attempt.update(stage="startup",reason="ready_preview_replays_not_bound_to_entry")
+                        update("startup",attempt["reason"])
+                        continue
                     key = tuple(check["matched"])
                     if key in seen:
                         attempt.update(reason="duplicate_verified_result")
@@ -2458,7 +2514,7 @@ def handle_browser(args, out, snapshot, report):
                     seen.add(key)
                     row, proof = take_put(out, len(takes), plan, n, a, b, check)
                     takes.append(row)
-                    report["evidence"].append(proof)
+                    report["evidence"].append(dict(proof,id=row["id"],entry=entry,previewReplay=binding))
                     attempt.update(stage="verified", reason="repeatable_visible_result", take=row["id"])
                     if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in ("native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview"):
                         break
@@ -2468,6 +2524,9 @@ def handle_browser(args, out, snapshot, report):
             browser.close()
     if not takes:
         raise Rejection(deepest, why)
+    winner = report["evidence"][0]["entry"]
+    assert all(p["entry"]==winner for p in report["evidence"])
+    report["chosenEvidence"]={"entry":winner,"takeIds":[p["id"] for p in report["evidence"]]}
     json_put(out / "takes.json", takes)
     finish(report, None, "repeatable_visible_result")
 
