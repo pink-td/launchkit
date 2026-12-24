@@ -25,6 +25,12 @@ _MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/_
           'httpx/__init__.py','moderngl/__init__.py','imageio_ffmpeg/__init__.py','playwright/__init__.py',
           'pydantic/__init__.py','dotenv/__init__.py','playwright/driver/node.exe','playwright/driver/package/cli.js')
 _FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
+_HOST_SOURCES=('backend/api.py','backend/github_trial.py','backend/github_snapshot_transfer.py',
+               'backend/diagnosis_context.py','frontend/review.html','frontend/reel-ui.js')
+_RECIPE_SOURCE='backend/product_campaign.py'
+_RECIPE_LIMIT=250_000
+_RECIPE_FILES_LIMIT=180
+_SOURCE_PATH=re.compile(r'(?:backend|frontend|tools)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.(?:py|cjs|mjs|js|json|html|css|frag|glsl)\Z')
 # Required when the shipped film recipe computes provenance, even for a
 # fully static website. These ignored assets do not come with a Git clone.
 _RENDER_LOCKS={
@@ -192,6 +198,26 @@ def _render_assets(root):
     return unavailable,changed
 
 
+def _recipe_sources(root):
+    """Read the production signature inventory without importing the service."""
+    parsed=ast.parse(_small(root,_RECIPE_SOURCE,_RECIPE_LIMIT))
+    signers=[x for x in parsed.body if isinstance(x,ast.FunctionDef) and x.name=='signature']
+    if len(signers)!=1:raise ValueError('recipe-signature-unavailable')
+    assignments=[x.value for x in signers[0].body if isinstance(x,ast.Assign) and len(x.targets)==1
+                 and isinstance(x.targets[0],ast.Name) and x.targets[0].id=='files']
+    if len(assignments)!=1 or not isinstance(assignments[0],ast.Tuple):
+        raise ValueError('recipe-inventory-must-be-literal')
+    entries=assignments[0].elts
+    if not 1<=len(entries)<=_RECIPE_FILES_LIMIT or any(
+            not isinstance(x,ast.Constant) or not isinstance(x.value,str) for x in entries):
+        raise ValueError('recipe-inventory-size-or-shape')
+    names=[x.value for x in entries]
+    if len(set(names))!=len(names) or not all(len(p)<=180 and _SOURCE_PATH.fullmatch(p) and
+            all(q not in ('.','..') for q in p.split('/')) for p in names):
+        raise ValueError('recipe-inventory-invalid-paths')
+    return sorted(set(names).union(_HOST_SOURCES,(_RECIPE_SOURCE,)))
+
+
 def _edge():
     if os.name!='nt':return None
     for fixed in _EDGE:
@@ -256,6 +282,15 @@ def inspect(root):
     except (OSError,ValueError):
         finding('frontend-and-core-assets','missing','Restore the unlinked frontend and project source assets.',
                 reason='unsafe-or-unreadable')
+    try:
+        recipe=_recipe_sources(root)
+        missing=[p for p in recipe if not _kind(root,p,'file')]
+        finding('capture-and-render-source-files','missing' if missing else 'ok',
+                'Restore the matching checkout source files before launching the workspace.' if missing else '',
+                requiredCount=len(recipe),missing=missing,check='static-listed-source-paths-only')
+    except (OSError,ValueError,SyntaxError):
+        finding('capture-and-render-source-files','missing','Restore the matching product campaign source and its safe static inventory.',
+                reason='source-inventory-unavailable-or-unsafe',check='static-listed-source-paths-only')
     absent,changed=_render_assets(root)
     finding('film-recipe-locked-assets','missing' if absent or changed else 'ok',
             'Restore the approved matching copy-local render kit; Git source alone does not include it.' if absent or changed else '',

@@ -79,6 +79,40 @@ class Doctor(TestCase):
                              (['tools/vendor_local_react18/PROVENANCE.json'],['tools/vendor_local_react18/react-dom.mjs']))
             self.assertEqual(files.call_count,3)
 
+    def test_recipe_inventory_checks_real_runtime_entry_without_imports(self):
+        main=b"def signature():\n files=('tools/capture.py','backend/render.py')\n return unknown_runtime()\n"
+        reads=[]
+        def bounded(root,rel,budget,**kw):
+            reads.append((rel,budget))
+            if rel==d._RECIPE_SOURCE:return main
+            if rel=='requirements-local.txt':return b'fastapi==0.2.1\n'
+            return b'Name: fastapi\nVersion: 0.2.1\n'
+        with (mock.patch.object(d,'_root',return_value=Path('copy')),
+              mock.patch.object(d,'_small',side_effect=bounded),
+              mock.patch.object(d,'_kind',side_effect=lambda _,p,t:p!='tools/capture.py'),
+              mock.patch.object(d,'_render_assets',return_value=([],[])),
+              mock.patch.object(d,'_ffmpeg',return_value=True),
+              mock.patch.object(d,'_exe',return_value=True),
+              mock.patch.object(d,'_edge',return_value=True),
+              mock.patch.object(d.sys,'version_info',d.PYTHON),
+              mock.patch.object(d.shutil,'disk_usage',return_value=SimpleNamespace(free=600*d.MIB)),
+              mock.patch('os.mkdir',side_effect=AssertionError('doctor must not write'))):
+            result=d.inspect('copy')
+        check=next(x for x in result['checks'] if x['id']=='capture-and-render-source-files')
+        self.assertEqual(check['missing'],['tools/capture.py'])
+        self.assertIn((d._RECIPE_SOURCE,d._RECIPE_LIMIT),reads)
+        self.assertEqual(result['status'],'missing')
+        self.assertFalse(result['runtimeVerified'])
+        self.assertFalse(result['binariesExecuted'])
+
+    def test_recipe_does_not_evaluate_dynamic_or_outside_paths(self):
+        dynamic=b"def signature():\n files=compute_external_paths()\n"
+        outside=b"def signature():\n files=('backend/../private.py',)\n"
+        for value in (dynamic,outside):
+            with self.subTest(value=value), mock.patch.object(d,'_small',return_value=value) as read:
+                with self.assertRaises(ValueError):d._recipe_sources(Path('copy'))
+                read.assert_called_once_with(Path('copy'),d._RECIPE_SOURCE,d._RECIPE_LIMIT)
+
     def test_reparse_rejected_at_lstat(self):
         with mock.patch('pathlib.Path.lstat',return_value=SimpleNamespace(st_mode=stat.S_IFDIR,
                         st_file_attributes=d._REPARSE)):
