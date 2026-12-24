@@ -232,6 +232,16 @@ def _complete(surface, actions):
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-local-keypad":
+        from tools.native_keypad import OP,PROBES,SCOPE
+        expected=("2+3","5") if probe==PROBES[0] else ("","12")
+        expression=surface.get("operation")
+        return (op==OP and probe in PROBES and probe==surface.get("probe") and surface.get("scope")==SCOPE
+                and len(setup)==3 and all(a["op"]=="click" for a in setup) and "".join(used)==expression
+                and (expression==expected[0] if probe==PROBES[0] else expression in ("4*3","4+8"))
+                and surface.get("value")==expected[1] and surface.get("literalText") is True
+                and surface.get("hoverKeptPreEquals") is True and surface.get("independentPositiveReplays")==2
+                and all(_disjoint(surface["resultROI"],a["nativeControlROI"]) for a in actions))
     if kind == "native-numeric-panel":
         if (surface.get("scope") != "native-numeric-panel/v1" or
                 surface.get("syntheticInputs") is not True or surface.get("literalText") is not True or
