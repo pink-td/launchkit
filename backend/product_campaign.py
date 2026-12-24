@@ -336,6 +336,19 @@ def build(did,operator_key=None,*,recut_from=None):
         drawing=any(r.get('resultKind')=='ink-canvas' for r in rows)
         if drawing and sorted(c.get('verificationRole') for c in checks if str(c.get('verificationRole','')).startswith('same-final-canvas-mark-'))!=['same-final-canvas-mark-1']*2+['same-final-canvas-mark-2']*2:raise Blocked('screening','final_canvas_must_preserve_both_native_marks')
         if edit_spec['completeWorkflow']:
+            from backend.cinema.complete_workflow_lens import local_record_reveal
+            if local_record_reveal(rows[0]):
+                from backend.cinema.reel_render import FPS
+                scenes=[s for s in cut.get('segments',[]) if s.get('role')=='result' and isinstance(s.get('actionClock'),dict)]
+                if len(scenes)!=1:raise Blocked('screening','record_reveal_action_clock_missing')
+                chosen=scenes[0];mark=chosen['actionClock']
+                early=round(chosen['start']*FPS)+mark['revealFrame']
+                expected={'record-first-original-result':early,'record-original-result-held':early+round(1.2*FPS)}
+                focused=[c for c in checks if c.get('verificationRole') in expected]
+                if (len(focused)!=2 or {c['verificationRole']:c.get('frame') for c in focused}!=expected or
+                        any(c.get('sourceSha256')!=rows[0]['hash'] or c.get('sourceROI')!=rows[0]['resultROI'] or
+                            not rows[0]['sourceFrames'][0]<c.get('sourceIndex',-1)<=rows[0]['sourceFrames'][1] for c in focused)):
+                    raise Blocked('screening','original_record_must_show_at_its_proven_reveal_and_hold')
             baseline=[c for c in checks if c.get('verificationRole')=='single-complete-workflow-original-baseline']
             if (len(baseline)!=2 or len({c.get('frame') for c in baseline})!=2 or
                     any(c.get('sourceIndex')!=rows[0]['sourceFrames'][0] or c.get('sourceSha256')!=rows[0]['hash'] for c in baseline)):

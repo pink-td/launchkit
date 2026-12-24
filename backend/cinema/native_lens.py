@@ -160,7 +160,15 @@ class Director:
         full_plan=self.single_ending or self.multi_scope.get(idx)
         if full_plan and role not in ('hook','end') and s.get('actionClock'):
             from backend.cinema.action_clock import position
-            from backend.cinema.complete_workflow_lens import full_state, rich_heading_state, scoped_action
+            from backend.cinema.complete_workflow_lens import full_state, rich_heading_state, scoped_action, local_record_reveal, record_reveal
+            clock=s['actionClock']
+            if self.single_ending and local_record_reveal(r) and k>=clock["revealFrame"]:
+                p=position(clock,k)
+                confirm=k in (clock["revealFrame"],clock["revealFrame"]+round(1.2*FPS))
+                visual,lens=record_reveal(clip,r,full_plan,p,verify=confirm,matte=self.state_matte,progress=u)
+                self.last_map=(p,lens)
+                self.map_overlay={"kind":"record-first-result","position":p}
+                return visual
             if full_state(r) or rich_heading_state(r):
                 clock=s['actionClock'];p=position(clock,k)
                 phase=(k-clock['actionFrame'])/max(1,clock['revealFrame']-clock['actionFrame'])

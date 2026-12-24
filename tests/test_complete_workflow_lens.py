@@ -19,6 +19,37 @@ class Clip:
 
 
 class Outcome(unittest.TestCase):
+
+    def test_record_reveal_uses_the_original_visible_result_not_a_later_frame_or_overlay(self):
+        row=dict(proved=True,mediaSource="native_capture",file="take.clip",hash="e"*64,
+                 sourceFrames=[2,7],resultROI=[.23,.40,.30,.15],resultKind="native-persisted-record",
+                 surface=dict(kind="native-persisted-record",scope="same-local-owner-record-reopened/v1",
+                              persistedAfterIndependentReopens=True))
+        class Sequence(Clip):
+            def __init__(self,row):
+                super().__init__(row)
+                self.after=self.before.copy()
+                pen=ImageDraw.Draw(self.after)
+                for i in range(30,116,5):
+                    pen.rectangle((i,69,i+2,88),fill=(25,48,75))
+            def get(self,u):
+                if u==0:return self.before,2
+                if u<.5:return self.before,4
+                return self.after,(7 if u==1 else 6)
+        clip=Sequence(row)
+        plan=lens.select(row,clip)
+        self.assertIsNotNone(plan)
+        self.assertIn("recordRevealCrop",plan)
+        for position in (.53,1.):
+            after,_=lens.record_reveal(clip,row,plan,position,verify=True)
+            x,y,w,h=plan["rect"]
+            expected=_view(clip.after,plan["recordRevealCrop"],plan["rect"])
+            self.assertIsNone(ImageChops.difference(after.crop((x,y,x+w,y+h)),expected).getbbox())
+        with self.assertRaisesRegex(ValueError,"earlier"):
+            lens.record_reveal(clip,row,plan,.43,verify=True)
+        with self.assertRaises(ValueError):
+            lens.record_reveal(Sequence(dict(row,hash="0"*64)),row,plan,.53,verify=True)
+
     def test_terminal_result_preserved_at_real_edge_and_rejects_other_hash(self):
         row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
                  sourceFrames=[2,7],resultROI=[.95,.5,.1,.14])

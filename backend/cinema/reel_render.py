@@ -290,6 +290,14 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
         nonlocal poster
         visual=director.frame(s,k)
         current=rows[s["row"]]
+        if (director.map_overlay or {}).get("kind")=="record-first-result":
+            clock=s["actionClock"]
+            for name,key in (("first-original-result",clock["revealFrame"]),("original-result-held",clock["revealFrame"]+round(1.2*FPS))):
+                if k==key:
+                    from backend.cinema.frame_check import capture_reference
+                    q=capture_reference(work,clips[s["row"]],director.last_map,current,frame_count,num,require_intact=True)
+                    q["verificationRole"]="record-"+name
+                    native_checks.append(q)
         if s["role"] not in ("hook","end") and current.get("resultKind")=="native-rich-heading-preview":
             from backend.cinema.complete_workflow_lens import rich_heading_bounds
             from backend.cinema.frame_check import capture_reference

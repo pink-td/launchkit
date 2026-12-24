@@ -28,6 +28,14 @@ def full_state(row):
             (row.get("surface") or {}).get("kind")==row.get("resultKind"))
 
 
+def local_record_reveal(row):
+    s=row.get("surface") or {}
+    if not (row.get("proved") is True and s.get("kind")==row.get("resultKind")):return False
+    return (s.get("kind")=="native-persisted-record" and s.get("scope")=="same-local-owner-record-reopened/v1" and
+            s.get("persistedAfterIndependentReopens") is True or
+            s.get("kind")=="inventory" and s.get("materializedRecord")=="retained-local-record/v1" and s.get("scope")=="retained")
+
+
 def rich_heading_state(row):
     s=row.get("surface") or {}
     kind="native-rich-heading-preview"
@@ -380,6 +388,18 @@ def select(row, clip):
                   identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
                   openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
         if witnesses:plan['witnesses']=witnesses
+        if local_record_reveal(row):
+            # A straight cut into the real newly visible region, wide enough to
+            # keep surrounding product context, tight enough to read its label.
+            l,t,r,b=crop; natural=(r-l)/(b-t)
+            must=_bbox_px(_union_roi(result,identity),after.size)
+            limits=_entrance_protection(after.size,result,identity,witnesses,crop,rect,row)
+            for multiplier in (1.38,1.30,1.23,1.16,1.08):
+                context=_crop(after.size,natural,((l+r)/2,(t+b)/2),(r-l)*multiplier,must)
+                if _safe_entrance(context,rect,limits):
+                    plan['recordRevealCrop']=context
+                    break
+            else:plan['recordRevealCrop']=crop
         wide=_entrance(after.size,result,identity,witnesses,crop,rect,row)
         if wide:plan['entranceCrop']=wide
         if full_state(row):
@@ -388,6 +408,40 @@ def select(row, clip):
         return plan
     except (ArithmeticError,TypeError,ValueError,OSError,KeyError):
         return None
+
+
+def record_reveal(clip,row,plan,position,*,verify=False,matte=None,progress=0.):
+    """Frame from the same continuous clip, never a replay or replacement still."""
+    basis=_compatible(row,clip)
+    if (not local_record_reveal(row) or not basis or plan.get("sourceBinding")!=basis[0] or
+            "recordRevealCrop" not in plan or position<=0):
+        raise ValueError("Native record reveal has no verified original result region")
+    native,index=clip.get(position)
+    crop=plan["recordRevealCrop"];rect=plan["rect"]
+    if native.size!=plan.get("sourceSize"):
+        raise ValueError("Native record reveal changed viewport")
+    target=basis[1]
+    if verify:
+        crop_box=tuple(round(v) for v in _bbox_px(target,native.size))
+        before,_=clip.get(0)
+        after,final_index=clip.get(1)
+        if not basis[0][2]<index<=final_index or not _meaningful_delta(before,native,crop_box):
+            raise ValueError("The claimed reveal is earlier than the first original result")
+        from backend.cinema.frame_check import compare
+        compare(after.crop(crop_box),native.crop(crop_box))
+        for _,roi,literal,_ in plan.get("witnesses",()):
+            if not literal:continue
+            original=tuple(round(v) for v in _bbox_px(roi,native.size))
+            compare(after.crop(original),native.crop(original))
+    # The motion/texture lives entirely outside the original browser image.
+    if matte:
+        from backend.cinema.native_state_matte import paint
+        base=paint(matte,SIZE,.96,min(1.,progress))
+    else:base=_ground(plan["palette"]).copy()
+    x,y,w,h=rect
+    base.paste(_view(native,crop,rect),(x,y))
+    l,t,r,b=crop; sx,sy=(r-l)/w,(b-t)/h
+    return base,(l-x*sx,t-y*sy,SIZE[0]*sx,SIZE[1]*sy)
 
 
 def _title(value):
