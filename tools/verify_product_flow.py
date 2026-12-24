@@ -162,8 +162,13 @@ createRoot(document.getElementById('root')).render(<App/>);"""
         integrity='sha512-'+base64.b64encode(hashlib.sha512(dependency_tar).digest()).decode('ascii')
         deps={'react':'18.3.1','react-dom':'18.3.1',dep:'1.0.0'}
         extra['package.json']=json.dumps({'dependencies':deps},separators=(',',':'))
-        extra['package-lock.json']=json.dumps({'lockfileVersion':3,'packages':{'':{'dependencies':deps},
-            'node_modules/react':{'version':'18.3.1'},'node_modules/react-dom':{'version':'18.3.1'},'node_modules/scheduler':{'version':'0.23.2'},
+        from tools import offline_react as R
+        runtime=next(s for s in R.runtime_profiles() if s[1].name=='vendor_local_react18')
+        pins=R._pinned_runtime_provenance(runtime)['dependencies']
+        runtime_lock={'node_modules/'+p['name']:{'version':p['version'],'resolved':p['tarball'],
+                      'integrity':p['npmDistIntegrity']} for p in pins}
+        runtime_lock['node_modules/react-dom']['dependencies']={'scheduler':'^0.23.2'}
+        extra['package-lock.json']=json.dumps({'lockfileVersion':3,'packages':{'':{'dependencies':deps},**runtime_lock,
             slot:{'version':'1.0.0','resolved':api_url,'integrity':integrity}
         }},separators=(',',':'))
         extra['src/Desk.tsx']='import {estimate} from "studioqa-output-math";'+extra['src/Desk.tsx'].replace('String(Number(q)*3+6)','String(estimate(Number(q)))')
@@ -265,6 +270,7 @@ createRoot(document.getElementById('root')).render(<App/>);"""
         gate=json.loads(secure(job_dir(did),'trial.json').read_bytes())
         recipe=gate['runs'][0]['staticBuild']
         assert recipe['versions']['react']=='18.3.1' and recipe['publicBrowserDependencyGraph']
+        assert recipe['packageQualification']['runtimePackageBinding']=='exact-official-npm-runtime'
         assert recipe['staticImportParser']=='typescript-5.9.3-ast' and recipe['networkFetch'] is False and recipe['trustedRegistryPreflight'] is False
         assert sum(x.endswith('.mjs') and '/dependency-' in x for x in recipe['vendorFiles'])==2
     if kind=='ink' and receipt.get('status') in ('fixture_capture_only','fixture_candidate'):
