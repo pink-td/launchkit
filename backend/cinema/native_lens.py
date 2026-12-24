@@ -114,6 +114,10 @@ class Director:
             from backend.cinema.complete_workflow_lens import select as original_scope
             self.multi_scope={i:original_scope(row,clips[i]) for i,row in enumerate(rows)}
             if not all(self.multi_scope.values()):raise ValueError('Linked table scene lost full native action context')
+        self.state_matte=None
+        if self.single_ending or self.multi_scope:
+            from backend.cinema.native_state_matte import prepare as prepare_matte
+            self.state_matte=prepare_matte(clips[0].get(0)[0],clips[-1].get(1)[0],rows[-1])
         from backend.cinema.palette_lens import select as native_palette
         self.palette_design=native_palette(rows,clips) if self.native else None
         from backend.cinema.readout_lens import select as native_readout
@@ -160,7 +164,11 @@ class Director:
             if full_state(r):
                 clock=s['actionClock'];p=position(clock,k)
                 phase=(k-clock['actionFrame'])/max(1,clock['revealFrame']-clock['actionFrame'])
-                visual,lens=scoped_action(clip,r,full_plan,p,phase)
+                mix_native=clamp(phase,0.,1.)
+                leading=.42 if idx else 0.
+                balance=leading+(1.-leading if idx or not self.multi_scope else .42)*mix_native
+                visual,lens=scoped_action(clip,r,full_plan,p,phase,matte=self.state_matte,
+                                          progress=u,balance=balance)
                 self.last_map=(p,lens)
                 return visual
         if self.readout_design and role in ('hook','end'):
@@ -185,7 +193,7 @@ class Director:
         if self.single_ending and role in ('hook','end'):
             from backend.cinema.complete_workflow_lens import opening,frame as completion
             if role=='hook':
-                visual,self.map_overlay=opening(clip,r,self.single_ending,u)
+                visual,self.map_overlay=opening(clip,r,self.single_ending,u,matte=self.state_matte)
                 return visual
             hold=int(s.get('nativeHoldFrames',s['frames']))
             title='';alpha=0.
@@ -195,7 +203,8 @@ class Director:
                 u_tail=min(1.,(k-hold)/max(1,s['frames']-hold-1))
                 alpha=u_tail*u_tail*(3.-2.*u_tail)
             visual,self.map_overlay=completion(clip,r,self.single_ending,min(1.,k/max(1,hold-1)),
-                                                product=title,signoff_alpha=alpha)
+                                                product=title,signoff_alpha=alpha,matte=self.state_matte,
+                                                matte_progress=u)
             return visual
         if self.native and self.art.get('ink') and role in ('hook','end'):
             from backend.cinema.launch_art import drawing_frame
@@ -259,7 +268,7 @@ class Director:
             return visual
         if self.compare and role=='end':
             from backend.cinema.comparison_lens import comparison_frame
-            visual,self.map_overlay=comparison_frame(self.clips,self.rows,self.compare,u,self.product,(self.accent,self.secondary))
+            visual,self.map_overlay=comparison_frame(self.clips,self.rows,self.compare,u,self.product,(self.accent,self.secondary),matte=self.state_matte)
             return visual
         box=self.geom[idx][0];goal=list(box[:2]);src=self.tracked if role in ('result','end','hook') else None
         if src:goal=list(src[:2])

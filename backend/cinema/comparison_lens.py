@@ -420,7 +420,7 @@ def _band_rail(visual,layer,setting):
     d.line((x0,y+h-26,x-24,y+h-26),fill=(144,162,151),width=1)
 
 
-def comparison_frame(clips,rows,plan,u,product,colors):
+def comparison_frame(clips,rows,plan,u,product,colors,*,matte=None):
     """Track matched source crops into a synchronized, visibly distinct native comparison.
 
     Only mapping.qualifiedForDecode frames expose both original result ROIs with
@@ -450,7 +450,10 @@ def comparison_frame(clips,rows,plan,u,product,colors):
     filter_stack=plan.get("kind")=="native-filtered-collection"
     stacked=filter_stack or (plan.get("kind")=="native-imported-table-order" and max(r[2] for r in rois)>.62)
     bands=bool(settings and all(s['kind']=='color' and s.get('color') for s in settings))
-    visual=_band_ground(settings,.65+.35*_ease(u)) if bands else Image.new("RGB",(W,H),base)
+    if matte and plan.get('kind')=='native-imported-table-order':
+        from backend.cinema.native_state_matte import paint
+        visual=paint(matte,(W,H),1.,.60+.40*u)
+    else:visual=_band_ground(settings,.65+.35*_ease(u)) if bands else Image.new("RGB",(W,H),base)
     if u>=.22:
         _label(visual,product,(236,241,232))
     history=selection_history(rows)

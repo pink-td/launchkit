@@ -58,7 +58,7 @@ def _contrast(src, result, identity, witnesses):
     return before,after
 
 
-def scoped_action(clip,row,plan,pos,phase):
+def scoped_action(clip,row,plan,pos,phase,*,matte=None,progress=0.,balance=0.):
     basis=_compatible(row,clip)
     if (not basis or not full_state(row) or plan.get('sourceBinding')!=basis[0] or
             plan.get('sourceResultROI')!=basis[1]):
@@ -73,8 +73,13 @@ def scoped_action(clip,row,plan,pos,phase):
     bx,by,w,h=rect
     p=min(1.,max(0.,phase));f=p*p*(3.-2.*p)
     # Move the intact surface, not the cells or glyphs inside it.
-    x=round(bx+10*f);y=round(by-9*f);target=x,y,w,h
-    out=Image.blend(_opening_ground(plan['openingPalette']),_ground(plan['palette']),.91*f)
+    scale=.91+.09*f if matte else 1.
+    x=round(bx+w*(1-scale)*.5+10*f);y=round(by+h*(1-scale)*.5-9*f)
+    w,h=round(w*scale),round(h*scale);target=x,y,w,h
+    if matte:
+        from backend.cinema.native_state_matte import paint
+        out=paint(matte,SIZE,balance,progress)
+    else:out=Image.blend(_opening_ground(plan['openingPalette']),_ground(plan['palette']),.91*f)
     native=_view(img,crop,target)
     d=ImageDraw.Draw(out)
     d.rounded_rectangle((x-9,y-7,x+w+9,y+h+9),radius=12,
@@ -295,7 +300,7 @@ def _title(value):
     return value
 
 
-def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
+def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progress=0.):
     """Return the same legible native terminal frame at any point in the hold."""
     basis=_compatible(row,clip)
     if (not basis or not isinstance(plan,dict) or plan.get('kind')!=KIND
@@ -325,7 +330,10 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
     identity_layer=_record(image,0,row,fr,crop,rect,1.,result=identity) if identity else None
     if identity and not identity_layer['resultROI']:
         raise ValueError('native terminal identity region was lost')
-    base=_ground(plan['palette']).copy()
+    if matte:
+        from backend.cinema.native_state_matte import paint
+        base=paint(matte,SIZE,1.,matte_progress)
+    else:base=_ground(plan['palette']).copy()
     x,y,w,h=rect
     base.paste(_view(image,crop,rect),(x,y))
     first=None
@@ -381,7 +389,7 @@ def _context(image,crop,rect,control):
     return normalized,_map((left,top,right,bottom),crop,rect)
 
 
-def opening(clip,row,plan,u,product=''):
+def opening(clip,row,plan,u,product='',*,matte=None):
     """Wide authentic original pre-action frame; never use final pixels here."""
     basis=_compatible(row,clip)
     if (not basis or not isinstance(plan,dict) or plan.get('kind')!=KIND or plan.get('openingKind')!=OPENING_KIND
@@ -399,7 +407,10 @@ def opening(clip,row,plan,u,product=''):
     sr,dr=_context(before,crop,rect,control)
     layer.update(sourceNativeContextROI=sr,nativeContextROI=dr)
     x,y,_,_=rect
-    base=_opening_ground(plan['openingPalette']).copy()
+    if matte:
+        from backend.cinema.native_state_matte import paint
+        base=paint(matte,SIZE,0.,progress*.40)
+    else:base=_opening_ground(plan['openingPalette']).copy()
     base.paste(_view(before,crop,rect),(x,y))
     return base,dict(kind=OPENING_KIND,qualifiedForDecode=False,sourceRole='original-pre-action',
                     sourceFrame=fr,sourceNativeContextROI=sr,nativeContextROI=dr,layers=[layer])

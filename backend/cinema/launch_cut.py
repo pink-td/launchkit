@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-KINDS=('launch-count-actual-object','launch-native-palette','launch-native-metrics')
+KINDS=('launch-count-actual-object','launch-native-palette','launch-native-metrics','launch-native-table-workflow')
 
 
 def _present(v):
@@ -35,7 +35,11 @@ def select(rows,fps):
     va,vb=a.get('surface') or {},b.get('surface') or {}
     if any(not isinstance(s,dict) for s in (va,vb)):return None
     from backend.cinema.launch_art import counter_journey
-    if counter_journey(rows):
+    from backend.cinema.comparison_lens import select as comparison
+    if (va.get('kind')=='native-table-import' and vb.get('kind')=='native-table-sort' and
+        (comparison(rows) or {}).get('kind')=='native-imported-table-order'):
+        rhythm='launch-native-table-workflow';times=(1.13,4.43,5.20,4.60)
+    elif counter_journey(rows):
         rhythm=KINDS[0];times=(1.43,4.83,5.23,3.90)
     elif (va.get('kind')==vb.get('kind')=='native-palette' and va.get('key')==vb.get('key') and
           (va.get('probe'),vb.get('probe'))==('palette:generate','palette:resize') and
