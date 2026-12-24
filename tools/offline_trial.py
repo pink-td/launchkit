@@ -2118,14 +2118,24 @@ def observe(browser, snapshot, entry, plan, mode):
         if not hasattr(ctx, "route_web_socket"):
             raise Rejection("startup", "browser_websocket_guard_unavailable")
         ctx.route("**/*", serve)
-        ctx.route_web_socket("**/*", lambda ws: ws.close())
+        def deny_socket(ws):
+            intercepted["blocked_websocket"] += 1
+            ws.close()
+        ctx.route_web_socket("**/*", deny_socket)
         page = ctx.new_page()
         def allow_same_document_once():
             nonlocal doc_served
             doc_served=False
         install_reopen(page,ORIGIN+"/"+quote(subpath),allow_same_document_once)
-        ctx.on("page", lambda p: p.close() if p != page else None)
-        page.on("dialog", lambda d: d.dismiss())
+        def deny_popup(p):
+            if p != page:
+                intercepted["blocked_popup"] += 1
+                p.close()
+        def deny_dialog(d):
+            intercepted["blocked_dialog"] += 1
+            d.dismiss()
+        ctx.on("page", deny_popup)
+        page.on("dialog", deny_dialog)
         page.on("pageerror", lambda _: errors.update(["page_error"]))
         page.set_default_timeout(1800)
         try:
@@ -2456,6 +2466,11 @@ def observe(browser, snapshot, entry, plan, mode):
                     pass
         if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
         final_health = settled_preview(page)
+        from tools.verified_seed_handoff import scout as scout_followup
+        try:
+            followup = scout_followup(page,plan)
+        except (Error,ValueError):
+            followup = None  # Missing hints cannot reject a verified seed or widen the action plan.
         nested_proof={}
         try:
             if nested:
@@ -2467,7 +2482,7 @@ def observe(browser, snapshot, entry, plan, mode):
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested else None
-        return {"previewHealth": details["previewHealth"], "previewSettled": final_health,
+        return {"previewHealth": details["previewHealth"], "previewSettled": final_health,"nativeFollowupHint":followup,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,
                 **({"recordExecution":record_execution,"recordObservations":record_observations,
@@ -2575,6 +2590,7 @@ def handle_browser(args, out, snapshot, report):
     from tools.scene_intent import rank as rank_existing
     from tools.workflow_hints import scan as study_tests,matched_plan
     from tools.preview_contract import bind_replays
+    from tools.verified_seed_handoff import handoff as seed_handoff
     from playwright.sync_api import sync_playwright, Error
     deadline = time.monotonic() + 75
     selected=getattr(args,"entry",None)
@@ -2679,12 +2695,13 @@ def handle_browser(args, out, snapshot, report):
                     matched=matched_plan(plan,study,visible)
                     if matched:guidance['testHint']=matched
                     priority.append((plan,guidance))
+                def typed_workflow(plan):
+                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in ("record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in ("record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
-                    return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
+                    return (-int(typed_workflow(plan)),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
-                for plan,guidance in priority:
+                for position,(plan,guidance) in enumerate(priority):
                     if time.monotonic() > deadline:
                         break
                     attempt = {"steps": label_rows(plan), "stage": "action","researchGuidance":guidance}
@@ -2737,6 +2754,12 @@ def handle_browser(args, out, snapshot, report):
                     takes.append(row)
                     report["evidence"].append(dict(proof,id=row["id"],entry=entry,previewReplay=binding))
                     attempt.update(stage="verified", reason="repeatable_visible_result", take=row["id"])
+                    remaining=priority[position+1:]
+                    if len(takes)==1 and remaining:
+                        transition=seed_handoff(plan,proof,(n,a,b),any(typed_workflow(other) for other,_ in remaining))
+                        if transition:
+                            group["verifiedSeedHandoff"]={**transition,"retainedTake":row["id"],"deferredCandidates":len(remaining)}
+                            break
                     if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in ("native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
                         break
                 if takes:
