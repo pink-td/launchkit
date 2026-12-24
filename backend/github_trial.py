@@ -225,26 +225,16 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         doc.update(recoveryMode='author-browser-release',firstPass=False,runClass='author-browser-release')
     if author_release:doc['sourceClass']='public-github'
     def wrap():
-        recovery(doc);record(doc);announce(dict(doc))
-        if author_release or not source_archive:
-            return doc
-        from backend.automatic_recovery import eligible,run
-        if not eligible(doc):
-            return doc
-        # The original failed receipt stays on disk and stays failed. A child
-        # job may independently run an exact immutable author browser artifact.
-        try_author=(not selected_entry and can_try_author_release(doc) and
+        # A child attempt can run an explicitly published exact-commit
+        # browser artifact. Edited or resumed recordings never request one.
+        try_author=(not author_release and not selected_entry and can_try_author_release(doc) and
                     doc.get('reason') not in ('edge_sandbox_unavailable','offline_trial_timeout'))
         def alternative():
             child='diag-'+secrets.token_hex(9)
             return diagnose('https://github.com/'+repo+'/commit/'+rev,child,lambda _:None,
                             prior=doc,author_release=True)
-        def recovered(progress):
-            doc['automaticRecovery']=progress
-            doc['updated']=utc()
-            recovery(doc);record(doc);announce(dict(doc))
-        run(doc,source_archive,report=recovered,author=alternative if try_author else None)
-        return doc
+        return finalize_failure(doc,None if author_release else source_archive,announce,
+                                author=alternative if try_author else None)
     source_archive=None
     stage='pin'
     try:
@@ -383,7 +373,7 @@ def recovery(doc):
       'edit':('剪辑或编码未完成。','保留全部验证素材；纠正资源限制后单独恢复后段。'),
       'delivery':('成片已制作，但发布到副本目录未完成。','核对副本磁盘空间后重试；不重新获取源仓库。')}
     missing,action=options.get(stage,('证据暂不完整。','检查本地判定记录，修复阻塞后继续。'))
-    if doc.get('capturedSteps')==1 and doc.get('singleActionVerified'):
+    if stage in ('capture','result') and doc.get('capturedSteps')==1 and doc.get('singleActionVerified') and doc.get('workflowMode')!='one-complete-result':
         missing='已保留第一段真实动作；还缺同一产品对象的第二个可复验状态，不把现有一镜当作整片。'
         action='在同一任务补拍时复用归档与首个已验证动作，并保留上一轮录像。可补充本地录屏参与人工核对。'
     if stage=='pin' and doc.get('reason') in ('public_branch_not_found','public_tree_branch_not_found','tree_branch_ambiguous_or_subpath'):
@@ -398,6 +388,19 @@ def recovery(doc):
     if doc.get('automaticRecovery'):
         action='已保留同一提交和已有证据。查看此任务下的自动兜底结果、素材来源以及未通过阶段。'
     doc['recovery']={'missing':missing,'action':action,'reusePinnedSnapshot':bool(doc.get('archiveSha256')),'retainPriorEvidence':True,'supplementIsUserSource':True}
+def finalize_failure(doc,archive,announce,*,author=None):
+    """Keep the primary blocked outcome and attach independently proven fallback."""
+    recovery(doc);record(doc);announce(dict(doc))
+    if archive is None:return doc
+    from backend.automatic_recovery import eligible,run
+    if not eligible(doc):return doc
+    def recovered(progress):
+        doc['automaticRecovery']=progress
+        doc['updated']=utc()
+        recovery(doc);record(doc);announce(dict(doc))
+    run(doc,archive,report=recovered,author=author)
+    return doc
+
 def narrative_name(doc):
     name=doc.get('narrativeDir') or 'narrative'
     if not isinstance(name,str) or not re.fullmatch(r'narrative(?:-attempt-[0-9a-f]{12})?',name):raise GateError('input','invalid_capture_reference')
@@ -408,7 +411,12 @@ def finish_campaign(doc,archive,update):
     if not nar.is_file():
         tool=secure(ROOT,'tools','narrative_capture.py')
         if not tool.exists():raise GateError('capture','narrative_camera_unavailable')
-        subprocess.run([sys.executable,'-ISB',str(tool),'--diagnosis-id',did,'--archive',str(archive),'--capture-name',name],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        try:
+            subprocess.run([sys.executable,'-ISB',str(tool),'--diagnosis-id',did,'--archive',str(archive),'--capture-name',name],cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=180,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except subprocess.TimeoutExpired:
+            raise GateError('capture','narrative_camera_timeout') from None
+        except OSError:
+            raise GateError('capture','narrative_camera_not_started') from None
     if not nar.is_file():raise GateError('capture','narrative_camera_did_not_emit_receipt')
     proof=read(nar,1000000)
     if proof.get('status')!='verified':
@@ -421,7 +429,12 @@ def finish_campaign(doc,archive,update):
            workflowMode='one-complete-result' if single else 'two-linked-results')
     update('edit',reason='cut_recorded_actions_and_results')
     env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1','PYTHONUTF8':'1','PYTHONDONTWRITEBYTECODE':'1'}
-    proc=subprocess.run([sys.executable,'-B','-S','-m','backend.product_campaign',did],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=600,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    try:
+        proc=subprocess.run([sys.executable,'-B','-S','-m','backend.product_campaign',did],cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=600,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    except subprocess.TimeoutExpired:
+        raise GateError('edit','native_render_worker_timeout') from None
+    except OSError:
+        raise GateError('edit','native_render_worker_not_started') from None
     try:result=json.loads(proc.stdout.decode('utf8','replace').splitlines()[-1])
     except (ValueError,IndexError):raise GateError('edit','native_render_worker_returned_no_report') from None
     if proc.returncode:
@@ -468,6 +481,10 @@ def resume(did,announce):
         if sha(archive)!=doc['archiveSha256']:raise GateError('input','cached_snapshot_identity_mismatch')
         old={k:doc.get(k) for k in ('updated','stage','status','reason')}
         old['narrativeDir']=narrative_name(doc)
+        if isinstance(doc.get('automaticRecovery'),dict):
+            old['fallbackStatus']={k:doc['automaticRecovery'][k].get('status')
+                for k in ('partialAction','editorial') if isinstance(doc['automaticRecovery'].get(k),dict)}
+        doc.pop('automaticRecovery',None)
         if capture_repeat:
             if int(doc.get('captureRetries',0))>=2:raise GateError('capture','two_bounded_gap_retries_exhausted_please_supply_missing_shot')
             doc['narrativeDir']='narrative-attempt-'+secrets.token_hex(6);doc['captureRetries']=int(doc.get('captureRetries',0))+1
@@ -478,7 +495,8 @@ def resume(did,announce):
         try:finish_campaign(doc,archive,update)
         except (GateError,ValueError,OSError,subprocess.TimeoutExpired) as exc:
             update(getattr(exc,'stage','edit'),'failed',getattr(exc,'reason','local_resume_failed'))
-        if doc.get('status') not in ('candidate','author_candidate'):recovery(doc);record(doc);announce(dict(doc))
+        if doc.get('status') not in ('candidate','author_candidate'):
+            return finalize_failure(doc,archive,announce)
         return doc
     if doc.get('recoveryMode')=='author-browser-release':
         raise GateError('release','restart_from_the_parent_source_receipt')
