@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib import error, request
 from urllib.parse import urlsplit
 from backend.core import ROOT,DATA,save,utc
+from backend import github_reference as refs
 from backend.evidence_reel import secure,read,sha
 from backend.github_snapshot_transfer import MAX_ZIP, TOTAL_SECONDS, Refused, exact_url
 
@@ -16,37 +17,31 @@ class GateError(ValueError):
     def __init__(self,stage,reason):super().__init__(reason);self.stage=stage;self.reason=reason
 class StopRedirect(request.HTTPRedirectHandler):
     def redirect_request(self,*args):raise GateError('download','redirect_refused')
-def endpoint(url):
+def endpoint(url,*,timeout=18):
     v=urlsplit(url)
     if v.scheme!='https' or v.netloc not in ('api.github.com','codeload.github.com') or v.username or v.password or v.fragment:raise GateError('input','unexpected_download_host')
     # No ambient proxy credentials or persistent browser state.
     opener=request.build_opener(request.ProxyHandler({}),StopRedirect())
-    return opener.open(request.Request(url,headers={'User-Agent':'StudioDot-ReadOnlySnapshot/1.0','Accept':'application/vnd.github+json' if v.netloc=='api.github.com' else 'application/zip','Accept-Encoding':'identity'}),timeout=18)
+    return opener.open(request.Request(url,headers={'User-Agent':'StudioDot-ReadOnlySnapshot/1.0','Accept':'application/vnd.github+json' if v.netloc=='api.github.com' else 'application/zip','Accept-Encoding':'identity'}),timeout=timeout)
+def parse_source(raw,branch=""):
+    try:return refs.parse(raw,branch)
+    except refs.Refused as exc:raise GateError('input',str(exc)) from None
+
 def parse_input(raw):
-    if not isinstance(raw,str) or not 3<=len(raw.strip())<=230:raise GateError('input','expected_public_github_repository')
-    s=raw.strip()
-    if any(c in s for c in ('%','\\','?','#','@','\n','\r')):raise GateError('input','expected_canonical_public_github_url')
-    if s.startswith('https://'):
-        u=urlsplit(s)
-        if u.netloc!='github.com':raise GateError('input','only_github_com_is_accepted')
-        path=u.path[1:].rstrip('/')
-    else:path=s.rstrip('/')
-    parts=path.split('/')
-    if len(parts) not in (2,4):raise GateError('input','expected_repo_or_full_commit_link')
-    owner,repo=parts[:2];rev=None
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}',owner) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}',repo) or repo.endswith('.') or '..' in repo:raise GateError('input','invalid_repository_name')
-    if len(parts)==4:
-        if parts[2] not in ('commit','tree') or not re.fullmatch(r'[a-fA-F0-9]{40}',parts[3]):raise GateError('input','revision_must_be_full_40_hex')
-        rev=parts[3].lower()
-    return owner+'/'+repo,rev
-def latest(repo):
-    with endpoint('https://api.github.com/repos/'+repo+'/commits?per_page=1') as f:
-        data=f.read(180001)
-    if len(data)>180000:raise GateError('pin','commit_metadata_over_budget')
-    try:e=json.loads(data);ref=e[0]['sha']
-    except (IndexError,KeyError,TypeError,ValueError):raise GateError('pin','default_revision_unavailable') from None
-    if not isinstance(ref,str) or not re.fullmatch('[0-9a-f]{40}',ref):raise GateError('pin','invalid_commit_digest')
-    return ref
+    # The preregistered blind runner accepts only old-style exact commit URLs.
+    choice=parse_source(raw)
+    if choice.branch:raise GateError('input','revision_must_be_full_40_hex')
+    return choice.repo,choice.revision
+
+def pin_selection(choice):
+    deadline=time.monotonic()+24
+    def acquire(url):
+        left=deadline-time.monotonic()
+        if left<=.05:raise TimeoutError('official_git_refs_deadline')
+        return endpoint(url,timeout=min(10,left))
+    try:return refs.resolve(choice,acquire)
+    except refs.Refused as exc:raise GateError('pin',str(exc)) from None
+
 def download(repo,rev,*,acquisition=None):
     audit=acquisition if acquisition is not None else {}
     audit.update(deadlineSeconds=TOTAL_SECONDS,maxAttempts=2,partialBytesReused=False,outcomes=[])
@@ -131,7 +126,7 @@ def history():
             d=read(secure(reports_root(),f.name),100000)
             if d.get('id')==f.stem:
                 overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
-                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode')}})
+                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
@@ -143,10 +138,19 @@ def can_try_author_release(doc):
             bool(re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or ''))))
 
 
-def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False):
-    repo,rev=parse_input(url)
+def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False,branch=""):
+    choice=parse_source(url,branch)
+    repo,rev=choice.repo,choice.revision
+    if prior and (prior.get('repo')!=repo or choice.branch):
+        raise GateError('input','retry_must_keep_the_original_source')
+    if prior and prior.get('revision') is None and refs.valid_branch(prior.get('requestedBranch')):
+        name=prior['requestedBranch']
+        kind='tree-branch' if prior.get('sourceRefKind')=='tree-branch' else 'branch'
+        choice=refs.Selection(repo,branch=name,kind=kind)
     if not re.fullmatch('diag-[0-9a-f]{18}',id):raise ValueError('Invalid diagnostic ID')
     doc=dict(schema='studio/public-github-diagnosis/v1',id=id,repo=repo,revision=rev,created=utc(),status='working',stage='pin',filmPass=False,reason='',proofCount=0)
+    doc['sourceRefKind']=choice.kind
+    if choice.branch:doc['requestedBranch']=choice.branch
     def update(stage,status='working',reason='',**extra):
         now=utc();past=doc.get('stageLog') or []
         if not past or (past[-1]['stage'],past[-1]['status'],past[-1]['reason'])!=(stage,status,reason):doc['stageLog']=(past+[dict(at=now,stage=stage,status=status,reason=reason)])[-45:]
@@ -180,6 +184,11 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                 raise GateError('input','pinned_retry_revision_is_invalid')
             rev=fixed
             doc['revision']=fixed
+            if prior.get('sourceRefKind') in ('default','branch','tree-branch','commit'):
+                doc['sourceRefKind']=prior['sourceRefKind']
+            else:doc['sourceRefKind']='commit'
+            for key in ('sourceBranch','requestedBranch'):
+                if refs.valid_branch(prior.get(key)):doc[key]=prior[key]
         update(stage)
         if prior and prior.get('repo')==repo and prior.get('revision') and prior.get('archiveSha256'):
             rev=prior['revision'];h=prior['archiveSha256'];zurl=prior.get('officialSource','')
@@ -196,7 +205,11 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                         if isinstance(exc,error.HTTPError) and exc.code not in (500,502,503,504):raise
                         if n:raise
                         update(stage,reason='retrying_transient_official_connection',acquisitionRetries=1);time.sleep(.65)
-            rev=rev or attempt('pin',lambda:latest(repo));stage='download';update(stage,revision=rev)
+            if not rev:
+                pinned=attempt('pin',lambda:pin_selection(choice))
+                rev=pinned.revision
+                if pinned.branch:doc['sourceBranch']=pinned.branch
+            stage='download';update(stage,revision=rev)
             acquisition={}
             try:archive,h,n,zurl=download(repo,rev,acquisition=acquisition)
             finally:
@@ -294,6 +307,9 @@ def recovery(doc):
     if doc.get('capturedSteps')==1 and doc.get('singleActionVerified'):
         missing='已保留第一段真实动作；还缺同一产品对象的第二个可复验状态，不把现有一镜当作整片。'
         action='在同一任务补拍时复用归档与首个已验证动作，并保留上一轮录像。可补充本地录屏参与人工核对。'
+    if stage=='pin' and doc.get('reason') in ('public_branch_not_found','public_tree_branch_not_found','tree_branch_ambiguous_or_subpath'):
+        missing='未能锁定指定的公开分支，尚未下载或启动产品。'
+        action='确认分支名，建议使用仓库首页链接加分支名，或直接贴完整提交链接后重新提交。不会自动改用默认分支。'
     if stage=='download' and not doc.get('archiveSha256') and re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or '')):
         missing='提交已固定，尚未收到完整快照。没有启动或运行应用。'
         action='恢复会重新获取同一提交，不换到最新分支，也不会续用不完整文件。'

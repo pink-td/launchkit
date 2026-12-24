@@ -200,20 +200,23 @@ def quality_summary():
 def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
-    return dict(task=task,history=[local_checkpoint.project(row,task) for row in history])
+    return dict(task=task,features={'githubBranchSelection':True},history=[local_checkpoint.project(row,task) for row in history])
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
     try:
-        if set(data)!={'url'}:return error('Only a public GitHub repository URL is accepted',400)
-        repo,_=github_diagnosis.parse_input(data['url'])
+        if set(data) not in ({'url'},{'url','branch'}):return error('Only a public GitHub URL and optional branch are accepted',400)
+        branch=data.get('branch','')
+        selection=github_diagnosis.parse_source(data['url'],branch)
+        repo=selection.repo
     except (TypeError,ValueError,KeyError) as exc:return error(str(exc)[:110],400)
     with lock:
         if reel_task['busy'] or diag_task['busy']:return error('Another local render or diagnosis is running',409)
-        did='diag-'+secrets.token_hex(9);diag_task.update(busy=True,current=dict(id=did,repo=repo,stage='pin',status='working'))
+        did='diag-'+secrets.token_hex(9);diag_task.update(busy=True,current=dict(
+            id=did,repo=repo,requestedBranch=selection.branch,sourceRefKind=selection.kind,stage='pin',status='working'))
     def announce(doc):
-        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','stage','status','reason','proofCount','filmPass')}
+        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount','filmPass')}
     def check():
-        try:github_diagnosis.diagnose(data['url'],did,announce)
+        try:github_diagnosis.diagnose(data['url'],did,announce,branch=branch)
         except Exception as exc:announce(dict(id=did,repo=repo,stage='startup',status='failed',reason='local_'+type(exc).__name__,filmPass=False))
         finally:
             with lock:diag_task['busy']=False
@@ -327,7 +330,7 @@ def diagnosis_resume(did:str):
         if blocked is not None:return blocked
         diag_task.update(busy=True,current={'id':did,'stage':'resume','status':'working'})
     def announce(doc):
-        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','stage','status','reason','nativeCandidate','filmPass')}
+        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','nativeCandidate','filmPass')}
     def resume_work():
         try:announce(github_diagnosis.resume(did,announce))
         except Exception as e:announce(dict(id=did,stage=getattr(e,'stage','resume'),status='failed',reason=str(e)[:125],filmPass=False))
@@ -350,7 +353,7 @@ def diagnosis_resume_release(did:str):
         diag_task.update(busy=True,current={'id':child,'repo':prior['repo'],'stage':'release','status':'working',
                                           'recoveryMode':'author-browser-release'})
     def announce(doc):
-        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','stage','status','reason',
+        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason',
                                                              'nativeCandidate','filmPass','recoveryMode')}
     def run():
         try:announce(github_diagnosis.diagnose(prior['repo'],child,announce,prior=prior,author_release=True))
@@ -387,7 +390,7 @@ def diagnosis_resume_entry(did:str,data:dict):
         if blocked is not None:return blocked
         diag_task.update(busy=True,current={'id':child,'repo':prior['repo'],'stage':'pin','status':'working','recoveryMode':'operator-selected-entry'})
     def announce(doc):
-        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','stage','status','reason','nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry')}
+        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry')}
     def only_chosen():
         try:announce(github_diagnosis.diagnose(prior['repo'],child,announce,prior=prior,selected_entry=chosen))
         except Exception as exc:announce(dict(id=child,repo=prior['repo'],stage=getattr(exc,'stage','input'),status='failed',reason=getattr(exc,'reason','operator_selected_entry_failed'),filmPass=False,recoveryMode='operator-selected-entry'))

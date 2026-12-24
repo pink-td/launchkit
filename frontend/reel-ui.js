@@ -171,7 +171,7 @@ async function refresh(initial){try{const resp=await fetch('/api/reel/status',{c
 el('source').onchange=desc;el('render').onclick=async()=>{el('render').disabled=true;try{const res=await fetch('/api/reel/'+encodeURIComponent(el('source').value),{method:'POST',headers:{'x-session':document.querySelector('meta[name=session]').content}});const data=await res.json();if(!res.ok)throw Error(data.error||'渲染请求被拒绝');running=true;await refresh(false)}catch(e){el('live').textContent=e.message;el('render').disabled=false}};refresh(true);
 window.addEventListener('focus',()=>{const now=Date.now();if(now-focusStamp>12000){focusStamp=now;refresh(false)}});
 const stageCN={release:'核对作者发布包',input:'输入检查',pin:'锁定版本',research:'研究项目用途',capture:'补拍真实连续动作',director:'依据实拍选镜头',edit:'剪辑与配乐',screening:'成片原生结果质检',delivery:'交付待审候选',download:'读取固定版本',build:'构建条件',startup:'启动隔离浏览器',action:'在应用内操作',result:'核对动作反馈'};
-const reasonCN={expected_public_github_repository:'需要公开 GitHub 仓库名或链接',only_github_com_is_accepted:'只接受 github.com 的公开仓库',expected_canonical_public_github_url:'链接不能包含凭据、查询、转义或片段',expected_repo_or_full_commit_link:'请输入仓库或完整提交链接',revision_must_be_full_40_hex:'提交链接必须使用 40 位 SHA',github_unreachable_or_timed_out:'本机无法连接 GitHub',public_repository_not_found_or_private:'无此公开仓库，或仓库为私有',github_rate_or_permission_limit:'GitHub 拒绝了匿名请求或已达到限额',archive_exceeds_12_mib_budget:'快照超过此分支的 12 MiB 上限',disk_reserve_for_snapshot_and_browser:'可用空间不足，未开始下载',repeatable_visible_result:'独立重放确认了可见的真实结果；未生成广告片',action_raised_repeatable_preview_error:'同一真实操作两次都使预览应用报错，没有取到可核实的业务结果',no_repeatable_visible_business_result:'动作或文字没有产生可复现的业务结果',redirect_refused:'拒绝跳转到未经验证的下载地址',archive_digest_mismatch:'归档指纹不匹配'};
+const reasonCN={expected_public_github_repository:'需要公开 GitHub 仓库名或链接',only_github_com_is_accepted:'只接受 github.com 的公开仓库',expected_canonical_public_github_url:'链接不能包含凭据、查询、转义或片段',expected_repo_or_full_commit_link:'请输入仓库或完整提交链接',revision_must_be_full_40_hex:'提交链接必须使用 40 位 SHA',invalid_public_branch_name:'分支名格式不支持，请输入公开分支名，例如 feature/new-view',branch_field_requires_repository_root:'指定分支时请在上面填写仓库首页链接，不能同时指定提交或 tree 路径',public_branch_not_found:'找不到该公开分支；未改用默认分支',public_tree_branch_not_found:'此 tree 链接没有准确对应的公开分支；请用仓库首页链接加分支名，或贴完整提交链接',tree_branch_ambiguous_or_subpath:'这个 tree 链接可能是标签或子目录；请用仓库首页链接加分支名',github_default_branch_not_supported:'该仓默认分支名不在支持范围；请贴完整提交链接',invalid_github_reference_response:'GitHub 的引用数据与请求不符，未下载归档',github_unreachable_or_timed_out:'本机无法连接 GitHub',public_repository_not_found_or_private:'无此公开仓库，或仓库为私有',github_rate_or_permission_limit:'GitHub 拒绝了匿名请求或已达到限额',archive_exceeds_12_mib_budget:'快照超过此分支的 12 MiB 上限',disk_reserve_for_snapshot_and_browser:'可用空间不足，未开始下载',repeatable_visible_result:'独立重放确认了可见的真实结果；未生成广告片',action_raised_repeatable_preview_error:'同一真实操作两次都使预览应用报错，没有取到可核实的业务结果',no_repeatable_visible_business_result:'动作或文字没有产生可复现的业务结果',redirect_refused:'拒绝跳转到未经验证的下载地址',archive_digest_mismatch:'归档指纹不匹配'};
 Object.assign(reasonCN,{
 
  snapshot_download_timed_out:'固定提交快照下载超时，应用没有运行。',
@@ -313,6 +313,7 @@ function addFootageTools(row,item){
       b.textContent='填写同一提交的链接';
       b.onclick=()=>{
         const field=el('repoUrl');
+        const branch=el('repoBranch');if(branch)branch.value='';
         if(field){field.value=pinnedDiagnosisLink(item);field.focus();}
         msg.textContent='已填同一提交。确认链接后手动开始；没有提交任务，也未上传任何文件。';
       };
@@ -387,6 +388,7 @@ function listedNarrativeSteps(r,n){
  return steps.every(x=>Number.isInteger(x.rawCDPFrames)&&x.rawCDPFrames>=1)?steps.length:0;
 }
 function appendDiagnosisContext(body,item,receipt,trial,narrative,index){
+ const label=sourceBranchLabel(receipt);if(label)body.append(proofLine(label));
  if(pinnedDiagnosisLink(item)){
   body.append(proofLine('固定提交：'+item.revision));
   if(item.archiveSha256)body.append(proofLine(
@@ -621,6 +623,8 @@ function renderDiagnosisCard(item,host){
  title.textContent=(item.recoveryMode==='author-browser-release'?'[作者发布包恢复] ':isFixtureDiagnosis(item)?'[合成回归] ':item.recoveryMode==='operator-selected-entry'?'[用户指定入口 · 非首跑] ':'')+
    item.repo+' · '+(item.revision||'未锁定').slice(0,10)+' · '+diagnosisLabel(item);
  row.append(title);
+  const pin=sourceBranchLabel(item),revision=typeof item.revision==='string'&&/^[a-f0-9]{40}$/.test(item.revision)?item.revision:'';
+  if(pin||revision)row.append(proofLine([pin,revision&&'固定提交：'+revision].filter(Boolean).join(' · ')));
  if(item.projectCard&&item.projectCard.title)row.append(researchCard(item));
  const text=document.createElement('small');text.textContent=explain(item.reason)+' ';row.append(text);
  row.append(link('查看判定记录','/diagnosis/'+item.id+'/receipt.json'),document.createTextNode(' · '),
@@ -648,7 +652,7 @@ function diagnosisSearch(host){
  if(!input){
   const wrap=document.createElement('div'),label=document.createElement('label');
   input=document.createElement('input');input.id='diagHistorySearch';input.type='search';
-  input.autocomplete='off';input.maxLength=110;input.placeholder='仓库名 / 提交 SHA / 任务 ID';
+  input.autocomplete='off';input.maxLength=110;input.placeholder='仓库名 / 分支 / 提交 SHA / 任务 ID';
   label.htmlFor=input.id;label.textContent='找本机任务';
   input.addEventListener('input',()=>{diagnosisQuery=input.value;renderDiagnosisHistory()});
   wrap.className='copy';wrap.append(label,input);
@@ -659,7 +663,7 @@ function renderDiagnosisHistory(){
  const host=el('diagHistory');
  diagnosisSearch(host);
  const key=(diagnosisQuery||'').trim().toLowerCase();
- const match=item=>!key||[item.repo,item.id,item.revision,item.reason].some(v=>typeof v==='string'&&v.toLowerCase().includes(key));
+ const match=item=>!key||[item.repo,item.sourceBranch,item.requestedBranch,item.id,item.revision,item.reason].some(v=>typeof v==='string'&&v.toLowerCase().includes(key));
  const ordinary=diagnosisHistory.filter(item=>!isFixtureDiagnosis(item)&&match(item));
  const live=ordinary.slice(0,key?12:6);
  const fixtures=diagnosisHistory.filter(item=>isFixtureDiagnosis(item)&&match(item)).slice(0,6);
@@ -685,10 +689,29 @@ function renderDiagnosisHistory(){
  }
 }
 
-let diagTimer,lastScreened='',diagSeen=false;
+let diagTimer,lastScreened='',diagSeen=false,githubBranchReady=false;
+function sourceBranchLabel(item){
+ const branch=typeof item?.sourceBranch==='string'?shortText(item.sourceBranch,120):'';
+ const requested=typeof item?.requestedBranch==='string'?shortText(item.requestedBranch,120):'';
+ return branch?(item.sourceRefKind==='default'?'默认分支：':'指定分支：')+branch:requested?'请求分支（未锁定）：'+requested:'';
+}
+function setBranchCapability(enabled){
+ githubBranchReady=enabled===true;
+ const holder=el('branchSelection'),field=el('repoBranch');
+ if(holder)holder.hidden=!githubBranchReady;
+ if(field)field.disabled=!githubBranchReady;
+}
+function diagnosisRequest(){
+ const url=el('repoUrl').value.trim(), branch=el('repoBranch')?.value.trim()||'';
+ const tree=/^(?:https:\/\/github\.com\/)?[^/]+\/[^/]+\/tree\/(.+?)\/?$/.exec(url);
+ if(!githubBranchReady&&(branch||tree&&!/^[a-fA-F0-9]{40}$/.test(tree[1])))
+   throw Error('现有服务还未加载分支选择；此处可用仓库首页或完整提交链接。');
+ return branch?{url,branch}:{url};
+}
 el('jobHistoryJump').addEventListener('click',()=>{el('jobHistory').open=true});
 async function pollDiag(){try{const ans=await fetch('/api/diagnosis/status',{cache:'no-store'});if(!ans.ok)throw Error('读取失败');const s=await ans.json();
-const c=s.task.current;el('diagnose').disabled=!!s.task.busy;el('diagLive').textContent=c&&(!isFixtureDiagnosis(c)||showFixtureHistory)?(s.task.busy?'正在'+(stageCN[c.stage]||c.stage):diagnosisLabel(c))+' · '+c.repo+(c.reason?' · '+explain(c.reason):''):'';
+ setBranchCapability(s.features?.githubBranchSelection===true);
+ const c=s.task.current;el('diagnose').disabled=!!s.task.busy;el('diagLive').textContent=c&&(!isFixtureDiagnosis(c)||showFixtureHistory)?(s.task.busy?'正在'+(stageCN[c.stage]||c.stage):diagnosisLabel(c))+' · '+c.repo+(sourceBranchLabel(c)?' · '+sourceBranchLabel(c):'')+(c.revision?' · '+c.revision:'')+(c.reason?' · '+explain(c.reason):''):'';
 diagnosisHistory=Array.isArray(s.history)?s.history.filter(x=>x&&typeof x.repo==='string'&&FAILURE_DID.test(x.id)):[];
 el('jobHistoryJump').hidden=!diagnosisHistory.length;
 if(c&&(c.status==='candidate'||c.status==='staged')&&!s.task.busy){
@@ -700,4 +723,4 @@ renderDiagnosisHistory();
 clearTimeout(diagTimer);
 if(s.task.busy||diagnosisHistory.some(x=>x.status==='awaiting_checkpoint'))diagTimer=setTimeout(pollDiag,s.task.busy?1300:15000);
 }catch(e){el('diagLive').textContent=e.message;}}
-el('diagForm').onsubmit=async e=>{e.preventDefault();el('diagnose').disabled=true;el('diagLive').textContent='正在校验链接';try{const r=await fetch('/api/diagnosis',{method:'POST',headers:{'content-type':'application/json','x-session':document.querySelector('meta[name=session]').content},body:JSON.stringify({url:el('repoUrl').value.trim()})});const b=await r.json();if(!r.ok)throw Error(explain(b.error));const f=el('initialClip').files[0];if(f){try{const saved=await sendClip(b.id,f,el('initialRole').value);el('uploadLive').textContent='已保存用户录屏（'+saved.duration+' 秒），不会当作自动证明。';el('initialClip').value=''}catch(x){el('uploadLive').textContent='录屏未保存：'+x.message+'。主任务仍继续。'}}await pollDiag()}catch(err){el('diagLive').textContent='未开始：'+err.message;el('diagnose').disabled=false}};pollDiag();
+el('diagForm').onsubmit=async e=>{e.preventDefault();el('diagnose').disabled=true;el('diagLive').textContent='正在校验链接';try{const r=await fetch('/api/diagnosis',{method:'POST',headers:{'content-type':'application/json','x-session':document.querySelector('meta[name=session]').content},body:JSON.stringify(diagnosisRequest())});const b=await r.json();if(!r.ok)throw Error(explain(b.error));const f=el('initialClip').files[0];if(f){try{const saved=await sendClip(b.id,f,el('initialRole').value);el('uploadLive').textContent='已保存用户录屏（'+saved.duration+' 秒），不会当作自动证明。';el('initialClip').value=''}catch(x){el('uploadLive').textContent='录屏未保存：'+x.message+'。主任务仍继续。'}}await pollDiag()}catch(err){el('diagLive').textContent='未开始：'+err.message;el('diagnose').disabled=false}};pollDiag();

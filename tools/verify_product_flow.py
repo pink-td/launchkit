@@ -173,7 +173,7 @@ createRoot(document.getElementById('root')).render(<App/>);"""
         narrative=json.loads(manifest.read_bytes())
         update('capture','fixture_capture_only' if narrative.get('status')=='verified' else 'failed',narrative.get('reason',''),
                capturedSteps=len(narrative.get('steps',[])),filmPass=False,narrativeStatus=narrative.get('status'))
-    with patch.object(github_trial,'latest',return_value=rev),patch.object(github_trial,'download',return_value=(z,sha(z),z.stat().st_size,'fixture://local-controlled')), (patch.object(github_trial,'finish_campaign',capture_without_publishing) if capture_only else nullcontext()):
+    with patch.object(github_trial,'pin_selection',return_value=github_trial.refs.Selection(repo,rev,'main','default')),patch.object(github_trial,'download',return_value=(z,sha(z),z.stat().st_size,'fixture://local-controlled')), (patch.object(github_trial,'finish_campaign',capture_without_publishing) if capture_only else nullcontext()):
         res=client.post('/api/diagnosis',headers={'x-session':token},json={'url':'https://github.com/'+repo})
         assert res.status_code==202,res.text
         did=res.json()['id'];until=time.monotonic()+500
