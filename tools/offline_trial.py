@@ -1900,7 +1900,7 @@ def observe(browser, snapshot, entry, plan, mode):
         page.on("pageerror", lambda _: errors.update(["page_error"]))
         page.set_default_timeout(1800)
         try:
-            page.goto(ORIGIN + "/" + quote(subpath), timeout=7000, wait_until="domcontentloaded")
+            navigation=page.goto(ORIGIN + "/" + quote(subpath), timeout=7000, wait_until="domcontentloaded")
             page.wait_for_timeout(360)
         except Error:
             raise Rejection("startup", "document_unavailable") from None
@@ -1910,6 +1910,11 @@ def observe(browser, snapshot, entry, plan, mode):
         verify_document(page)
         details = {"entry": entry, "intercepted": dict(intercepted)}
         baseline = observed(page)
+        from tools.preview_contract import health
+        try:details['previewHealth']=health(subpath,response_url=navigation.url if navigation else None,
+                    status=navigation.status if navigation else None,current_url=page.url,served=doc_served,
+                    viewport_ready=True,document_checked=True)
+        except ValueError as e:raise Rejection("startup",str(e)) from None
         declared_text_sample=prepared_text_sample(page,snapshot.raw(entry),intercepted)
         if declared_text_sample:
             details["textPreparation"]=declared_text_sample
