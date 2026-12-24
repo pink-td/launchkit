@@ -400,6 +400,14 @@ def _context(image,crop,rect,control):
     x,y=best
     left=l+x*(r-l)/64;top=t+y*(b-t)/40
     right=left+sw*(r-l)/64;bottom=top+sh*(b-t)/40
+    # Context is measured from this original frame but may lie against the
+    # crop edge. A one-pixel inset avoids fractional ROI round-trip drift
+    # falsely reading it as clipped. Keep the decoder gate itself exact.
+    pad_x=min(1.,(r-l)/100)
+    pad_y=min(1.,(b-t)/100)
+    left,top=max(left,l+pad_x),max(top,t+pad_y)
+    right,bottom=min(right,r-pad_x),min(bottom,b-pad_y)
+    if not (r>right>left>l and b>bottom>top>t):return None,None
     normalized=[(left+right)/2/iw,(top+bottom)/2/ih,(right-left)/iw,(bottom-top)/ih]
     return normalized,_map((left,top,right,bottom),crop,rect)
 

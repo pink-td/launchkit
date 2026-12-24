@@ -72,6 +72,22 @@ class Outcome(unittest.TestCase):
         self.assertEqual(lens.signoff(plan,0,'Studio')[1]['layers'],[])
         self.assertIsNone(lens.signoff(plan,0,'https://external.invalid'))
 
+    def test_fractional_camera_edge_context_stays_inside_native_crop(self):
+        from backend.cinema.comparison_lens import _bbox_px
+        image=Image.new('RGB',(1600,1000),(18,17,15))
+        for x in range(22,255,13):
+            ImageDraw.Draw(image).rectangle((x,280,x+7,650),fill=(229,221,212))
+        crop=(11.148345724172486,6.842570232122966,1600.,1000.)
+        target=(166,44,1587,992)
+        native,screen=lens._context(image,crop,target,None)
+        self.assertIsNotNone(screen)
+        l,t,r,b=_bbox_px(native,image.size)
+        self.assertGreater(l,crop[0]+.1)
+        self.assertGreater(t,crop[1])
+        self.assertLess(r,crop[2])
+        self.assertLess(b,crop[3])
+        self.assertGreater(screen[2],24)
+
     def test_scope_bound_terminal_witnesses_are_mapped_and_cannot_be_dropped(self):
         first=[.70,.43,.13,.08];second=[.72,.58,.12,.07]
         row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
@@ -106,7 +122,7 @@ class Outcome(unittest.TestCase):
                  singleNativeWitnesses=[dict(role='source-label',roi=witness,literalText=True,value='Words')])
         clip=Clip(deepcopy(row))
         d=Director.__new__(Director)
-        d.readout_design=d.palette_design=None
+        d.readout_design=d.palette_design=d.state_matte=None
         d.rows=[row];d.clips=[clip];d.product='Studio'
         d.single_ending=lens.select(row,clip)
         self.assertIsNotNone(d.single_ending)
