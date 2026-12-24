@@ -211,6 +211,8 @@ def session(browser, snapshot, entry):
         declared_markdown_workspace(page,snapshot.raw(entry))
         from tools.native_merge_grid_proof import settle_initial as settle_merge_grid
         settle_merge_grid(page)
+        from tools.committed_sort_sample import for_page as committed_sort_example
+        page._studio_committed_sort_example=committed_sort_example(page,snapshot)
         gate.markdown_drop_rows(page)
         page._studio_text_preparation=text_preparation
         yield page, intercepted
@@ -229,6 +231,9 @@ def matches(row, spec):
     if hint is None and spec.get("op")=="raster_scene" and row.get("imagePicker") is True:
         # The trusted visible image picker separately verified native
         # association and purpose and does not carry generic input hints.
+        hint=""
+    if hint is None and spec.get("op")=="table_import_step" and spec.get("sortImportKey") and row.get("sortImportKey")==spec["sortImportKey"]:
+        # The dedicated native chooser separately pins the original picker and CSV.
         hint=""
     if not isinstance(hint,str) or row.get("label") != spec.get("label") or not marked_drop and gate.DENY.search(row["label"]+" "+hint):
         return False
@@ -264,6 +269,11 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="table_import_step":
+        from tools.committed_sort_sample import PROBES
+        allowed=(tag==typ=="native-sort-import" and probe in PROBES and bool(spec.get("sortImportKey")) and
+                 row.get("sortImportKey")==spec.get("sortImportKey") and
+                 row.get("sortImportProbe")==spec.get("sortImportProbe")==probe)
     elif op=="table_sort_step":
         from tools.native_table_sort_rules import DIRECTIONS
         from tools.native_table_sort_proof import KIND
@@ -402,10 +412,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -433,11 +443,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -465,6 +475,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="table_import_step":
+                if not isinstance(delivered,dict):raise Stop("action","committed_table_import_receipt_missing")
+                table_import_receipt=delivered;act=delivered["at"]
             if s["op"]=="table_sort_step":
                 if not isinstance(delivered,dict):raise Stop("action","native_table_sort_action_receipt_missing")
                 table_sort_receipt=delivered;act=delivered["at"]
@@ -538,9 +551,12 @@ def one_group(page, specs, negative=False, need_frames=True):
     if dated:
         try:gate.position_dated_camera(page,dated_anchor,return_to_form=True)
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+    from tools.committed_sort_import_proof import identity as sort_example_identity
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
+            "committedSortSample":sort_example_identity(getattr(page,"_studio_committed_sort_example",None)),
+            "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -609,6 +625,14 @@ def continuity(run, prior, region, text, surface=None):
         return "pinned_verified_seed"
     if surface or prior.get("surface"):
         old = prior.get("surface") or {}
+        if "native-table-import" in ((surface or {}).get("kind"),old.get("kind")):
+            now=surface or {}; sample=old.get("sourceExample") or {}
+            if (old.get("kind")=="native-table-import" and now.get("kind")=="native-table-sort" and
+                old.get("key")==now.get("key") and old.get("buttonKey")==now.get("buttonKey") and
+                sample.get("bindingSha256") and sample["bindingSha256"]==now.get("committedExampleBinding") and
+                sample.get("rows")==now.get("beforeRows") and shows(run,0,prior)):
+                return "same_imported_original_rows_reordered_in_the_same_native_table"
+            return None
         if "native-text-metrics" in ((surface or {}).get("kind"),old.get("kind")):
             now=surface or {}
             if (now.get("kind")==old.get("kind")=="native-text-metrics" and
@@ -863,6 +887,7 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
     # different generic value, then alternatives. Stable UI order breaks ties.
     def rank(plan):
         last = plan[-1]
+        if ((prefix[-1].get("surface") or {}).get("kind")=="native-table-import" and len(plan)==1 and last['op']=='table_sort_step'):return -16
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-text-metrics" and len(plan)==1
                 and last["op"]=="text_metrics_step" and last["probe"]=="text-metrics:contrast"):return -14
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-live-text" and len(plan)==1

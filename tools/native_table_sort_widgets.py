@@ -15,10 +15,10 @@ OBSERVE_JS=r"""()=>{
  const norm=s=>String(s??'').replace(/\s+/g,' ').trim();
  const demo=/^(?:(?:sample|example|demo) (?:data|records|items|table|collection|products|tasks|inventory|dataset)|(?:inventory|product|task|score) (?:example|demo))$/i;
  const risky=/\b(?:name|e-?mail|id|password|account|user|login|address|phone|customer|client|person|employee|member|contact|secret|token|credential|private|url|link|profile|order|payment|balance)\b/i;
- const header=/^(?:item|title|product|task|category|status|type|group|priority|team|color|size|label|price|cost|score|rating|quantity|count|stock|units|value|points|weight|length)$/i;
- const sample=/^(?:Amber|Birch|Cedar|Dune|Violet|Indigo|Maple|Willow|Oak|Pine|Spruce|Aspen|Alpha|Beta|Gamma|Delta|Echo|Foxtrot|Red|Blue|Green|Orange|Yellow|Purple|Circle|Square|Triangle|Notebook|Pencil|Eraser|Ruler|Marker|Binder|Desk|Chair|Lamp|Shelf|Keyboard|Mouse|Monitor|Speaker|Bottle|Mug|Plate|Spoon|Apple|Banana|Pear|Lemon|Cherry|Peach|Plum|Grape|Bread|Milk|Rice|Tea|Coffee|North|South|East|West|Ready|Hold|Done|Open|Closed|Pending|Active|Inactive|Small|Medium|Large|High|Low|(?:Sample|Demo|Example|Item|Widget|Product|Task|Team|Type|Group) (?:[A-Z]|[1-9]\d?))$/i;
+ const header=/^(?:item|title|product|task|category|status|type|group|priority|team|region|color|size|label|price|cost|score|rating|quantity|count|stock|units|value|points|weight|length)$/i;
+ const sample=/^(?:Amber|Birch|Cedar|Dune|Dove|Violet|Indigo|Maple|Willow|Oak|Pine|Spruce|Aspen|Alpha|Beta|Gamma|Delta|Echo|Foxtrot|Red|Blue|Green|Orange|Yellow|Purple|Circle|Square|Triangle|Notebook|Pencil|Eraser|Ruler|Marker|Binder|Desk|Chair|Lamp|Shelf|Keyboard|Mouse|Monitor|Speaker|Bottle|Mug|Plate|Spoon|Apple|Banana|Pear|Lemon|Cherry|Peach|Plum|Grape|Bread|Milk|Rice|Tea|Coffee|North|South|East|West|Ready|Hold|Done|Open|Closed|Pending|Active|Inactive|Small|Medium|Large|High|Low|(?:Sample|Demo|Example|Item|Widget|Product|Task|Team|Type|Group) (?:[A-Z]|[1-9]\d?))$/i;
  const value=s=>s.length<=28&&!risky.test(s)&&(sample.test(s)||/^[$€£]?-?(?:0|[1-9]\d{0,3})(?:\.\d{1,3})?$/.test(s));
- const denied='form,nav,dialog,[role=dialog],[inert],[hidden],[aria-hidden=true],template,iframe,[contenteditable=true]';
+ const denied='form,nav,dialog,[role=dialog],[inert],[hidden],[aria-hidden=true],template,iframe';
  function key(e){
    if(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(e.id)&&document.querySelectorAll('#'+CSS.escape(e.id)).length===1)return 'id:'+e.id;
    const p=[];
@@ -31,6 +31,9 @@ OBSERVE_JS=r"""()=>{
  }
  function visible(e){
    if(!e||e.closest(denied))return false;
+   const editable=e.closest('[contenteditable]:not([contenteditable=false])');
+   if(editable&&(editable.tagName!=='TD'||editable.getAttribute('contenteditable')!=='true'||
+      editable.parentElement.closest('[contenteditable]:not([contenteditable=false])')))return false;
    for(let p=e;p&&p!==document.documentElement;p=p.parentElement){
       const s=getComputedStyle(p);
       if(s.visibility!=='visible'||s.display==='none'||s.contentVisibility==='hidden'||Number(s.opacity)<.9||s.transform!=='none')return false;
@@ -89,7 +92,27 @@ OBSERVE_JS=r"""()=>{
       headers.push(h);
       const buttons=[...th.querySelectorAll('button')];
       if(!buttons.length){
-         if(th.hasAttribute('aria-sort')&&th.getAttribute('aria-sort')!=='none')return null;
+         const declared=th.getAttribute('aria-sort'), raw=norm(th.getAttribute('aria-label')||th.getAttribute('title'));
+         const subject=h.text.toLowerCase(), direction=norm(th.getAttribute('data-sort-direction'));
+         const hint=new RegExp('^(?:sort (?:by )?'+subject+'(?: (?:ascending|descending))?|'+subject+' sort(?: (?:ascending|descending))?)$','i').test(raw);
+         const css=getComputedStyle(th);
+         const arrow=/[\u2191\u2193\u2195\u25B2\u25BC\u25B4\u25BE]/;
+         const glyph=['::before','::after'].some(p=>arrow.test(getComputedStyle(th,p).content||''));
+         const marked=th.classList.contains('sortable')&&norm(th.getAttribute('data-column')).toLowerCase()===subject&&
+                      (css.cursor==='pointer'||glyph);
+         if(!hint&&!marked&&declared===null)continue;
+         if(!(hint||marked||/^(?:none|ascending|descending)$/.test(declared||''))||
+            declared!==null&&!/^(?:none|ascending|descending)$/.test(declared)||
+            direction&&!/^(?:ascending|descending)$/.test(direction)||
+            declared&&declared!=='none'&&direction&&direction!==declared||
+            th.closest('a[href],[contenteditable]:not([contenteditable=false])')||
+            th.querySelector('a,button,input,select,textarea,summary,details,[role=button],[tabindex],[contenteditable]')||
+            ['form','formaction','href','target','download','popovertarget','commandfor'].some(x=>th.hasAttribute(x)))return null;
+         const ck=key(th);
+         if(!ck||!hit(th,bb))return null;
+         const ariaSort=declared&&declared!=='none'?declared:direction||'none';
+         controls.push({key:ck,box:bb,column,ariaSort,label:hint?raw:'Sort by '+h.text,interaction:'table-header',
+                        focusable:th.hasAttribute('tabindex')&&th.tabIndex>=0});
          continue;
       }
       if(buttons.length!==1)return null;
@@ -101,7 +124,7 @@ OBSERVE_JS=r"""()=>{
       if(!cb||!inside(cb,bb)||!ck||!label||risky.test(label)||(!explicit&&!native)||
          !/^(?:none|ascending|descending)$/.test(ariaSort)||c.form||c.disabled||c.closest('a[href]')||
          ['form','formaction','formtarget','formmethod','formenctype','formnovalidate','href','target','popovertarget','commandfor'].some(x=>c.hasAttribute(x)))return null;
-      controls.push({key:ck,box:cb,column,ariaSort,label});
+      controls.push({key:ck,box:cb,column,ariaSort,label,interaction:'button'});
    }
    if(!controls.length||new Set(headers.map(x=>x.text.toLowerCase())).size!==headers.length)return null;
    const r=[];
@@ -135,11 +158,16 @@ OBSERVE_JS=r"""()=>{
 
 _CHECK=r"""(e,p)=>{
  if(location.href!==p.url||performance.timeOrigin!==p.stamp||window.top!==window||
-    !(e instanceof HTMLButtonElement)||!e.isConnected||e.form||e.disabled||
+    !(p.interaction==='table-header'?e instanceof HTMLTableCellElement&&e.tagName==='TH':e instanceof HTMLButtonElement)||!e.isConnected||e.form||e.disabled||
     e.closest('form,nav,dialog,[role=dialog],[inert],[hidden],[aria-hidden=true],a[href]')||
     ['form','formaction','formtarget','formmethod','formenctype','formnovalidate','href','target','popovertarget','commandfor'].some(x=>e.hasAttribute(x)))return false;
  const th=e.closest('th'), table=th?.closest('table');
- if(!th||!table||th.cellIndex!==p.column||(th.getAttribute('aria-sort')||'none')!==p.ariaSort)return false;
+ if(!th||!table||th.cellIndex!==p.column)return false;
+ const declared=th.getAttribute('aria-sort'), direction=th.getAttribute('data-sort-direction');
+ const status=p.interaction==='table-header'&&(!declared||declared==='none')?direction||'none':declared||'none';
+ if(status!==p.ariaSort||p.interaction==='table-header'&&(e!==th||
+    th.closest('[contenteditable]:not([contenteditable=false])')||
+    th.querySelector('a,button,input,select,textarea,summary,details,[role=button],[tabindex],[contenteditable]')))return false;
  const q=e.getBoundingClientRect(), b=[q.x,q.y,q.width,q.height], x=q.x+q.width/2,y=q.y+q.height/2;
  return b.every((n,i)=>Number.isFinite(n)&&Math.abs(n-p.box[i])<=3)&&e.contains(document.elementFromPoint(x,y))&&
         (!p.focused||document.activeElement===e);
@@ -178,6 +206,17 @@ def _facts(d):
             tuple(h["text"] for h in d["headers"]),tuple(tuple(x["text"] for x in r["cells"]) for r in d["rows"]))
 
 
+def same_reflow_slot(x,y):
+    """A real native header may resize when its own sort indicator changes."""
+    if not _box(x) or not _box(y) or min(x[2],y[2])<24:return False
+    a,b=x,y
+    l,r=a[0],a[0]+a[2]; u,v=b[0],b[0]+b[2]
+    cap=min(32,max(3.,.075*min(a[2],b[2])))
+    overlap=max(0.,min(r,v)-max(l,u))
+    return (abs(a[1]-b[1])<=3 and abs(a[3]-b[3])<=3 and
+            max(abs(l-u),abs(r-v))<=cap and overlap>=.90*max(a[2],b[2]))
+
+
 def perform(page,row,direction,*,control):
     if not isinstance(row,dict) or type(control) is not bool or direction not in (
         "ascending","descending","sort:ascending","sort:descending"):
@@ -196,24 +235,43 @@ def perform(page,row,direction,*,control):
     if after_target!=wanted or status==wanted:
         raise Rejected("native_sort_direction_not_scoped")
     stamp,url=original["stamp"],page.url
-    payload=dict(url=url,stamp=stamp,column=c["column"],ariaSort=status,box=c["box"],focused=False)
+    interaction=c.get("interaction","button")
+    focus_required=interaction=="button" or c.get("focusable") is True
+    payload=dict(url=url,stamp=stamp,column=c["column"],ariaSort=status,box=c["box"],focused=False,interaction=interaction)
     el=_element(page,c["key"])
     try:
         if not el.evaluate(_CHECK,payload):
             raise Rejected("native_sort_button_invalid")
         el.hover(timeout=1200)
-        el.focus()
+        if focus_required:
+            el.focus()
         checked=observe(page)
         if (not checked or page.url!=url or _facts(checked)!=_facts(original) or
-            not _near(checked["control"]["box"],c["box"]) or not el.evaluate(_CHECK,dict(payload,focused=True))):
+            not _near(checked["control"]["box"],c["box"]) or not el.evaluate(_CHECK,dict(payload,focused=focus_required))):
             raise Rejected("native_sort_hover_or_focus_changed_scene")
         at=time.monotonic()
         if not control:
             el.click(timeout=1200)
-        if page.url!=url or page.evaluate("() => performance.timeOrigin")!=stamp or not el.evaluate(
-           "(e)=>e.isConnected&&document.activeElement===e"):
+        if page.url!=url or page.evaluate("() => performance.timeOrigin")!=stamp:
             raise Rejected("native_sort_left_original_focus_or_document")
+        if interaction=="button":
+            if not el.evaluate("(e)=>e.isConnected&&document.activeElement===e"):
+                raise Rejected("native_sort_left_original_focus_or_document")
+        elif not control:
+            reopened=observe(page)
+            if reopened is None:
+                page.wait_for_timeout(120)
+                reopened=observe(page)
+            new=reopened.get("control",{}) if reopened else {}
+            if (not reopened or reopened["key"]!=original["key"] or reopened["stamp"]!=stamp or
+                any(new.get(k)!=c.get(k) for k in ("interaction","key","column")) or
+                re.sub(r" (ascending|descending)$","",new.get("label",""),flags=re.I)!=
+                re.sub(r" (ascending|descending)$","",c["label"],flags=re.I) or
+                not _near(reopened.get("box"),original["box"]) or
+                not same_reflow_slot(new.get("box"),c["box"]) or page.url!=url):
+                raise Rejected("native_sort_header_identity_changed")
         return dict(key=original["key"],controlKey=c["key"],column=c["column"],probe=direction,
-                    control=control,clicked=not control,sameDocument=True,stamp=stamp,at=at)
+                    control=control,clicked=not control,sameDocument=True,stamp=stamp,at=at,
+                    negativeMethod="hover-focus" if focus_required else "hover")
     finally:
         el.dispose()

@@ -103,7 +103,8 @@ def _terminal(surface, action):
             surface.get("key")==surface.get("buttonKey") or not _inside(box,head) or
             not isinstance(label,str) or re.fullmatch(r"[A-Za-z][A-Za-z -]{0,25}",label) is None or
             surface.get("literalText") is not False or surface.get("persistenceProved") is not False or
-            surface.get("sameOriginalRows") is not True or surface.get("negativeFocusKeptOrder") is not True or
+            surface.get("sameOriginalRows") is not True or
+            not (surface.get("negativeHoverKeptOrder") is True or surface.get("negativeFocusKeptOrder") is True) or
             type(surface.get("independentTableSessions")) is not int or surface["independentTableSessions"]!=2 or
             not isinstance(values,list) or not 2<=len(values)<=18):
             return None

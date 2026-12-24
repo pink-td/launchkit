@@ -64,7 +64,8 @@ def brief(archive,repo,revision,entry=None):
                 unverified=['customer demand','commercial rights','production deployment','narrative quality'])
 def table_sort_roles(roles,surface):
     if (surface.get('kind')!='native-table-sort' or len(roles)!=3 or 'table-sort-column' not in roles or
-        surface.get('sameOriginalRows') is not True or surface.get('negativeFocusKeptOrder') is not True):
+        surface.get('sameOriginalRows') is not True or
+        not (surface.get('negativeHoverKeptOrder') is True or surface.get('negativeFocusKeptOrder') is True)):
         return False
     expected={f"table-sort-value-{v['slot']+1}" for v in surface.get('nativeSortWitnesses') or ()
               if isinstance(v,dict) and type(v.get('slot')) is int and 0<=v['slot']<18}
@@ -180,6 +181,18 @@ def creative_premise(research,rows):
             nativeBasis=native or [],proofRefs=[{'milestone':r['id'],'sourceFrames':r.get('sourceFrames'),'region':r['resultROI'],'visibleResult':r['after']} for r in (a,b)],
             externalClaims=False,followupsNotImplied=['customer demand','benchmark performance','certification','rights'])
     va,vb=a.get('surface') or {},b.get('surface') or {}
+    source_example=va.get('sourceExample') or {}
+    if (va.get('kind')=='native-table-import' and vb.get('kind')=='native-table-sort' and
+            a.get('op')=='table_import_step' and b.get('op')=='table_sort_step' and
+            va.get('key')==vb.get('key') and va.get('buttonKey')==vb.get('buttonKey') and
+            source_example.get('bindingSha256') and source_example['bindingSha256']==vb.get('committedExampleBinding') and
+            source_example.get('rows')==vb.get('beforeRows') and
+            b.get('linkage')=='same_imported_original_rows_reordered_in_the_same_native_table'):
+        original=source_example.get('sourceClass')=='committed-anonymous-example'
+        detail='The original example' if original else 'The anonymous test example'
+        return pack('import-and-order-native-rows','Which row comes first?',
+                    detail+' opens in the table, then exactly the same rows are put in order.',
+                    ref(r'csv|table|data'),[a['after'],b['after']])
     if (va.get('kind')==vb.get('kind')=='native-collection-filter' and va.get('key')==vb.get('key') and
         va.get('baselineSig')==vb.get('baselineSig') and va.get('afterSig')==vb.get('beforeSig') and
         (va.get('probe'),vb.get('probe'))==('filter:first','filter:contrast')):

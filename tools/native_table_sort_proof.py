@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 from tools import markup_proof as M
 from tools.data_reduction_proof import _stable_changes
 from tools.native_table_sort_rules import BASIS,DIRECTIONS,order,verify as ordered
@@ -53,9 +53,9 @@ def _record(records,key=None):
         type(btn.get("column")) is not int or not 0<=btn["column"]<len(cols)):
         return None
     h=tuple(_item(x,box) for x in cols);c=btn["column"]; control=M._rect(btn.get("box"))
-    sort=btn.get("ariaSort") or "none";hint=z.get("directionHint")
+    sort=btn.get("ariaSort") or "none";hint=z.get("directionHint");interaction=btn.get("interaction","button")
     if (not all(h) or len({v[0].lower() for v in h})!=len(h) or not control or not M._inside(h[c][1],control) or
-        sort not in ("none",*DIRECTIONS) or hint not in (None,*DIRECTIONS)):
+        sort not in ("none",*DIRECTIONS) or hint not in (None,*DIRECTIONS) or interaction not in ("button","table-header")):
         return None
     rowboxes=[]; parsed=[]; y=max(b[1]+b[3] for _,b,_ in h)
     for raw in rows:
@@ -69,19 +69,22 @@ def _record(records,key=None):
     matrix=tuple(tuple(v[0] for v in row) for row in parsed)
     if order(matrix,col=c,direction="ascending") is None:return None
     return dict(key=k,stamp=stamp,box=box,header=h,rows=tuple(parsed),rowBoxes=tuple(rowboxes),matrix=matrix,
-                button=btn["key"],buttonBox=control,label=btn["label"],column=c,sort=sort,hint=hint)
+                button=btn["key"],buttonBox=control,label=btn["label"],column=c,sort=sort,hint=hint,interaction=interaction)
 
 
 def _sig(s):
     return _hash(SCOPE,s["key"],s["button"],s["column"],tuple(c[0] for c in s["header"]),s["matrix"],s["sort"])
 
 
-def _shape(a,b):
-    return (all(a[x]==b[x] for x in ("key","button","column")) and
+def _shape(a,b,*,observed_sort=False):
+    from tools.native_table_sort_widgets import same_reflow_slot
+    shift=observed_sort and a["interaction"]=="table-header" and b["interaction"]=="table-header"
+    same=same_reflow_slot if shift else lambda x,y:M._near(x,y,4)
+    return (all(a[x]==b[x] for x in ("key","button","column","interaction")) and
             re.sub(r" (?:ascending|descending)$","",a["label"],flags=re.I)==re.sub(r" (?:ascending|descending)$","",b["label"],flags=re.I) and
             tuple(x[0] for x in a["header"])==tuple(x[0] for x in b["header"]) and
-            M._near(a["box"],b["box"],4) and M._near(a["buttonBox"],b["buttonBox"],3) and
-            all(M._near(x[1],y[1],4) for x,y in zip(a["header"],b["header"])) and
+            M._near(a["box"],b["box"],4) and same(a["buttonBox"],b["buttonBox"]) and
+            all(same(x[1],y[1]) for x,y in zip(a["header"],b["header"])) and
             len(a["rows"])==len(b["rows"]) and
             all(M._near(x,y,4) for x,y in zip(a["rowBoxes"],b["rowBoxes"])))
 
@@ -137,6 +140,39 @@ def _glyph(frame,box):
     return out.point(lambda n:255 if n>135 else 0)
 
 
+def _registered_glyph(a,b):
+    # Both masks are original pixels from the text ranges, normalized to
+    # 42x44. Register at most 2 pixels per axis after a proved native reflow.
+    # Do not optimize scale, rotate or synthesize any stroke.
+    best=(0.,0.)
+    for dx in range(-2,3):
+        for dy in range(-2,3):
+            q=Image.new("L",b.size,0)
+            q.paste(b,(dx,dy))
+            j=M._jaccard(a,q)
+            if j<=best[0]:continue
+            wa=a.filter(ImageFilter.MaxFilter(5));wb=q.filter(ImageFilter.MaxFilter(5))
+            coverage=min(ImageChops.darker(a,wb).histogram()[-1]/max(1,a.histogram()[-1]),
+                         ImageChops.darker(q,wa).histogram()[-1]/max(1,q.histogram()[-1]))
+            best=j,coverage
+    return best
+
+
+def _native_migrated(a,old,actual,*,register):
+    if not register:
+        return min(M._jaccard(a,x) for x in actual)>=.64
+    # Replicated outputs must match each other without registration. The
+    # bounded tolerance applies only to the moved glyph across re-layout.
+    if min(M._jaccard(actual[0],x) for x in actual[1:])<.76:
+        return False
+    for x in actual:
+        same,coverage=_registered_glyph(a,x)
+        alternate,_=_registered_glyph(old,x)
+        if same-alternate<.15 or not (same>=.64 or same>=.55 and coverage>=.93):
+            return False
+    return True
+
+
 def _paint(groups,changes,col):
     witnesses=[]
     for move in changes["moves"]:
@@ -153,8 +189,11 @@ def _paint(groups,changes,col):
             else:
                 end.extend(_glyph(frames[t],states[t]["rows"][k][col][2]) for t in (1,2))
         if any(x is None for x in (*old,*migrated,*end)):continue
+        register=(before["interaction"]=="table-header" and
+                  not M._near(before["buttonBox"],after["buttonBox"],3))
         if (min(M._jaccard(old[0],x) for x in old[1:])<.65 or
-            min(M._jaccard(migrated[0],x) for x in (*migrated[1:],*end))<.64 or
+            min(M._jaccard(migrated[0],x) for x in migrated[1:])<.64 or
+            not _native_migrated(migrated[0],old[0],end,register=register) or
             max(M._jaccard(old[0],x) for x in end)>.94):
             continue
         roi=after["rows"][k][col][2];pix=_stable_changes(groups,after["rows"][k][col][1])
@@ -171,7 +210,8 @@ def verify(negative,one,two,plan):
     key,button=c.get("tableSortKey"),c.get("sortButtonKey")
     if not _key(key) or not _key(button):return None,0
     try:
-        groups=[];stamps=set();first=None;positive=None;logical=None
+        from tools.committed_sort_import_proof import accepted_binding
+        groups=[];stamps=set();first=None;positive=None;logical=None;bindings=[];negative_actions=set()
         for i,run in enumerate((negative,one,two)):
             q=run.get("tableSortReceipt"); v=run.get("surfaces")
             if (not isinstance(q,dict) or q.get("key")!=key or q.get("controlKey")!=button or
@@ -184,10 +224,16 @@ def verify(negative,one,two,plan):
             if not all(seen):return None,0
             old,early,end=seen; col=old["column"]
             if (old["stamp"] in stamps or q.get("stamp")!=old["stamp"] or q.get("column")!=col or
-                _direction(old)!=d or any(s["stamp"]!=old["stamp"] or not _shape(old,s) for s in seen) or
+                _direction(old)!=d or any(s["stamp"]!=old["stamp"] for s in seen) or
+                not all(_shape(old,s,observed_sort=bool(i)) for s in seen[1:]) or not _shape(early,end) or
                 _sig(early)!=_sig(end) or not M._near(old["buttonBox"],M._rect(c.get("box")),4)):
                 return None,0
             stamps.add(old["stamp"])
+            action=q.get("negativeMethod")
+            if action not in ("hover","hover-focus") or (old["interaction"]=="button" and action!="hover-focus"):
+                return None,0
+            negative_actions.add(action)
+            bindings.append(accepted_binding(run,old))
             if first is None:first=old
             elif _sig(first)!=_sig(old) or not _shape(first,old):return None,0
             if not i:
@@ -201,6 +247,7 @@ def verify(negative,one,two,plan):
             frames=M._frames(run)
             if not frames:return None,0
             groups.append((seen,frames))
+        if len(set(bindings))!=1 or len(negative_actions)!=1:return None,0
         witnesses,pixels=_paint(groups,logical,first["column"])
         if not witnesses:return None,pixels
         roi=M._roi([positive["box"]]);head=positive["header"][first["column"]]
@@ -208,8 +255,11 @@ def verify(negative,one,two,plan):
                      columnLabel=head[0],beforeSig=_sig(first),afterSig=_sig(positive),resultROI=roi,
                      beforeRows=[list(r) for r in first["matrix"]],afterRows=[list(r) for r in positive["matrix"]],
                      rowCount=len(positive["matrix"]),changedRows=len(logical["movedSlots"]),nativeSortWitnesses=witnesses,
-                     nativeColumnTitleROI=M._roi([head[2]]),negativeFocusKeptOrder=True,independentTableSessions=2,
+                     nativeColumnTitleROI=M._roi([head[2]]),negativeHoverKeptOrder=True,
+                     negativeFocusKeptOrder=negative_actions=={"hover-focus"},negativeMethod=next(iter(negative_actions)),
+                     independentTableSessions=2,
                      sameOriginalRows=True,persistenceProved=False,literalText=False)
+        if bindings[0]:surface["committedExampleBinding"]=bindings[0]
         headline=f'{len(positive["matrix"])} original rows sorted {d} by {head[0]}'
         return dict(surface=surface,matched=[headline],region=roi,targetROI=roi,pixels=pixels),pixels
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError,IndexError):
