@@ -17,6 +17,12 @@ MIB=1024*1024
 BASE_MIB=324
 RENDER_MIB=385
 PYTHON=(3,14,2)
+# This is the AST/ESM parser runtime, not the Node used to build the frontend.
+_NODE_REL='.runtime/studio-tools/node.exe'
+_NODE_RELEASE='24.20.0'
+_NODE_OFFICIAL='https://nodejs.org/dist/v24.20.0/win-x64/node.exe'
+_NODE_SHA256='5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5'
+_NODE_MAX=160*1024*1024
 _REQ=re.compile(r'([A-Za-z][A-Za-z0-9_.-]{0,50})==([A-Za-z0-9][A-Za-z0-9.+!-]{0,59})\Z')
 _REQ_MAX=8192
 _META_MAX=4096
@@ -174,6 +180,32 @@ def _exe(root,rel):
     with p.open('rb') as f:return f.read(2)==b'MZ'
 
 
+def _portable_node(root):
+    p,st=_scope(root,_NODE_REL)
+    if st is None:return 'missing'
+    if not stat.S_ISREG(st.st_mode) or not 64<=st.st_size<=_NODE_MAX:return 'invalid'
+    identity=lambda q:(q.st_dev,q.st_ino,q.st_size,q.st_mtime_ns)
+    stamp=lambda q:(*identity(q),q.st_ctime_ns)
+    h=sha256()
+    fd=os.open(p,os.O_RDONLY|getattr(os,'O_BINARY',0)|getattr(os,'O_NOFOLLOW',0))
+    with os.fdopen(fd,'rb') as f:
+        opened=os.fstat(f.fileno())
+        # On Windows, lstat and CRT fstat may describe ctime differently.
+        # Compare file identity across APIs and the complete stamps within each.
+        if identity(opened)!=identity(st):return 'changed'
+        first=f.read(2)
+        if first!=b'MZ':return 'invalid'
+        h.update(first);size=2
+        while buf:=f.read(min(1024*1024,st.st_size+1-size)):
+            size+=len(buf)
+            if size>st.st_size:return 'changed'
+            h.update(buf)
+        if stamp(os.fstat(f.fileno()))!=stamp(opened):return 'changed'
+    current,again=_scope(root,_NODE_REL)
+    if current!=p or again is None or size!=st.st_size or stamp(again)!=stamp(st):return 'changed'
+    return 'present-pinned' if h.hexdigest()==_NODE_SHA256 else 'wrong-digest'
+
+
 def _ffmpeg(root):
     rel='.runtime/imageio_ffmpeg/binaries'
     p,st=_scope(root,rel)
@@ -327,15 +359,15 @@ def inspect(root):
                 '' if present else 'This path may be created by normal startup later; doctor never creates it.')
     except (OSError,ValueError):
         finding('workbench','missing','Use an unlinked workbench directory within this checkout.')
-    try:
-        node_present=_exe(root,'.runtime/studio-tools/node.exe')
-        finding('node-feature-tooling','optional',
-                'The parser checks the exact pinned binary before use; doctor did not execute it.' if node_present else
-                'Some project types use a pinned Node; place the verified portable binary in .runtime/studio-tools/ if needed.',
-                copyLocalPresence=node_present,hostInstallationChecked=False)
-    except (OSError,ValueError):
-        finding('node-feature-tooling','optional','The portable Node path is unsafe or unreadable.',
-                copyLocalPresence=False,hostInstallationChecked=False)
+    try:node_state=_portable_node(root)
+    except (OSError,ValueError):node_state='unsafe-or-unreadable'
+    node_status='ok' if node_state=='present-pinned' else 'optional' if node_state=='missing' else 'missing'
+    node_step={'present-pinned':'Verified the fixed copy-local parser bytes; did not execute Node.',
+               'missing':'For browser module projects, place official Windows x64 Node 24.20.0 at .runtime/studio-tools/node.exe.'}.get(
+                    node_state,'The copy-local parser file is unsafe, changed or does not match the official 24.20.0 bytes. See README; preserve other Node installations.')
+    finding('node-feature-tooling',node_status,node_step,copyLocalPresence=node_state not in ('missing','unsafe-or-unreadable'),
+            copyLocalReadiness=node_state,hostInstallationChecked=False,expectedVersion=_NODE_RELEASE,
+            expectedPath=_NODE_REL,officialSource=_NODE_OFFICIAL,expectedSHA256=_NODE_SHA256)
     if not any(c['status']=='missing' for c in checks):
         result['status']='incomplete' if any(c['status']=='unknown' for c in checks) else 'ready-static'
     return result

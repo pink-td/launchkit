@@ -1,12 +1,28 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase, mock
-import stat
+import hashlib, stat, tempfile
 
 from tools import launchkit_doctor as d
 
 
 class Doctor(TestCase):
+    def test_node_checks_bytes_does_not_run_or_fall_back_to_host(self):
+        fake=b"MZ"+b"A"*192
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            self.assertEqual(d._portable_node(root),"missing")
+            p=root/".runtime"/"studio-tools"/"node.exe"
+            p.parent.mkdir(parents=True)
+            p.write_bytes(fake)
+            self.assertEqual(d._portable_node(root),"wrong-digest")
+            with mock.patch.object(d,"_NODE_SHA256",hashlib.sha256(fake).hexdigest()):
+                self.assertEqual(d._portable_node(root),"present-pinned")
+                p.write_bytes(fake[:-1]+b"B")
+                self.assertEqual(d._portable_node(root),"wrong-digest")
+            p.write_bytes(b"X"+fake[1:])
+            self.assertEqual(d._portable_node(root),"invalid")
+
     def test_exact_metadata_version_and_escaped_pins(self):
         root=Path('sample')
         pins=d._requirements(b'FastAPI==0.2.1\n')

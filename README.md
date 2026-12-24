@@ -48,7 +48,8 @@ python -m pip install --only-binary=:all: --target .runtime -r requirements-loca
 - **FFmpeg**：`.runtime/imageio_ffmpeg/binaries/` 内需有且只有一个获许可的 Windows FFmpeg 可执行文件。逐像素复核使用与当前发行记录一致的 `ffmpeg-win-x86_64-v9.0.2.exe`，会核对完整摘要。
 - **FFprobe**：使用与依赖版本相符的 Remotion Windows x64 compositor 软件包。保留软件包所需的相邻文件；入口是 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
 - **浏览器运行时与影片配方**：`tools/vendor_local_react/` 和 `tools/vendor_local_react18/` 的固定资料不随 Git 分发。完成上文固定依赖后，用下面的命令从官方版本恢复；只补缺失文件，遇到已有文件不匹配会停止，不覆盖。构建过程不执行依赖脚本，也不使用待预览仓库的代码。
-- **离线前端分析**：部分仓库需要副本中的受信 Node 工具 `.runtime/studio-tools/node.exe`；运行器会核对精确二进制摘要。这与编译本项目界面的 Node 不同，不必为了编译界面复制系统目录。
+- **浏览器模块分析**：固定使用 [Node.js 24.20.0 Windows x64 便携二进制](https://nodejs.org/dist/v24.20.0/win-x64/node.exe)，放入当前副本的 `.runtime/studio-tools/node.exe`。用 `Get-FileHash -Algorithm SHA256` 确认它与 [Node 官方校验清单](https://nodejs.org/en/blog/release/v24.20.0#shasums) 的 `5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5` 一致。不必运行安装程序或改系统 PATH。`Motion.cmd --doctor` 会核对这个副本的文件及摘要。
+- **LaunchKit 前端构建**：上面的 Node.js **24.22.1** 是重建 LaunchKit CSS/JS 时实测的版本，不是浏览器模块分析器固定使用的便携文件。
 
 ### 恢复固定浏览器运行时
 
