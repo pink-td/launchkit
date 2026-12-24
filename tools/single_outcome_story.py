@@ -60,6 +60,16 @@ def _disjoint(a, b):
         abs(a[0]-b[0])+1e-7 >= (a[2]+b[2])/2 or abs(a[1]-b[1])+1e-7 >= (a[3]+b[3])/2)
 
 
+def _same_mode_anchor(a,b):
+    if not (_roi(a) and _roi(b)) or abs(a[3]-b[3])>.012:return False
+    # The original button is separately bound by its live DOM handle. Permit
+    # it to shift when editing chrome opens only along its original dock edge.
+    side=(max(a[0],b[0])<.15 or min(a[0],b[0])>.85)
+    dy=abs(a[1]-b[1])
+    edges=(abs(a[0]-a[2]*.5-b[0]+b[2]*.5),abs(a[0]+a[2]*.5-b[0]-b[2]*.5))
+    return min(edges)<=.009 and (dy<=.016 or side and dy<=.074)
+
+
 def _native_id(x):
     return isinstance(x,str) and bool(re.fullmatch(r"[A-Za-z0-9._:/ -]{1,150}",x))
 
@@ -252,6 +262,24 @@ def _complete(surface, actions):
             return date.fromisoformat(used[-2]).isoformat() == used[-2]
         except ValueError:
             return False
+    if kind == "native-rich-heading-preview":
+        from tools.native_rich_heading_proof import OP,PROBE,SCOPE,SAMPLE
+        area=surface.get("contextROI")
+        return (len(setup)==2 and setup[0]["op"]=="click" and setup[0]["probe"]=="" and
+                setup[1]["op"]=="fill" and setup[1]["probe"]==SAMPLE and op==OP and
+                probe==surface.get("probe")==PROBE and surface.get("scope")==SCOPE and
+                _same_mode_anchor(setup[0]["nativeControlROI"],action["nativeControlROI"]) and
+                surface.get("value")==surface.get("heading")==SAMPLE and
+                isinstance(surface.get("originalHeading"),str) and 0<len(surface["originalHeading"])<=90 and
+                surface["originalHeading"]!=SAMPLE and surface.get("literalText") is True and
+                _native_id(surface.get("key")) and _native_id(surface.get("toggleKey")) and
+                surface["key"]!=surface["toggleKey"] and _sha(surface.get("contextSha256")) and
+                _sha(surface.get("structureSha256")) and surface.get("originalStructureKept") is True and
+                surface.get("editingActivationVerified") is True and surface.get("viewerModeConfirmed") is True and
+                surface.get("modeOnlyControlKeptTitle") is True and surface.get("originalHeadingIdentityKept") is True and
+                surface.get("savesClaimed") is False and surface.get("persistenceProved") is False and
+                type(surface.get("independentPreviewSessions")) is int and surface["independentPreviewSessions"]==2 and
+                _roi(area) and _disjoint(area,surface.get("resultROI")))
     if kind == "native-document-title-preview":
         from tools.native_document_title_proof import OP,PROBE,SCOPE,SAMPLE
         area=surface.get("contextROI")
@@ -315,13 +343,16 @@ def qualify(step, clip):
     single = surface["kind"] in _ONE_ACTION
     if not isinstance(actions, list) or (len(actions)!=1 if single else not 2 <= len(actions) <= 5):
         return None
+    rich_preview=surface["kind"]=="native-rich-heading-preview"
     previous = begin
     boxes = []
     for i, a in enumerate(actions):
         if (not isinstance(a, dict) or a.get("setupOnly") is not (i < len(actions)-1) or
                 not isinstance(a.get("op"), str) or not isinstance(a.get("probe"), str) or len(a["probe"]) > 65 or
                 not _finite(a.get("atSec")) or not previous < a["atSec"] <= main or
-                not _roi(a.get("nativeControlROI")) or any(_coincident(a["nativeControlROI"], b) for b in boxes)):
+                not _roi(a.get("nativeControlROI")) or any(_coincident(a["nativeControlROI"], b)
+                    and not (rich_preview and i==2 and j==0 and _same_mode_anchor(a["nativeControlROI"],b))
+                    for j,b in enumerate(boxes))):
             return None
         boxes.append(a["nativeControlROI"])
         previous = a["atSec"]
@@ -354,7 +385,12 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if single:
+    if rich_preview:
+        between_open_and_type=[i for i in before_main if times[i]<actions[1]["atSec"]]
+        between_type_and_preview=[i for i in before_main if times[i]>=actions[1]["atSec"]]
+        if not between_open_and_type or not between_type_and_preview:return None
+        witnesses=[between_open_and_type[-1],between_type_and_preview[-1],after_main[0]]
+    elif single:
         witnesses=[after_main[0]]
         if native[0] not in witnesses:witnesses.append(native[0])
         witnesses.extend(i for i in reversed(native) if i not in witnesses)
@@ -366,9 +402,10 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
-    if surface["kind"]=="native-document-title-preview":
+    if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
+        role="native-preserved-heading-format" if rich_preview else "native-document-neighbor"
         contract.update(viewKind="edit-to-read-only-preview",terminalWitnesses=[
-            dict(role="native-document-neighbor",roi=list(surface["contextROI"]),literalText=False,value="")
+            dict(role=role,roi=list(surface["contextROI"]),literalText=False,value="")
         ])
     data = [
         contract, clip["sha256"], times, sources, clocks, step["surface"], step["resultROI"], visible,

@@ -87,6 +87,40 @@ class SingleOutcome(unittest.TestCase):
         self.assertIsNone(qualify(s,c))
 
 
+    def test_same_mode_button_needs_three_native_phases_and_format_witness(self):
+        from tools.native_rich_heading_proof import KIND,OP,PROBE,SCOPE,SAMPLE
+        s,c=example()
+        s.update(resultKind=KIND,visibleResult=SAMPLE)
+        s["surface"]=dict(kind=KIND,scope=SCOPE,probe=PROBE,key="semantic:section-heading",
+            toggleKey="id:editing-mode",beforeSig="1"*64,afterSig="2"*64,contextSha256="3"*64,
+            structureSha256="4"*64,heading=SAMPLE,value=SAMPLE,originalHeading="Opening note",
+            resultROI=s["resultROI"],contextROI=[.70,.69,.13,.024],literalText=True,
+            editingActivationVerified=True,viewerModeConfirmed=True,modeOnlyControlKeptTitle=True,
+            originalHeadingIdentityKept=True,originalStructureKept=True,savesClaimed=False,
+            persistenceProved=False,independentPreviewSessions=2)
+        s["actions"][0].update(op="click",probe="",nativeControlROI=s["control"])
+        s["actions"][1]["probe"]=SAMPLE
+        s["actions"][-1].update(op=OP,probe=PROBE)
+        q=qualify(s,c)
+        self.assertEqual([1,2,3],q["nativeFrameIndices"])
+        self.assertEqual("native-preserved-heading-format",q["terminalWitnesses"][0]["role"])
+        a,b=copy.deepcopy(s),copy.deepcopy(c)
+        a["actions"][0]["nativeControlROI"]=[.96,.96,.044,.039]
+        a["actions"][2]["nativeControlROI"]=a["control"]=[.953,.90,.058,.039]
+        self.assertIsNotNone(qualify(a,b))
+        a["actions"][2]["nativeControlROI"]=a["control"]=[.953,.79,.058,.039]
+        self.assertIsNone(qualify(a,b))
+        for modify in (
+            lambda a,b:a["surface"].update(originalStructureKept=False),
+            lambda a,b:a["surface"].update(contextROI=a["surface"]["resultROI"]),
+            lambda a,b:a["surface"].pop("structureSha256"),
+            lambda a,b:a["actions"][0].update(nativeControlROI=[.52,.19,.18,.035]),
+            lambda a,b:b.update(seconds=[0.,.61,.72,1.15,1.61,2.]),
+            lambda a,b:b.update(seconds=[0.,.35,.50,1.15,1.61,2.]),
+        ):
+            a,b=copy.deepcopy(s),copy.deepcopy(c);modify(a,b)
+            self.assertIsNone(qualify(a,b))
+
     def test_readonly_preview_requires_edit_and_two_native_clocks(self):
         from tools.native_document_title_proof import KIND,OP,PROBE,SAMPLE,SCOPE
         s,c=example()

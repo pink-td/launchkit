@@ -239,7 +239,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey"):
         if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
@@ -274,6 +274,10 @@ def restore_step(page, spec):
         allowed=(tag==typ=="native-sort-import" and probe in PROBES and bool(spec.get("sortImportKey")) and
                  row.get("sortImportKey")==spec.get("sortImportKey") and
                  row.get("sortImportProbe")==spec.get("sortImportProbe")==probe)
+    elif op=="rich_heading_preview":
+        from tools.native_rich_heading import PROBE,KIND,INDEX
+        allowed=(tag==typ==KIND and row.get("i")==INDEX and spec.get("index")==INDEX and probe==PROBE and
+                 all(spec.get(k) and spec[k]==row.get(k) for k in ("richHeadingKey","richToggleKey")))
     elif op=="document_title_preview":
         from tools.native_document_title import PROBE,KIND,INDEX
         allowed=(tag==typ==KIND and row.get("i")==INDEX and spec.get("index")==INDEX and probe==PROBE and
@@ -420,10 +424,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000 or s.get("op")=="rich_heading_preview" and s["index"]==68001) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -451,11 +455,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -475,7 +479,23 @@ def one_group(page, specs, negative=False, need_frames=True):
                 surfaces[0]=dated_anchor["surface"]
                 if need_frames:frames.append(dated_anchor["frame"])
             act = time.monotonic();delivered=None
-            if s["op"]=="document_title_preview":
+            if s["op"]=="rich_heading_preview":
+                if len(specs)!=1:raise Stop("action","rich_heading_requires_one_bound_live_scene")
+                from tools.native_rich_heading import SAMPLE as rich_sample
+                try:rich_heading_receipt=gate.native_rich_heading_action(page,row,s["probe"],control=negative)
+                except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+                witness=rich_heading_receipt
+                act=witness["previewAt"]
+                if not negative:
+                    for op,label,probe,at,rect in (
+                        ("click","Open the editor","",witness["openedAt"],witness["openBox"]),
+                        ("fill","Edit the original heading’s first line",rich_sample,witness["at"],witness["started"]["glyphBox"]),
+                    ):
+                        x,y,w,h=rect
+                        actions.append({"op":op,"label":label,"probe":probe,"at":at,"setupOnly":True,
+                                        "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
+                action_box=list(witness["toggleBox"])
+            elif s["op"]=="document_title_preview":
                 if len(specs)!=1:raise Stop("action","document_title_requires_one_bound_preview")
                 from tools.native_document_title import SAMPLE as title_sample
                 try:document_title_receipt=gate.native_document_title_action(page,row,s["probe"],control=negative)
@@ -551,7 +571,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                                     "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
             page.wait_for_timeout(105)
             gate.observed(page)
-            bounds=action_box if s["op"]=="document_title_preview" else row.get("box",[])
+            bounds=action_box if s["op"] in ("document_title_preview","rich_heading_preview") else row.get("box",[])
             hit=None
             if isinstance(bounds,(list,tuple)) and len(bounds)==4:
                 x,y,w,h=bounds
@@ -587,7 +607,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     from tools.committed_sort_import_proof import identity as sort_example_identity
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
-            "begin": began, "end": time.monotonic(),"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,
+            "begin": began, "end": time.monotonic(),"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,
             "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
             "committedSortSample":sort_example_identity(getattr(page,"_studio_committed_sort_example",None)),
             "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":getattr(page,"_studio_text_preparation",None),
@@ -1151,7 +1171,7 @@ def emit(out, steps, native, report):
         a = m["actual"]
         begin, end = a["frames"][0][0], a["frames"][-1][0]
         primary_action = a["actions"][-1]["at"]
-        region = (a["actions"][-1]["nativeControlROI"] if a.get("documentTitleReceipt")
+        region = (a["actions"][-1]["nativeControlROI"] if a.get("documentTitleReceipt") or a.get("richHeadingReceipt")
                   else control_roi(a["plan"][-1]["row"]))
         control = image_write(out / ("control-step%02d.jpg" % i), m["control"]["frames"][-1][1])
         replay = image_write(out / ("replay-step%02d.jpg" % i), m["replica"])
@@ -1166,7 +1186,7 @@ def emit(out, steps, native, report):
             "firstResultSec": sec(a["frames"][-2][0]), "resultSec": sec(end), "endSec": sec(end),
             "beginFrameIndex": lookup[begin], "resultFrameIndex": lookup[end], "endFrameIndex": lookup[end],
             "control": region, "point": region[:2], "resultROI": m["roi"], "effect": m["effect"],
-            "visibleBefore": before_value(a,m["roi"]) if not m.get("surface") else (m["surface"].get("before") or {}).get("value") if m["surface"].get("kind")=="native-field" else m["surface"].get("originalHeading") if m["surface"].get("kind")=="native-document-title-preview" else None, "visibleResult": m["text"], "resultKind": (m.get("surface") or {}).get("kind","native-text"),
+            "visibleBefore": before_value(a,m["roi"]) if not m.get("surface") else (m["surface"].get("before") or {}).get("value") if m["surface"].get("kind")=="native-field" else m["surface"].get("originalHeading") if m["surface"].get("kind") in ("native-document-title-preview","native-rich-heading-preview") else None, "visibleResult": m["text"], "resultKind": (m.get("surface") or {}).get("kind","native-text"),
             "resultIsLiteralText": not bool(m.get("surface")) or (m.get("surface") or {}).get("literalText") is True, "surface": m.get("surface"), "pixels": m["pixels"], "linkage": m["linkage"],
             "rawCDPFrames": sum(begin < t < end and k == "cdp" for t, _, k in frames),
             **({"builtInRasterInput":a["sceneReceipt"]} if a.get("sceneReceipt") else {}),
@@ -1299,7 +1319,7 @@ def build(did, archive, out, report):
                                  if e.get("ok") is False and seed_semantic(e.get("stage"),e.get("reason"))
                                  and e.get("seedTake",old.get("seedTakeIndex",first_seed.take_id))==bound.take_id
                                  and isinstance(e.get("opSequence"),list)}
-                        if fresh_seed.get("kind") in ("native-merge-grid","native-table-sort","native-typing-completion","native-document-title-preview"):
+                        if fresh_seed.get("kind") in ("native-merge-grid","native-table-sort","native-typing-completion","native-document-title-preview","native-rich-heading-preview"):
                             # A complete single native workflow needs terminal proof, not
                             # unrelated extra moves or a second exercise.
                             return Probe(bound,"partial",proof(milestones,0,avoided),
