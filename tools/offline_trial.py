@@ -71,6 +71,7 @@ CLICK = re.compile(
     r"\b(calculate|compute|convert|transform|format|preview|generate|"
     r"increment|decrement|filter|sort|toggle|apply|add|subtract|multiply|rotate|expand|start timer|"
     r"show result|submit answer)\b|^[+−×÷=]$|计算|转换|生成|预览|筛选|排序|增加|减少|换算|格式化", re.I)
+SHELL_DISPLAY = re.compile(r"(?:toggle (?:theme|dark mode|light mode)|switch (?:theme|to dark mode|to light mode)|切换(?:主题|深色模式|浅色模式)|切換(?:主題|深色模式|淺色模式))\Z",re.I)
 EMPTY_FEEDBACK = re.compile(r"\b(?:no(?:thing)?\s+(?:matches?|matched|found|applicable)|(?:no|zero|0)\s+(?:matching\s+)?(?:items?|rows?|records?|entries|results?|projects?|matches|found)|could(?:n.t| not) find|try (?:another|a different) (?:filter|query)|empty (?:list|board|table))\b|无匹配|暂无(?:结果|数据|项目|记录)|未(?:找到|匹配)|没有(?:匹配|结果|数据)|未添加|空列表",re.I)
 ERROR = re.compile(
     r"\b(error|failed|invalid|required|incorrect|unavailable|unauthorized|not found|no results|no matches)\b|"
@@ -442,8 +443,10 @@ CONTROLS_JS = """
       r.x<0 || r.y<0 || r.width<10 || r.height<10 || r.right>innerWidth || r.bottom>innerHeight) return null;
   const group=e.parentElement?.closest('[role=listbox],[role=radiogroup]'), opt=group && e.parentElement===group && !group.closest('form') && !e.querySelector('input,textarea,button,a[href],select,iframe') && !e.matches('input,textarea,select,a[href],iframe') && String(e.innerText||'').trim().length<=55;
   const groups=Array.from(document.querySelectorAll('[role=listbox],[role=radiogroup]'));
+  const landmark=e.closest('header,nav,main,aside,footer,article,section,[role=banner],[role=navigation],[role=main],[role=region],[role=dialog],[role=toolbar]');
+  const shell=!!landmark&&(landmark.matches('header,[role=banner],nav,[role=navigation]'))&&!landmark.closest('main,article,aside,[role=main]');
   const frm=e.form||e.closest('form');const localForm=!!frm&&!frm.getAttribute('action')&&!frm.getAttribute('target')&&!frm.querySelector('input[type=password],input[type=email],input[type=tel],input[type=file],input[autocomplete*=password]');
-  return {i,role:e.getAttribute('role')||'',localForm, choiceGroup:opt?groups.indexOf(group):-1, choiceLabel:opt?(group.getAttribute('aria-label')||''):'', choiceActive:opt&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'||Array.from(e.classList).some(n=>/^(?:active|selected|chosen|current)(?:$|[-_])|[-_](?:active|selected)$/.test(n))), tag:e.tagName.toLowerCase(), type:e.type||'', inputmode:e.inputMode||'', pattern:e.getAttribute('pattern')||'', placeholder:e.getAttribute('placeholder')||'', form:!!e.form || !!e.closest('form'),
+  return {i,role:e.getAttribute('role')||'',localForm, shellDisplay: shell && !e.hasAttribute('aria-controls') && !e.hasAttribute('data-target') ? (e.getAttribute('aria-label')||'').slice(0,65) : '', choiceGroup:opt?groups.indexOf(group):-1, choiceLabel:opt?(group.getAttribute('aria-label')||''):'', choiceActive:opt&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'||Array.from(e.classList).some(n=>/^(?:active|selected|chosen|current)(?:$|[-_])|[-_](?:active|selected)$/.test(n))), tag:e.tagName.toLowerCase(), type:e.type||'', inputmode:e.inputMode||'', pattern:e.getAttribute('pattern')||'', placeholder:e.getAttribute('placeholder')||'', form:!!e.form || !!e.closest('form'),
     id:e.id || '', label:[e.getAttribute('aria-label'),e.labels?.[0]?.innerText,
       e.innerText,e.getAttribute('title'),e.getAttribute('placeholder'),e.type==='button'?e.value:e.type==='file'&&e.accept?'Local file ('+String(e.accept).slice(0,45)+')':'']
         .find(x=>x && x.trim())?.slice(0,90) || '',
@@ -1149,6 +1152,16 @@ def apply_action(page,row,el,op,probe):
     try:return local_samples.apply_sample(page,row,op,probe)
     except local_samples.Rejected:raise Rejection("action","builtin_sample_not_accepted_by_visible_control") from None
 
+def decorative_shell_display(row):
+    """Only screen-theme toggles with reliable native app-chrome semantics."""
+    if not isinstance(row,dict) or row.get("form") or row.get("tag")!="button":return False
+    code=row.get("shellDisplay")
+    label=row.get("label")
+    if not isinstance(code,str) or not isinstance(label,str) or len(code)>65 or len(label)>90:return False
+    semantic=" ".join(code.split()).casefold()
+    return semantic==" ".join(label.split()).casefold() and bool(SHELL_DISPLAY.fullmatch(semantic))
+
+
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
     ink=[];markups=[];workspace_markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[]
@@ -1299,7 +1312,7 @@ def plans(rows):
                 f=[{"row": c, "op": "fill", "value": value}];fill.append(f)
                 if tag=="input" and typ in ("search","text") and not c.get("form") and NATIVE_ENTER.search(text+' '+c["hint"]):
                     commits.append(f+[{"row":c,"op":"enter","value":"Enter"}])
-        elif CLICK.search(text) and (typ == "button" or not c["form"] and tag != "input"):
+        elif CLICK.search(text) and not decorative_shell_display(c) and (typ == "button" or not c["form"] and tag != "input"):
             clicks.append([{"row": c, "op": "click", "value": ""}])
     # Globally identical schedule; up to two inputs form one multi-step hypothesis.
     combos = [p + q for q in clicks[:2] for p in fill[:2]]

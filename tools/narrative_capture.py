@@ -410,7 +410,7 @@ def restore_step(page, spec):
         allowed=bool(row.get("inkKey")) and tag=="canvas" and probe in VALUES
     elif op == "click":
         allowed = bool(gate.CLICK.search(row["label"])) and (typ == "button" or not row["form"] and tag != "input")
-        allowed = (allowed and not probe) or gate.route_allowed(row,"click",probe)
+        allowed = not gate.decorative_shell_display(row) and ((allowed and not probe) or gate.route_allowed(row,"click",probe))
     elif op == "choose":
         allowed=gate.option_ok(row,probe)
     elif op == "paste_sample":
