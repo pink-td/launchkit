@@ -294,6 +294,19 @@ def diagnosis_attempt_frame(did:str,slot:str,role:str):
 
 from backend import supplement as recording
 
+
+@app.get('/api/diagnosis/{did}/recovery-context')
+def diagnosis_recovery_context(did:str):
+    # Same-origin middleware applies. The helper projects small verified
+    # booleans/counts; neither raw local paths nor media cross this route.
+    if not re.fullmatch(r'diag-[a-f0-9]{18}',did):return error('Not found',404)
+    from backend.diagnosis_context import context
+    found=context(did)
+    if found.get('id')!=did or not found.get('repo'):return error('Not found',404)
+    return JSONResponse(found,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+                                       'Cross-Origin-Resource-Policy':'same-origin'})
+
+
 def diagnosis_resume_block(did):
     # Caller holds the task lock. The same authoritative receipt drives
     # admission to either recovery POST; the normal replay checks still apply.
