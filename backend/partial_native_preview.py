@@ -29,6 +29,7 @@ STRUCTURED = frozenset((
     "native-typing-completion", "native-field", "native-timer-transport",
     "native-calendar-day", "native-quiz-progression", "native-filtered-collection",
     "native-collection-filter", "native-data-reduction", "native-box-shadow", "native-local-keypad",
+    "native-dated-record",
 ))
 JPEG_LIMIT = 3500 * 1024
 NATIVE_SIZE = (1600, 1000)
@@ -160,6 +161,36 @@ def _relative_visual(before, control, after, replay, area):
             "worstReplayPatchMeanError":round(max_local,4)}
 
 
+def _dated_excerpt_cells(row, proof, area):
+    """Keep exactly the synthetic date/value pair, never surrounding records."""
+    from tools import native_dated_form as form
+    from tools import native_dated_record_proof as dated
+    s = proof["surface"]
+    _require(
+        s.get("scope")==dated.SCOPE and isinstance(s.get("key"),str) and dated.M.KEY.fullmatch(s["key"])
+        and isinstance(s.get("datedFormKey"),str) and form.KEY.fullmatch(s["datedFormKey"])
+        and s.get("syntheticInputs") is True and s.get("associationOnly") is True
+        and s.get("literalText") is False and dated._tuple(s) is not None
+        and row.get("op")=="dated_record" and row.get("value") in form.PROBES
+        and proof.get("independentReplays")==2 and proof.get("hoverUnchanged") is True
+        and s.get("resultROI")==proof.get("targetROI")
+        and s["beforeSig"]==dated._sig({"key":s["key"],"rows":[]})
+        and s["afterSig"]==dated._sig({"key":s["key"],"rows":[s]}),
+        "partial_dated_synthetic_identity_unverified")
+    cells=[_coords(s.get(k)) for k in ("dateROI","valueROI")]
+    row_area=_coords(s.get("rowROI"))
+    def contains(a,b):
+        return a[0]<=b[0]<b[2]<=a[2] and a[1]<=b[1]<b[3]<=a[3]
+    # Keep two disjoint cell crops on one line. A union could expose
+    # unrelated cells (notes/identity) between the date and the value.
+    _require(contains(row_area,area) and all(contains(area,c) for c in cells)
+             and (cells[0][2]<=cells[1][0] or cells[1][2]<=cells[0][0])
+             and abs(cells[0][1]-cells[1][1])<=4
+             and all(10<=b[3]-b[1]<=40 and 18<=b[2]-b[0]<=200 for b in cells),
+             "partial_dated_cells_unverified")
+    return cells
+
+
 def _take(root, row, proof):
     surface = proof.get("surface")
     structured = surface.get("kind") if isinstance(surface, dict) else None
@@ -182,6 +213,7 @@ def _take(root, row, proof):
              and proof.get("capture") in ("sampled_result","screencast_and_samples"),
              "partial_clip_identity_mismatch")
     area = _coords(proof.get("targetROI") or proof.get("region"))
+    cells = _dated_excerpt_cells(row,proof,area) if structured=="native-dated-record" else None
     _require(row.get("nativeTargetROI")==(proof.get("targetROI") or proof.get("region"))
              and row.get("effect") == proof.get("region"), "partial_clip_result_roi_mismatch")
     E.valid_row(root, row)
@@ -208,11 +240,38 @@ def _take(root, row, proof):
              "partial_cold_witness_no_distinct_business_result")
     before,after,control,replay = [_jpeg(raw) for raw in data]
     contrast = _relative_visual(before,control,after,replay,area)
-    return before,after,area,{"takeId":row["id"],"takeSha256":row["hash"],"resultKind":structured,
-                             "sourceFrames":hashes,"nativeROI":area,"sourceContrast":contrast}
+    evidence = {"takeId":row["id"],"takeSha256":row["hash"],"resultKind":structured,
+                "sourceFrames":hashes,"nativeROI":area,"sourceContrast":contrast}
+    if cells:
+        evidence["syntheticDateValueCells"]=cells
+        evidence["retainedContext"]="two-original-cells-only"
+    return before,after,area,evidence
 
 
-def _frame(before, after, area, index):
+def _dated_frame(original, cells, index):
+    from PIL import Image,ImageDraw,ImageFont,ImageOps
+    frame=Image.new("RGB",ed.CANVAS,"#11191f")
+    draw=ImageDraw.Draw(frame)
+    draw.text((85,56),LABEL,font=ImageFont.load_default(size=40),fill="#f1f7f7")
+    draw.text((85,130),("Before recording the sample" if not index else "After recording the sample")+
+              " / Original synthetic cells only",font=ImageFont.load_default(size=31),fill="#cce0e4")
+    shown=[]
+    for i,(rect,label) in enumerate(zip(cells,("DATE","SYNTHETIC READING"))):
+        x0=85+i*920
+        draw.text((x0,338),label,font=ImageFont.load_default(size=28),fill="#9fccc8")
+        tile=ImageOps.contain(original.crop(rect),(820,202),Image.Resampling.LANCZOS)
+        x=x0+(820-tile.width)//2;y=466+(202-tile.height)//2
+        draw.rectangle((x-2,y-2,x+tile.width+1,y+tile.height+1),fill="#69d5cc")
+        frame.paste(tile,(x,y))
+        shown.append((x,y,x+tile.width,y+tile.height))
+    draw.text((85,972),"Saved stills / No full workflow or surrounding history shown",
+              font=ImageFont.load_default(size=26),fill="#dce8eb")
+    return frame,tuple(fn(p[i] for p in shown) for i,fn in enumerate((min,min,max,max)))
+
+
+def _frame(before, after, area, index, *, cells=None):
+    if cells is not None:
+        return _dated_frame((before,after)[index],cells,index)
     from PIL import Image,ImageDraw,ImageFont,ImageOps
     RGB = "#11191f"
     frame = Image.new("RGB",ed.CANVAS,RGB)
@@ -293,7 +352,7 @@ def _render(did,doc,root,archive):
         tmp = E.secure(out.parent,Path(d).name)
         scenes = []
         for i,tag in enumerate(("before","result")):
-            image,roi = _frame(before,after,area,i)
+            image,roi = _frame(before,after,area,i,cells=proof.get("syntheticDateValueCells"))
             image.save(E.secure(tmp,f"shot-{i+1:02d}.png"),format="PNG",compress_level=1)
             scenes.append((image,roi,{"sha256":proof["sourceFrames"][tag]}))
         film,duration,checks = ed._encode(tmp,scenes)

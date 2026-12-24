@@ -138,6 +138,38 @@ class PartialNative(unittest.TestCase):
                             P.render(self.did)
                     self.assertFalse((base/"partial-native-preview").exists())
 
+    def test_dated_excerpt_only_uses_proved_empty_history_and_separated_synthetic_cells(self):
+        from tools import native_dated_record_proof as D
+        key="id:history"
+        region=[.45,.41,.31,.02]
+        surface=dict(kind=D.KIND,scope=D.SCOPE,key=key,datedFormKey="id:read-form",date="2026-01-19",
+                     value="72.5",unit="kg",syntheticInputs=True,associationOnly=True,literalText=False,
+                     dateROI=[.34,.41,.08,.02],valueROI=[.57,.41,.05,.02],
+                     rowROI=[.50,.41,.85,.04],resultROI=region)
+        surface["beforeSig"]=D._sig({"key":key,"rows":[]})
+        surface["afterSig"]=D._sig({"key":key,"rows":[surface]})
+        proof=dict(surface=surface,targetROI=region,independentReplays=2,hoverUnchanged=True)
+        row=dict(op="dated_record",value="dated:a")
+        area=P._coords(region)
+        cells=P._dated_excerpt_cells(row,proof,area)
+        self.assertEqual(len(cells),2)
+        # Sensitive-neighbour placeholder is outside both real cells and
+        # must never appear in the rendered still, despite being inside area.
+        source=Image.new("RGB",P.NATIVE_SIZE,(255,0,255))
+        for c in cells:
+            source.paste((10,200,20),c)
+        screen,_=P._dated_frame(source,cells,1)
+        thumb=screen.resize((192,108))
+        self.assertFalse(any(thumb.getpixel((x,y))==(255,0,255) for x in range(192) for y in range(108)))
+        for change in ({"syntheticInputs":False},{"syntheticInputs":"yes"},{"beforeSig":"a"*64},
+                       {"afterSig":"b"*64},{"valueROI":surface["dateROI"]},{"dateROI":[.1,.4,.06,.02]},
+                       {"associationOnly":False},{"datedFormKey":"unknown form"},{"value":"73.0"}):
+            with self.subTest(change=change),self.assertRaises(P.PartialBlocked):
+                P._dated_excerpt_cells(row,{**proof,"surface":{**surface,**change}},area)
+        for altered in ({**proof,"independentReplays":1},{**proof,"hoverUnchanged":False}):
+            with self.assertRaises(P.PartialBlocked):
+                P._dated_excerpt_cells(row,altered,area)
+
     def test_verified_samples_encode_declared_stills_not_motion(self):
         for tool in ("ffmpeg","ffprobe"):
             if not Path(P.E.tool(tool)).is_file():
