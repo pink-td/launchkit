@@ -22,6 +22,7 @@ STRONG = re.compile(r'\{%\s*(?:extends|include|load|url|block|endblock|csrf_toke
 WEAK = re.compile(r'\{\{\s*[A-Za-z_$][\w.$ -]{0,72}(?:\|[^{}]{1,54})?\s*\}\}')
 BUNDLE_MARK = re.compile(r"(?im)^\s*@@(?:include|loop|if|for)\s*[(]|<!--\s*(?:#include\s+(?:virtual|file)|<include\b|include\s*[:(])")
 FRAGMENT_FOLDERS = {'templates','partials','views','fragments','components','snippets','layouts'}
+LEGAL_DOCUMENT = re.compile(r"^(?:tos|terms[-_.](?:of[-_.])?(?:service|use)|terms[-_.]and[-_.]conditions|privacy[-_.](?:policy|notice)|cookie[-_.]policy|legal[-_.]notice|eula)(?:[-_.](?:example|sample|template))?$",re.I)
 TEST_MARKUP = re.compile(r'(?:\bselenium[.]base\b|openqa[.]org/profiles/test-case|\bdata-test-report\b)',re.I)
 APP_HINT = re.compile(r'\b(?:open|launch|use|run|try|start|live|product|application|self-contained|works offline)\b|打开|启动|在线使用|产品|应用',re.I)
 HTML_LINK = re.compile(r'\[[^\]\n]{1,100}\]\(\s*(<?[^)\s>]+>?)\s*\)',re.I)
@@ -159,6 +160,12 @@ def scan(snapshot):
         elif leaf in ('400.html','401.html','403.html','404.html','410.html','500.html','503.html') and re.search(
             r'<title(?:\s[^>]*)?>\s*(?:\d{3}\s*[:|\-]?\s*)?(?:page\s+not\s+found|not\s+found|forbidden|unauthorized|server\s+error|service\s+unavailable|error\s*\d{3})\s*</title\s*>',html[:16384],re.I):
             reason='error_document_is_not_product_entry'
+        elif LEGAL_DOCUMENT.fullmatch(stem) and not parser.input_surface and not parser.script:
+            # These ancillary files can give a convincing 200 on repositories
+            # whose actual frontend is a server-rendered app. The name alone
+            # must never reject a live policy editor or generator.
+            kind='reference-policy-document'
+            reason='legal_reference_is_not_product_entry'
         elif TEST_MARKUP.search(html[:16384]) and ('selenium-ide' in folders or re.search(r'(?i)profile=[\u0027\u0022][^\u0027\u0022]*openqa[.]org',html[:16384])):
             reason='test_recording_not_product_entry'
         elif parser.strong or (parser.weak>=2 and not parser.script and 'server-indicator' in f):
