@@ -271,7 +271,8 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                 rev=pinned.revision
                 if pinned.branch:doc['sourceBranch']=pinned.branch
                 doc['pinTransport']=pinned.reference_transport or 'github-rest-api'
-            stage='download';update(stage,revision=rev)
+            stage='download';update(stage,revision=rev,sourceClass='public-github',
+                                    officialSource='https://codeload.github.com/'+repo+'/zip/'+rev)
             acquisition={}
             try:archive,h,n,zurl=download(repo,rev,acquisition=acquisition)
             finally:
@@ -391,14 +392,15 @@ def recovery(doc):
 def finalize_failure(doc,archive,announce,*,author=None):
     """Keep the primary blocked outcome and attach independently proven fallback."""
     recovery(doc);record(doc);announce(dict(doc))
-    if archive is None:return doc
-    from backend.automatic_recovery import eligible,run
-    if not eligible(doc):return doc
+    from backend.automatic_recovery import eligible,run,run_selected
     def recovered(progress):
         doc['automaticRecovery']=progress
         doc['updated']=utc()
         recovery(doc);record(doc);announce(dict(doc))
-    run(doc,archive,report=recovered,author=author)
+    if archive is None:
+        run_selected(doc,report=recovered)
+    elif eligible(doc):
+        run(doc,archive,report=recovered,author=author)
     return doc
 
 def narrative_name(doc):

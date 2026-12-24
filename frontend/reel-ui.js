@@ -717,6 +717,13 @@ function automaticRecoveryDetails(row,item){
  }
  if(media.status==='candidate'&&media.diagnosis===item.id&&/^[a-f0-9]{64}$/.test(media.filmSha256||'')){
   const base='/diagnosis/'+item.id+'/documentary/';
+  if(media.sourceCoverage==='selected-official-tree-materials-only'){
+   if(!diagSelectedDocumentaryReady){
+    row.append(proofLine('已生成本机资料片；当前工作台版本尚不能从这里播放。完整快照未取得，未运行项目。'));
+    return;
+   }
+   row.append(proofLine('完整项目快照未取得；只核对固定提交里两张明确授权的资料图，未运行项目。'));
+  }
   const p=proofLine('备用资料片：来自这个提交的授权界面截图，静音，未验证真实操作。');
   p.append(document.createTextNode(' '), link('观看资料片',base+'film.mp4'),document.createTextNode(' · '),link('查看出处、署名和授权',base+'review.json'));
   row.append(p);
@@ -823,7 +830,7 @@ function renderDiagnosisHistory(){
  }
 }
 
-let diagTimer,lastScreened='',diagSeen=false,githubBranchReady=false,diagMaterialReady=false;
+let diagTimer,lastScreened='',diagSeen=false,githubBranchReady=false,diagMaterialReady=false,diagSelectedDocumentaryReady=false;
 function sourceBranchLabel(item){
  const branch=typeof item?.sourceBranch==='string'?shortText(item.sourceBranch,120):'';
  const requested=typeof item?.requestedBranch==='string'?shortText(item.requestedBranch,120):'';
@@ -846,6 +853,7 @@ el('jobHistoryJump').addEventListener('click',()=>{el('jobHistory').open=true});
 async function pollDiag(){try{const ans=await fetch('/api/diagnosis/status',{cache:'no-store'});if(!ans.ok)throw Error('读取失败');const s=await ans.json();
  setBranchCapability(s.features?.githubBranchSelection===true);
  diagMaterialReady=s.features?.editorialMaterialStill===true;
+ diagSelectedDocumentaryReady=s.features?.selectedDocumentary===true;
   const c=s.task.current;el('diagnose').disabled=!!s.task.busy;
   const recovery=automaticProgress(c);
   const progressing=['working','queued','running'].includes(c?.status);

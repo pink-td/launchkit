@@ -166,3 +166,58 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
         result["editorial"]={"status":"unavailable","reason":_reason(getattr(exc,"code",None),"editorial_pipeline_unavailable")}
     tell()
     return result
+
+def run_selected(doc, *, report):
+    """Bounded evidence-only fallback; the full archive remains unavailable."""
+    from backend import selective_documentary as TS
+    if not TS.eligible(doc):
+        return None
+    import os
+    import json
+    import re
+    import subprocess
+    import sys
+    from backend.core import ROOT
+    from tools.process_temp import process_temp
+    result=dict(schema="studio/automatic-recovery/v1",primaryStage="download",
+                primaryReason="archive_exceeds_12_mib_budget",
+                authorPreview={"status":"not-eligible"},partialAction={"status":"not-eligible"},
+                editorial={"status":"checking","sourceCoverage":TS.COVERAGE,
+                           "reason":"checking_exact_official_tree_documentary_material"},
+                sameSnapshotRequired=True,substitutesNativeEvidence=False,releaseApproved=False)
+    report(dict(result))
+    try:
+        temp=str(process_temp())
+        env={k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT","WINDIR")}
+        env.update({k:temp for k in ("TEMP","TMP","TMPDIR")})
+        env.update(PYTHONPATH=str(ROOT/".runtime"),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",
+                   OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1")
+        proc=subprocess.run([sys.executable,"-B","-S","-m","backend.selective_documentary",doc["id"]],
+                            cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,timeout=105,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+        if len(proc.stdout)>5000:raise ValueError("invalid_worker")
+        info=json.loads(proc.stdout)
+        if not isinstance(info,dict):raise ValueError("invalid_worker")
+        if (proc.returncode==0 and info.get("status")=="candidate" and info.get("diagnosis")==doc["id"]
+                and info.get("sourceCoverage")==TS.COVERAGE and info.get("sourceArchiveAcquired") is False
+                and info.get("nativeResultVerified") is False and info.get("publicationReviewRequired") is True
+                and info.get("acceptedCount")==2 and info.get("audio")=="silent"
+                and HEX64.fullmatch(str(info.get("materialBundleSha256","")))
+                and HEX64.fullmatch(str(info.get("filmSha256","")))
+                and HEX40.fullmatch(str(info.get("officialTree","")))
+                and type(info.get("duration")) in (int,float) and info["duration"]==10.0):
+            result["editorial"]={k:info[k] for k in ("status","diagnosis","materialBundleSha256","officialTree",
+                "filmSha256","acceptedCount","duration","audio","nativeResultVerified","publicationReviewRequired",
+                "sourceCoverage","sourceArchiveAcquired")}
+        elif proc.returncode==0 and info.get("status")=="no-material":
+            result["editorial"]={"status":"no-material","acceptedCount":0,
+                                 "reason":_reason(info.get("reason"),"tracked_material_no_licensed_pair"),
+                                 "sourceCoverage":TS.COVERAGE,"sourceArchiveAcquired":False}
+        else:
+            result["editorial"]={"status":"unavailable","reason":_reason(info.get("reason"),"tracked_material_worker_unavailable"),
+                                 "sourceCoverage":TS.COVERAGE,"sourceArchiveAcquired":False}
+    except (ValueError,OSError,SubprocessError,TypeError):
+        result["editorial"]={"status":"unavailable","reason":"tracked_material_worker_unavailable",
+                             "sourceCoverage":TS.COVERAGE,"sourceArchiveAcquired":False}
+    report(dict(result))
+    return result

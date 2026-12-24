@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 from backend import evidence_reel as E
 from backend.core import DATA, ROOT
+from backend.selective_documentary import COVERAGE as SELECTED_COVERAGE, scope as source_scope
 from tools.media_workspace import enough_for
 
 SCHEMA = "launchkit.editorial-fallback.v1"
@@ -90,7 +91,7 @@ def _draft(discovery, *, min_assets=2):
         and receipt.get("publicationReviewRequired") is True
         and _valid(REPO, receipt.get("repo"))
         and _valid(HEX40, receipt.get("revision"))
-        and _valid(HEX64, receipt.get("archiveSha256"))
+        and source_scope(receipt)
     ):
         raise EditorialBlocked("editorial_discovery_identity_invalid")
     if receipt.get("status") != "materials_found":
@@ -131,8 +132,27 @@ def _draft(discovery, *, min_assets=2):
         paths.add(row["path"].casefold())
         digests.add(row["sha256"])
         base = f"https://github.com/{receipt['repo']}/blob/{receipt['revision']}/"
-        row.update(treatment="Uncropped resize and matte; disclosure overlays outside the image.",
-                   originalURL=base+quote(row["path"], safe="/"),
+        treatment="Uncropped resize and matte; disclosure overlays outside the image."
+        if "originalSha256" in meta or "rasterProjection" in meta or getattr(asset,"original_sha256",None):
+            from backend.screenshot_table import _ALLOWED_TABLES
+            original_hash=meta.get("originalSha256")
+            projection=meta.get("rasterProjection")
+            if not (_valid(HEX64,original_hash) and original_hash!=row["sha256"] and
+                    original_hash==getattr(asset,"original_sha256",None) and
+                    projection==getattr(asset,"projection",None)=="jpeg-single-upright-exif-removed-before-decode" and
+                    row["licenseSource"] in _ALLOWED_TABLES and row["mediaType"]=="image/jpeg"):
+                raise EditorialBlocked("editorial_asset_projection_identity_invalid")
+            row.update(originalSha256=original_hash,normalizedRasterSha256=row["sha256"],
+                       rasterProjection=projection)
+            treatment="Single upright Exif header removed before decode; uncropped resize and matte."
+        if receipt.get("sourceCoverage")==SELECTED_COVERAGE:
+            witnesses={w["path"]:w for w in receipt["materialWitnesses"]}
+            source_sha=row.get("originalSha256") or row["sha256"]
+            if (witnesses.get(row["path"],{}).get("sha256")!=source_sha
+                    or row["licenseSource"] not in witnesses
+                    or row["licenseSource"] in ("README.md","CONTENT-LICENSE.md")):
+                raise EditorialBlocked("editorial_selected_source_identity_mismatch")
+        row.update(treatment=treatment,originalURL=base+quote(row["path"], safe="/"),
                    rightsEvidenceURL=base+quote(row["licenseSource"], safe="/"))
         result.append((row, data))
     return receipt, result
@@ -260,7 +280,9 @@ def _encode(work, scenes):
         worst = max(_error(_thumb(original.crop(q)), _thumb(actual.crop(q))) for q in quadrants)
         if _error(truth, observed) > 5.0 or worst > 6.5 or _error(lab, got) > 3.2:
             raise EditorialBlocked("editorial_decoded_source_or_disclosure_mismatch")
-        checks.append({"sourceSha256": row["sha256"], "atSeconds": second, "screenROI": roi,
+        checks.append({"sourceSha256": row.get("originalSha256") or row["sha256"],
+                       **({"normalizedRasterSha256": row["sha256"]} if row.get("originalSha256") else {}),
+                       "atSeconds": second, "screenROI": roi,
                        "expectedSourcePatchSha256": _sha(truth), "decodedSourcePatchSha256": _sha(observed),
                        "decodedLabelPatchSha256": _sha(got), "patchMeanError": round(_error(truth, observed), 3),
                        "worstQuadrantMeanError": round(worst, 3)})
@@ -276,7 +298,7 @@ def _manifest(did, out):
             and all(m.get(key) is False for key in
                     ("filmPass", "nativeProof", "releaseApproved", "commerciallyApproved"))
             and _valid(REPO, m.get("repo")) and _valid(HEX40, m.get("revision"))
-            and _valid(HEX64, m.get("archiveSha256")) and _valid(HEX64, m.get("filmSha256"))
+            and source_scope(m) and _valid(HEX64, m.get("filmSha256"))
             and _valid(HEX64, m.get("recipeSha256"))
             and f.is_file() and 1024 <= f.stat().st_size < LIMIT and f.stat().st_size==m.get("bytes")
             and E.sha(f)==m["filmSha256"]):
@@ -316,7 +338,7 @@ def render(discovery, *, did):
     if len(chosen)<2:
         raise EditorialBlocked("editorial_needs_two_distinct_licensed_views")
     key = {"recipe": RECIPE, "did": did, "repo": receipt["repo"], "revision": receipt["revision"],
-           "archiveSha256": receipt["archiveSha256"], "assets": [row for row,_ in chosen]}
+           **source_scope(receipt), "assets": [row for row,_ in chosen]}
     recipe = _sha(json.dumps(key, sort_keys=True, ensure_ascii=True).encode("utf-8"))
     if out.exists():
         existing = _manifest(did, out)

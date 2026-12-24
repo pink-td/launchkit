@@ -54,6 +54,46 @@ class FallbackAssetTests(unittest.TestCase):
             actual = hashlib.sha256(path.read_bytes()).hexdigest()
             return discover(path, repo=REPO, revision=REV, archive_sha256=expected or actual)
 
+    def test_published_screenshot_table_is_an_exact_sanitized_pair(self):
+        from tests import test_screenshot_table as S
+        from backend.editorial_render import _draft, EditorialBlocked
+        def jpg(ink,orientation=1):
+            with io.BytesIO() as f:
+                e=Image.Exif()
+                e[274]=orientation
+                e[270]="Opaque synthetic field"
+                Image.new("RGB",(1440,900),ink).save(f,format="JPEG",exif=e)
+                return f.getvalue()
+        first,second=jpg((17,33,66)),jpg((34,51,84))
+        home,work="docs/images/home.jpg","docs/images/project.jpg"
+        table=(S.TABLE.replace("project.webp","project.jpg")
+                        .replace("a"*64,hashlib.sha256(first).hexdigest())
+                        .replace("b"*64,hashlib.sha256(second).hexdigest()))
+        inputs={home:first,work:second,S.PATH:table.encode(),"README.md":S.ROOT.encode(),
+                "CONTENT-LICENSE.md":S.LICENSE.encode()}
+        got=self.run_archive(inputs)
+        self.assertEqual([a.path for a in got.assets],[home,work])
+        for a,raw in zip(got.assets,(first,second)):
+            self.assertNotIn(b"Opaque synthetic field",a.data)
+            self.assertEqual(a.original_sha256,hashlib.sha256(raw).hexdigest())
+            self.assertNotEqual(a.original_sha256,a.sha256)
+        _,draft=_draft(got)
+        self.assertEqual(draft[0][0]["originalSha256"],hashlib.sha256(first).hexdigest())
+        self.assertEqual(draft[0][0]["normalizedRasterSha256"],got.assets[0].sha256)
+        got.receipt["assets"][0].pop("originalSha256")
+        with self.assertRaisesRegex(EditorialBlocked,"editorial_asset_projection_identity_invalid"):
+            _draft(got)
+        for negative in ({work:jpg((22,40,77))},{home+".license":CC_ZERO},
+                         {"docs/images/LICENSE.md":b"unresolved","README.md":S.ROOT.encode()}):
+            with self.subTest(negative=tuple(negative)):
+                self.assertFalse(self.run_archive({**inputs,**negative}).assets)
+        # Matching raw declaration still may not publish a rotated input.
+        rotated=jpg((34,51,84),orientation=6)
+        replaced=table.replace(hashlib.sha256(second).hexdigest(),hashlib.sha256(rotated).hexdigest())
+        refused=self.run_archive({**inputs,work:rotated,S.PATH:replaced.encode()})
+        self.assertFalse(refused.assets)
+        self.assertIn("documentary_exif_orientation_not_upright",refused.receipt["rejections"])
+
     def test_literal_manifest_provenance(self):
         raster = picture()
         d = self.run_archive({PATH: raster, "LAUNCHKIT-ASSETS.json": manifest()})

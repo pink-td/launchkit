@@ -207,7 +207,7 @@ def quality_summary():
 def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
-    return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True,'editorialMaterialStill':True},history=[local_checkpoint.project(row,task) for row in history])
+    return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True,'editorialMaterialStill':True,'selectedDocumentary':True},history=[local_checkpoint.project(row,task) for row in history])
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
     try:
@@ -255,13 +255,15 @@ def documentary_fallback_media(did:str,name:str):
         summary=github_diagnosis.read(github_diagnosis.secure(DATA,'diagnoses',did+'.json'),250000)
         child=(summary.get('automaticRecovery') or {}).get('editorial') or {}
         manifest=github_diagnosis.read(media_path(did,'review.json'),160000)
+        from backend.selective_documentary import COVERAGE, matches
+        source_agrees=(matches(summary,child,manifest) if manifest.get('sourceCoverage')==COVERAGE else
+                        all(summary.get(k)==manifest.get(k) for k in ('repo','revision','archiveSha256')))
         if (summary.get('id')!=did or summary.get('sourceClass')!='public-github' or
                 summary.get('status') not in ('failed','partial') or summary.get('filmPass') is not False or
                 child.get('status')!='candidate' or child.get('diagnosis')!=did or
-                child.get('filmSha256')!=manifest.get('filmSha256') or
-                any(summary.get(k)!=manifest.get(k) for k in ('repo','revision','archiveSha256'))):
+                child.get('filmSha256')!=manifest.get('filmSha256') or not source_agrees):
             return error('Not found',404)
-    except (EditorialBlocked,OSError,ValueError,TypeError,KeyError):return error('Not found',404)
+    except (EditorialBlocked,OSError,ValueError,TypeError,KeyError,AttributeError):return error('Not found',404)
     return FileResponse(p,media_type='video/mp4' if name=='film.mp4' else 'application/json',
                         headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 

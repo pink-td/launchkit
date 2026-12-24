@@ -51,13 +51,18 @@ class Asset:
     credit: str
     data: bytes
     license_source: str
+    original_sha256: str | None = None
+    projection: str | None = None
 
     def evidence(self):
-        return {"path": self.path, "mediaType": self.media_type, "width": self.width,
+        row = {"path": self.path, "mediaType": self.media_type, "width": self.width,
                 "height": self.height, "sha256": self.sha256, "license": self.license,
                 "credit": self.credit, "licenseSource": self.license_source,
                 "licenseURL": "https://creativecommons.org/" +
                 ("publicdomain/zero/1.0/" if self.license == "CC0-1.0" else "licenses/by/4.0/")}
+        if self.original_sha256:
+            row.update(originalSha256=self.original_sha256,rasterProjection=self.projection)
+        return row
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,16 +302,42 @@ def discover(zip_path, *, repo, revision, archive_sha256) -> Discovery:
         return done("unreadable_archive_or_declaration")
 
 
+def _published_table(zip_, index, root):
+    from backend import screenshot_table
+    names=("README.md","CONTENT-LICENSE.md")
+    if not all(n in index for n in names) or root+"/.reuse/dep5" in zip_.namelist():
+        return ()
+    try:
+        docs=[_read(zip_,index[n],_MAX_METADATA).decode("utf-8") for n in names]
+        qualified=[]
+        for name in sorted(set(index)&screenshot_table._ALLOWED_TABLES):
+            directory=name.rpartition("/")[0]
+            parents={directory,*[p.as_posix() for p in Path(directory).parents if p.as_posix()!="."]}
+            if any(p.rpartition("/")[0] in parents and
+                   re.match(r"(?:copyright|notice|licen[sc]e|reuse\.toml)(?:\.|$)",p.rpartition("/")[2],re.I)
+                   for p in index):
+                # Do not infer precedence over conflicting folder-specific licensing.
+                continue
+            found=screenshot_table.claims(_read(zip_,index[name],_MAX_METADATA).decode("utf-8"),*docs,name)
+            if found:
+                qualified.append(tuple(found))
+        return qualified[0] if len(qualified)==1 else ()
+    except (OSError,RuntimeError,ValueError,UnicodeError,BadZipFile):
+        return ()
+
+
 def _discover(zip_, repo, revision, accepted, done, rejected):
-    index = _index(zip_, repo.split("/")[1] + "-" + revision)
+    root = repo.split("/")[1] + "-" + revision
+    index = _index(zip_, root)
     manifest = _manifest(zip_, index)
     annotations = _reuse(zip_, index)
+    table = {item.path:item for item in _published_table(zip_,index,root)}
     potential = {path for path in index if Path(path).suffix.lower() in _EXTENSIONS and
-                 _SCREEN.search(path) and not _RISK.search(path)}
+                 _SCREEN.search(path) and not _RISK.search(path)} | set(table)
     scopes = {path: _reuse_claim(path, annotations) for path in potential}
-    missing = sum(not (path.casefold() in manifest or path + ".license" in index or scopes[path][0])
+    missing = sum(not (path.casefold() in manifest or path + ".license" in index or scopes[path][0] or path in table)
                   for path in potential)
-    candidates = sorted(set(value[0] for value in manifest.values()) |
+    candidates = list(table) if table else sorted(set(value[0] for value in manifest.values()) |
                         {name[:-8] for name in index if name.endswith(".license")} |
                         {path for path, (scoped, _) in scopes.items() if scoped},
                         key=lambda p: (not bool(re.search(r"(?:^|/)screenshots?/", p, re.I)), p.casefold()))
@@ -316,7 +347,8 @@ def _discover(zip_, repo, revision, accepted, done, rejected):
     total = 0
     for path in candidates:
         media = _EXTENSIONS.get(Path(path).suffix.lower())
-        if (not media or path not in index or not _SCREEN.search(path) or _RISK.search(path)):
+        table_item = table.get(path)
+        if (not media or path not in index or (not table_item and not _SCREEN.search(path)) or _RISK.search(path)):
             rejected("not_documentary_image")
             continue
         if len(accepted) >= _MAX_ASSETS:
@@ -329,6 +361,12 @@ def _discover(zip_, repo, revision, accepted, done, rejected):
                 raise Rejected("ambiguous_asset_scope")
             rights = (declaration[1], declaration[2]) if declaration else None
             sources = [_MANIFEST] if declaration else []
+            if table_item:
+                scope_rights=(table_item.license,table_item.credit)
+                if rights and rights!=scope_rights:
+                    raise Rejected("conflicting_asset_rights")
+                rights=scope_rights
+                sources.append(table_item.source)
             if license_member:
                 sidecar = _sidecar(zip_, license_member)
                 if rights and rights != sidecar:
@@ -351,16 +389,35 @@ def _discover(zip_, repo, revision, accepted, done, rejected):
             if total + index[path].file_size > _MAX_TOTAL:
                 raise Rejected("asset_byte_budget")
             raw = _read(zip_, index[path], _MAX_IMAGE)
-            size = _image(raw, media[0])
-            digest = sha256(raw).hexdigest()
+            source_digest = sha256(raw).hexdigest()
+            treatment = None
+            data = raw
+            if table_item:
+                if source_digest!=table_item.sha256:
+                    raise Rejected("screenshot_table_original_digest_mismatch")
+                if media[0]=="JPEG":
+                    from backend import jpeg_documentary_projection as J
+                    try:
+                        data, removed = J.project(raw)
+                    except J.ProjectionBlocked as exc:
+                        raise Rejected(str(exc)) from None
+                    if removed:
+                        treatment = "jpeg-single-upright-exif-removed-before-decode"
+            size = _image(data, media[0])
+            digest = sha256(data).hexdigest()
             if digest in content_seen:
                 raise Rejected("duplicate_image")
             content_seen.add(digest)
             total += len(raw)
-            accepted.append(Asset(path, media[1], *size, digest, *rights, raw, sources[0]))
+            accepted.append(Asset(path, media[1], *size, digest, *rights, data,
+                                  table_item.source if table_item else sources[0],
+                                  source_digest if treatment else None,treatment))
         except Rejected as e:
             rejected(str(e))
         except (OSError, BadZipFile, UnicodeError, ValueError, RuntimeError, EOFError,
                 SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
             rejected("unreadable_image_or_license")
+    if table and {a.path for a in accepted}!=set(table):
+        accepted.clear()
+        rejected("screenshot_table_pair_not_verified")
     return done("licensed_images_found" if accepted else "no_explicitly_licensed_documentary_image", missing)

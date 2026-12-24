@@ -29,7 +29,7 @@ const ctx=vm.createContext({document,fetch:async(route)=>{
  isFixtureDiagnosis:()=>false,showFixtureHistory:false,
  explain:x=>x||'',researchCard:()=>new Node('research'),failureDisclosure:()=>null,
  recoveryEntries(){},setBranchCapability(){},sourceBranchLabel(){return '';},
- renderDiagnosisHistory(){},refresh(){},diagSeen:false,lastScreened:'',diagnosisHistory:[],diagTimer:null,diagMaterialReady:false,
+ renderDiagnosisHistory(){},refresh(){},diagSeen:false,lastScreened:'',diagnosisHistory:[],diagTimer:null,diagMaterialReady:false,diagSelectedDocumentaryReady:false,
  link:(text,href)=>{assert.match(href,/^\/(?!\/)/);const n=new Node('a');n.textContent=text;n.href=href;return n;}});
 const body=[
  section('function addFootageTools(','function exactDiagnosis('),
@@ -101,6 +101,22 @@ test('one authorized view opens only a still and its rights receipt after the en
  assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('.mp4')).length,0);
  const unrelated=card({...base,automaticRecovery:{...rec,editorial:{...material,diagnosis:'diag-'+'9'.repeat(18)}}});
  assert.equal(all(unrelated,x=>x.tag==='a'&&x.href.includes('/material/')).length,0);
+});
+
+test('a partial official source announces disclosure and binds playback to route capability',async()=>{
+ const material={status:'candidate',diagnosis:base.id,filmSha256:sha,
+  sourceCoverage:'selected-official-tree-materials-only',sourceArchiveAcquired:false};
+ const item={...base,stage:'download',archiveSha256:null,automaticRecovery:{...rec,editorial:material}};
+ state={features:{},history:[item],task:{busy:false,current:item}};await ctx.pollDiag();
+ let n=card(item);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.includes('/documentary/')).length,0);
+ assert.match(n.textContent,/\u672a\u8fd0\u884c\u9879\u76ee/);
+ state.features.selectedDocumentary=true;await ctx.pollDiag();
+ n=card(item);
+ assert.match(n.textContent,/\u5b8c\u6574\u9879\u76ee\u5feb\u7167\u672a\u53d6\u5f97/);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/documentary/film.mp4')).length,1);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/documentary/review.json')).length,1);
+ assert.equal(item.status,'failed');
 });
 
 test('primary status stays failed while fallback is checked or runs out of material',async()=>{
