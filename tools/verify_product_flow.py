@@ -61,12 +61,29 @@ const where=e=>[e.offsetX,e.offsetY];
 board.addEventListener("pointerdown",e=>{active=true;last=where(e)});
 board.addEventListener("pointermove",e=>{if(!active||!e.buttons)return;const next=where(e);brush.beginPath();brush.moveTo(...last);brush.lineTo(...next);brush.stroke();last=next;});
 for(const name of ["pointerup","pointerleave","pointercancel"])board.addEventListener(name,()=>{active=false;last=null});</script>'''
-    if kind in ('datafile','same-entry-hash'):
+    if kind in ('datafile','same-entry-hash','nested-module-workspace','nested-module-missing'):
         repo='example-lab/grid-study';rev='9ab3189459079d15dbacd712bc0eaa9a18129bc3'
         html="""<!doctype html><meta charset=utf-8><title>Grid Study</title><meta name=description content="Explore local tabular data, then order the same records by their measured values.">
 <style>body{font:22px Segoe UI;background:#edf2ed;color:#193c37}main{max-width:860px;margin:60px auto}h1{font-size:50px}input,button{font:inherit;margin:10px 14px 10px 0}table{margin:15px 0;border-collapse:collapse;font-size:30px;width:100%;background:#fdfdf6}td,th{padding:8px 12px;text-align:left;border-bottom:2px solid #9faea5}</style>
 <main><h1>Grid Study</h1><p>Explore a local table without uploading data.</p><label>Open local CSV <input id=src type=file accept=".csv,text/csv"></label><button id=sorter type=button hidden>Sort by units</button><table id=grid aria-label="Data table"><thead><tr><th>Category</th><th>Units</th><th>Region</th></tr></thead><tbody id=body></tbody></table></main>
 <script>const input=document.getElementById('src'),list=document.querySelector('#grid tbody'),sorter=document.getElementById('sorter');let rows=[];function draw(){list.replaceChildren();for(const cells of rows){const tr=document.createElement('tr');tr.id='record'+cells[0];for(const v of cells){let td=document.createElement('td');td.textContent=v;tr.append(td)}list.append(tr)}}input.onchange=async()=>{let raw=await input.files[0].text();rows=raw.trim().split(String.fromCharCode(10)).slice(1).map(s=>s.split(','));draw();sorter.hidden=false};sorter.onclick=()=>{rows.sort((l,r)=>Number(r[1])-Number(l[1]));draw()}</script>"""
+    if kind in ('nested-module-workspace','nested-module-missing'):
+        assert capture_only, 'Nested-module fixtures must not render or publish.'
+        repo='example-lab/'+kind;rev=hashlib.sha256(kind.encode('ascii')).hexdigest()[:40]
+        entry_name='dist/index.html'
+        markup,old_script=html.split('<script>',1)
+        live=old_script.rsplit('</script>',1)[0]
+        change='rows.sort((l,r)=>Number(r[1])-Number(l[1]));'
+        assert live.count(change)==1
+        extra['dist/assets/grid.mjs']='import { byUnits } from "fixed-grid-order";'+live.replace(change,'rows.sort(byUnits);')
+        extra['dist/assets/marker.mjs']='export const relativeModuleFixture=true;'
+        # A top-level homonym must not satisfy the nested import-map reference.
+        extra['lib/order.mjs']='export const byUnits=()=>{throw new Error("wrong archive root");};'
+        if kind=='nested-module-workspace':
+            extra['dist/lib/order.mjs']='export const byUnits=(l,r)=>Number(r[1])-Number(l[1]);'
+        html=markup+'''<script type="importmap">{"imports":{"fixed-grid-order":"./lib/order.mjs"}}</script>
+<script type="module">import { relativeModuleFixture } from "./assets/marker.mjs"; if (!relativeModuleFixture) { document.body.textContent="Module unavailable"; }</script>
+<script type="module" src="assets/grid.mjs"></script>'''
     if kind=='same-entry-hash':
         assert capture_only, 'Entry identity checks must not render or publish.'
         repo='example-lab/'+kind;rev=hashlib.sha256(kind.encode('ascii')).hexdigest()[:40]
@@ -150,13 +167,13 @@ createRoot(document.getElementById('root')).render(<App/>);"""
             slot:{'version':'1.0.0','resolved':api_url,'integrity':integrity}
         }},separators=(',',':'))
         extra['src/Desk.tsx']='import {estimate} from "studioqa-output-math";'+extra['src/Desk.tsx'].replace('String(Number(q)*3+6)','String(estimate(Number(q)))')
-    if kind not in ('text','graphic','ledger','typescript','datafile','nativefields','react','react18','entrytriage','ink','reactdep','reactformstyle','same-entry-hash','wrong-entry-after-action'):raise ValueError('Unrecognized synthetic case')
+    if kind not in ('text','graphic','ledger','typescript','datafile','nativefields','react','react18','entrytriage','ink','reactdep','reactformstyle','same-entry-hash','wrong-entry-after-action','nested-module-workspace','nested-module-missing'):raise ValueError('Unrecognized synthetic case')
     from tools.job_storage import archive_dir,job_dir
     folder=archive_dir(new=True);folder.mkdir(exist_ok=True,parents=True)
     z=secure(folder,kind+'-fixture-'+ secrets.token_hex(7)+'.zip')
     with zipfile.ZipFile(z,'x') as bundle:
         root=repo.split('/')[1]+'-'+rev+'/'
-        bundle.writestr(root+'README.md',('# Quantity Desk\n\nCompare the measured quantity and projected batch output.\n' if kind in ('react','react18','reactdep') else '# Local task desk\n\nCreate a work item in a private local board and track its completion.\n' if kind=='reactformstyle' else '# Draftboard\n\nDraw and compare real brush strokes.\n' if kind=='ink' else '# Batch yield\n\nCompare the projected yield for two quantities of the same batch.\n' if kind=='nativefields' else '# Grid Study\n\nOpen local data and sort a table by measured values.\n' if kind in ('datafile','same-entry-hash') else '# Work Ledger\n\nTrack a small queue from entry through completion.\n' if kind=='ledger' else '# Mosaic Study\n\nCompare how a pattern changes across two proportions.\n' if kind=='graphic' else '# Amount Study\n\nCompare an initial amount and its transformed output in the same workspace.\n'))
+        bundle.writestr(root+'README.md',('# Quantity Desk\n\nCompare the measured quantity and projected batch output.\n' if kind in ('react','react18','reactdep') else '# Local task desk\n\nCreate a work item in a private local board and track its completion.\n' if kind=='reactformstyle' else '# Draftboard\n\nDraw and compare real brush strokes.\n' if kind=='ink' else '# Batch yield\n\nCompare the projected yield for two quantities of the same batch.\n' if kind=='nativefields' else '# Grid Study\n\nOpen local data and sort a table by measured values.\n' if kind in ('datafile','same-entry-hash','nested-module-workspace','nested-module-missing') else '# Work Ledger\n\nTrack a small queue from entry through completion.\n' if kind=='ledger' else '# Mosaic Study\n\nCompare how a pattern changes across two proportions.\n' if kind=='graphic' else '# Amount Study\n\nCompare an initial amount and its transformed output in the same workspace.\n'))
         bundle.writestr(root+entry_name,html)
         for name,payload in extra.items():bundle.writestr(root+name,payload)
     if kind=='reactdep':
@@ -215,6 +232,20 @@ createRoot(document.getElementById('root')).render(<App/>);"""
         n=json.loads(secure(job_dir(did),'narrative','narrative.json').read_bytes())
         assert n['previewContract']=='studio/ready-preview/v2' and n['seedEntry']=='index.html'
         print(json.dumps({'sameEntryHashAccepted':True,'linkedNativeResults':2,'id':did}))
+    if kind in ('nested-module-workspace','nested-module-missing'):
+        from tools.preview_contract import selected
+        trial=json.loads(secure(job_dir(did),'trial.json').read_bytes())
+        if kind=='nested-module-missing':
+            assert receipt.get('status')=='failed' and receipt.get('stage')=='build'
+            assert receipt.get('reason')=='required_static_module_missing_from_entry_assets'
+            assert not trial.get('browser') and not trial['evidence']
+            print(json.dumps({'wrongRootHomonymRejected':True,'id':did}))
+            return 0
+        assert receipt.get('status')=='fixture_capture_only' and receipt.get('capturedSteps')==2
+        assert selected(trial,sha(z),need_action=True)['entry']=='dist/index.html'
+        modules=trial['runs'][0]['staticModulePreflight']
+        assert modules['status']=='verified' and modules['localImportMappings']==1 and modules['resolvedStaticEdges']==2
+        print(json.dumps({'nestedEntry':'dist/index.html','linkedNativeResults':2,'moduleReceipt':modules,'id':did}))
     if kind=='entrytriage' and receipt.get('status') in ('fixture_capture_only','fixture_candidate'):
         gate=json.loads(secure(job_dir(did),'trial.json').read_bytes())
         rows={r['path']:r for r in gate['entryTriage']['rows']}

@@ -72,3 +72,62 @@ export const base=import.meta.url;
             self.assertIsNone(r['reason'])
             self.assertEqual(r['receipt']['status'],'uncertain')
             self.assertFalse(seen)
+
+
+class DocumentAssetBaseTest(unittest.TestCase):
+    def test_exact_document_directory_without_node_execution(self):
+        assets={"public/app.js":b"","shared.mjs":b"","root.mjs":b""}
+        html='<script type=module src="app.js"></script><script type=module src="../shared.mjs"></script><script type=module src="/root.mjs"></script>'
+        seen=[]
+        def reader(ref):
+            seen.append(ref);return assets.get(ref)
+        with patch.object(P,"_Ast",side_effect=AssertionError("no parser needed for empty assets")):
+            result=P.preflight(html.encode(),reader,entry="public/index.html")
+        self.assertEqual(result["receipt"]["status"],"verified")
+        self.assertEqual(seen,["public/app.js","shared.mjs","root.mjs"])
+
+    def test_inline_importmap_and_module_member_have_separate_bases(self):
+        class StaticFixture:
+            def analyze(self,s,deadline):
+                links={"inline fixture": ["./inline.mjs", "demo"],
+                       "module fixture": ["./child.mjs", "demo"]}[s]
+                return dict(links=links,uncertain=None,dynamic=0,meta=0)
+            def close(self):
+                pass
+        html=('<script type="importmap">{"imports":{"demo":"./shim.mjs"}}</script>'
+              '<script type="module" src="src/start.mjs"></script>'
+              '<script type="module">inline fixture</script>')
+        assets={"public/src/start.mjs":b"module fixture","public/src/child.mjs":b"",
+                "public/inline.mjs":b"","public/shim.mjs":b""}
+        seen=[]
+        def reader(ref):
+            seen.append(ref);return assets.get(ref)
+        with patch.object(P,"_Ast",return_value=StaticFixture()):
+            result=P.preflight(html.encode(),reader,entry="public/index.html")
+        self.assertEqual(result["receipt"]["status"],"verified")
+        self.assertEqual(seen,["public/src/start.mjs","public/src/child.mjs","public/shim.mjs","public/inline.mjs"])
+
+    def test_authored_base_never_redirects_archive_policy(self):
+        for base in ("https://elsewhere.invalid/","../other/"):
+            seen=[]
+            def reader(ref):
+                seen.append(ref)
+                return b"" if ref=="public/app.js" else None
+            html=f'<base href="{base}"><script type=module src="app.js"></script>'.encode()
+            result=P.preflight(html,reader,entry="public/index.html")
+            self.assertIsNone(result["reason"])
+            self.assertIn("html_base",result["receipt"]["uncertainty"])
+            self.assertEqual(seen,["public/app.js"])
+
+    def test_external_escape_and_invalid_document_do_not_reach_reader(self):
+        reader=lambda ref: self.fail("unsafe reference reached archive reader")
+        for ref in ("../../outside.js","https://remote.invalid/app.js","//remote.invalid/app.js"):
+            with self.subTest(ref=ref):
+                html=f'<script type=module src="{ref}"></script>'.encode()
+                reason=P.preflight(html,reader,entry="public/index.html")["reason"]
+                self.assertEqual(reason,("required_static_module_escapes_entry_asset_root" if ref.startswith("..")
+                                          else "required_static_module_url_not_pinned_to_asset"))
+        for entry in ("", "/public/index.html", "public/../index.html", "public%2findex.html", "public/index.html?variant"):
+            with self.subTest(entry=entry):
+                self.assertEqual(P.preflight(b'<script type=module src="app.js"></script>',
+                                             reader,entry=entry)["reason"],"invalid_static_module_archive_entry")

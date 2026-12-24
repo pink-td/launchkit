@@ -11,7 +11,9 @@ import subprocess
 import threading
 from queue import Queue, Empty
 from time import monotonic
+from urllib.parse import quote
 
+from tools.archive_route import route_path
 from tools.pinned_node_runtime import PinnedNodeError
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -108,14 +110,14 @@ def _resolve(uri,base,html=False):
     return 'local','/'.join(out)
 
 
-def _map(text):
+def _map(text,doc_base):
     if len(text)>65000:raise ValueError()
     q=json.loads(text,object_pairs_hook=_unique)
     if not isinstance(q,dict) or set(q)!={'imports'} or not isinstance(q['imports'],dict) or len(q['imports'])>96:raise ValueError()
     final={}
     for key,target in q['imports'].items():
         kind,bare=_resolve(key,[])
-        target_kind,res=_resolve(target,[])
+        target_kind,res=_resolve(target,doc_base)
         if kind!='bare' or target_kind!='local':raise ValueError()
         final[bare]=res
     return final
@@ -194,6 +196,16 @@ class _Ast:
             self.p.stdout.close()
 
 
+def _document_base(entry):
+    # Omitted entry is the old stand-alone root replay helper. For the
+    # real sandbox, require an exact canonical archive document path.
+    if entry is None:return []
+    if not isinstance(entry,str) or not 0<len(entry)<=239:return None
+    try:canonical=route_path("/"+quote(entry))
+    except UnicodeError:return None
+    return entry.split("/")[:-1] if canonical==entry else None
+
+
 def preflight(html_bytes,read_asset,*,entry=None):
     """Inspect effective bytes. read_asset(rel) must use the existing archive policy."""
     counts={'documentModuleScripts':0,'parsedModuleSources':0,'resolvedStaticEdges':0,
@@ -205,6 +217,10 @@ def preflight(html_bytes,read_asset,*,entry=None):
                 'uncertainty':sorted(flags),**counts}}
     if not isinstance(html_bytes,bytes) or len(html_bytes)>MAX_HTML or not callable(read_asset):
         flags.add('document_budget_or_input');return result()
+    doc_base=_document_base(entry)
+    if doc_base is None:return result('invalid_static_module_archive_entry')
+    # Existing browser policy blocks authored <base>. Never resolve using
+    # it; _HTML still leaves an explicit html_base uncertainty marker.
     h=_HTML()
     try:
         h.feed(html_bytes.decode('utf-8-sig'));h.close()
@@ -215,7 +231,7 @@ def preflight(html_bytes,read_asset,*,entry=None):
     counts['documentModuleScripts']=len(h.entries)
     aliases={}
     if h.mapping is not None and 'unsupported_import_map' not in flags:
-        try:aliases=_map(h.mapping)
+        try:aliases=_map(h.mapping,doc_base)
         except (ValueError,RecursionError):flags.add('unsupported_import_map')
     counts['localImportMappings']=len(aliases)
     queue=deque(); seen=set()
@@ -239,7 +255,7 @@ def preflight(html_bytes,read_asset,*,entry=None):
         if inline is not None:
             if inline.strip():queue.append((None,inline))
         else:
-            issue=enqueue(*_resolve(uri,[],html=True))
+            issue=enqueue(*_resolve(uri,doc_base,html=True))
             if issue:return result(issue)
     ast=None;total=edges=0;deadline=monotonic()+TIMEOUT
     try:
@@ -274,7 +290,7 @@ def preflight(html_bytes,read_asset,*,entry=None):
             counts['lazyImportsNotFollowed']+=q['dynamic']
             counts['importMetaObserved']+=q['meta']
             if q['uncertain']:flags.add('module_'+q['uncertain'])
-            base=ref.split('/')[:-1] if ref else []
+            base=ref.split('/')[:-1] if ref else doc_base
             for link in q['links']:
                 edges+=1
                 if edges>MAX_EDGES:
