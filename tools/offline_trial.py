@@ -1370,7 +1370,7 @@ def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
              **({"workflowScope":p["workflowScope"]} if workflow_scope(p.get("workflowScope")) else {}),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1556,6 +1556,20 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    if any(s.get("op")=="record_create" for s in plan):
+        if len(plan)!=1:return None,0
+        from tools import modal_record_action as M,persisted_record_proof as P
+        action=plan[0]; identities=M._identity(action.get("row")); probe=action.get("value")
+        if not identities or probe!=M.PROBE:return None,0
+        runs=(negative,one,two); pictures=[r.get("recordExecution") for r in runs]
+        if not all(isinstance(q,dict) and q.get("control") is (i==0) and
+                   (q.get("openerKey"),q.get("ownerKey"))==identities for i,q in enumerate(pictures)):
+            return None,0
+        if not pictures[0].get("witness") or any(q.get("witness")!=pictures[0].get("witness") for q in pictures[1:]):
+            return None,0
+        if any(q.get("controlBoxes")!=pictures[0].get("controlBoxes") for q in pictures[1:]):
+            return None,0
+        return P.verify(*runs,{"ownerKey":identities[1],"probe":probe,"controlBoxes":pictures[0]["controlBoxes"]})
     if any(s.get("op")=="keypad_calculate" for s in plan):
         from tools.native_keypad import verify as keypad_verify
         return keypad_verify(negative,one,two,plan)
@@ -2158,9 +2172,11 @@ def observe(browser, snapshot, entry, plan, mode):
                 # direct root action from an unbound alternate workspace.
                 return {**details,"available":available,"discoveredRoutes":[],
                         "errors":dict(errors),"visibleNodes":len(baseline)}
+            from tools.modal_record_action import discover as discover_record
+            modal_routes=discover_record(page,SELECT,available) if not groups and not root_forms else []
             lead=discover(page,lambda p:p.locator(SELECT).evaluate_all(CONTROLS_JS),route_step,route_allowed,observed,
-                          forms=native_form_plans) if not groups and not root_forms and any(click_allowed(r) and not r.get("form") for r in available) else []
-            return {**details, "available": available, "discoveredRoutes":groups+root_forms+lead, "errors": dict(errors),
+                          forms=native_form_plans) if not groups and not root_forms and not modal_routes and any(click_allowed(r) and not r.get("form") for r in available) else []
+            return {**details, "available": available, "discoveredRoutes":groups+root_forms+modal_routes+lead, "errors": dict(errors),
                     "visibleNodes": len(baseline)}
         controls = {c["i"]: c for c in available}
         for p in plan[:1]:
@@ -2217,7 +2233,8 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        record_execution=None;record_observations=[]
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2298,7 +2315,15 @@ def observe(browser, snapshot, entry, plan, mode):
                         return frames[-1]
                     dated_anchor=prepare_dated_camera(page,history_snap)
                     surface_states[0]=dated_anchor["surface"]
-                if p["op"]=="keypad_calculate":
+                if p["op"]=="record_create":
+                    if len(plan)!=1:raise Rejection("action","local_record_requires_one_modal_workflow")
+                    from tools import modal_record_action as M
+                    try:
+                        live,_=M.restore(page,SELECT,live,c)
+                        record_execution=M.perform(page,SELECT,live,p["value"],negative=mode=="control",strict_observed=observed)
+                    except M.Rejected as e:raise Rejection("action",str(e)) from None
+                    record_observations=[record_execution["before"]]
+                elif p["op"]=="keypad_calculate":
                     if len(plan)!=1 or not c.get("keypadKey") or c["keypadKey"]!=live.get("keypadKey"):
                         raise Rejection("action","keypad_candidate_identity_changed")
                     def keypad_checkpoint():
@@ -2364,10 +2389,12 @@ def observe(browser, snapshot, entry, plan, mode):
             page.wait_for_timeout(1250 if numeric_receipt else 1150 if temporal else 980 if any(p["op"]=="board_play" and p["value"]=="board:turn" for p in plan) else 400)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
+            if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
             snap()
             page.wait_for_timeout(1200 if temporal else 420)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
+            if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
             snap()
         except Error:
             raise Rejection("action", "input_not_executed") from None
@@ -2380,12 +2407,16 @@ def observe(browser, snapshot, entry, plan, mode):
                     pass
         if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
         final_health = settled_preview(page)
+        record_retained=M.retained(page,live,record_execution) if record_execution and mode!="control" else None
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
-        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
-        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
+        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution else []
+        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution else None
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
+                "errors": dict(errors), "target": target,
+                **({"recordExecution":record_execution,"recordObservations":record_observations,
+                    "recordRetained":record_retained,"surfaceFrames":[frames[0],frames[-2],frames[-1]]} if record_execution else {}),
+                "workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
@@ -2593,7 +2624,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

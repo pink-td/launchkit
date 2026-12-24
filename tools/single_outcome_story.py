@@ -260,6 +260,20 @@ def _complete(surface, actions):
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-persisted-record":
+        from tools.modal_record_action import OP,PROBE
+        from tools.persisted_record_proof import SCOPE as RECORD_SCOPE
+        count,want,slot=surface.get("beforeCount"),surface.get("afterCount"),surface.get("appendedSlot")
+        return (surface.get("scope")==RECORD_SCOPE and
+                all(surface.get(k) is True for k in ("nativeExactTitle","persistedAfterIndependentReopens","negativeNoCommit","syntheticTitle","literalText")) and
+                all(type(surface.get(k)) is int and surface[k]==2 for k in ("separateReopenWitnesses","independentReplays")) and
+                type(count) is int and 0<=count<=39 and type(want) is int and want==count+1 and type(slot) is int and 0<=slot<want and
+                isinstance(surface.get("ownerKey"),str) and bool(re.fullmatch(r"[0-9]+(?:/[0-9]+){0,13}",surface["ownerKey"])) and
+                _sha(surface.get("headingHash")) and isinstance(surface.get("contentKey"),str) and surface["contentKey"].startswith(surface["ownerKey"]+"/") and
+                surface.get("key")=="persisted:"+surface["ownerKey"]+":"+surface["headingHash"][:18] and
+                len(setup)==2 and [a["op"] for a in setup]==["click","fill"] and used==["",PROBE] and
+                op==OP and probe==surface.get("value")==PROBE and
+                all(_disjoint(surface["resultROI"],a["nativeControlROI"]) for a in actions))
     if kind=="inventory":
         anchors=retained_record_anchors(surface)
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
@@ -406,6 +420,9 @@ def qualify(step, clip):
         terminal = _terminal(surface,actions[0])
         if terminal is None:return None
     elif not _complete(surface,actions):
+        return None
+    if surface["kind"]=="native-persisted-record" and (type(step["proof"].get("separateReopenWitnesses")) is not int or
+            step["proof"]["separateReopenWitnesses"]!=2):
         return None
     if surface["kind"]=="inventory":
         witness_count=step["proof"].get("separateReopenWitnesses")

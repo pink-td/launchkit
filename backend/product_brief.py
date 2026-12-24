@@ -147,6 +147,8 @@ def creative_premise(research,rows):
         single_typing=actions==1 and kind=='native-typing-completion' and s.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}
         if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or (actions==1 and table_sort_roles(roles,s))):return None
         stories={
+            'native-persisted-record':('native-local-record-created','Turn a thought into a real record.',
+                'The new title appears in its original workspace.',r'task|list|project|note|record'),
             'inventory':('native-first-item-created','Give the new item a place.',
                 'Its original name and reference code appear together in the inventory.',r'inventory|stock|record'),
             'native-rich-heading-preview':('local-heading-retains-format','Change the words, keep the layout.',
