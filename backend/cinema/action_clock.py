@@ -29,6 +29,18 @@ def markers(row,segment,bpm,fps=30):
                     resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
                     realTimeStartFrame=lead,realTimeFrameCount=motion_frames,
                     role="original verified clock motion at recorded speed",fps=fps)
+    if segment.get('visibleStoryPacing')=='native-typing-real-time':
+        actual=float(ref['recordedSeconds'])
+        if row.get('resultKind')!='native-typing-completion' or row.get('op')!='typing_complete' or (
+                not math.isfinite(actual) or not 1.72<=actual<=15.5 or fps!=30):
+            raise ValueError('Typing playback requires a bound measured source clock')
+        moving=round(actual*fps); lead=round(.40*fps)
+        action=lead+round(x*moving); reveal=lead+round(y*moving); locked=lead+moving
+        if not 0<=action<reveal<locked<=frames-round(.8*fps):
+            raise ValueError('The true-speed typing clip could not retain its completion hold')
+        return dict(actionFrame=action,revealFrame=reveal,lockedFrame=locked,actionSource=x,firstStableSource=y,
+                    actionSec=round(start+action/fps,6),resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
+                    realTimeStartFrame=lead,realTimeFrameCount=moving,role='automated practice captured at recorded speed',fps=fps)
     if segment.get('visibleStoryPacing')=='single-complete-native-workflow':
         span=float(ref['recordedSeconds'])
         if not math.isfinite(span) or not .6<=span<=30:raise ValueError('Invalid measured complete workflow time')

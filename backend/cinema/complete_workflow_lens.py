@@ -300,6 +300,20 @@ def _title(value):
     return value
 
 
+def _typing_demo_label(base,row,rect):
+    if row.get('resultKind')!='native-typing-completion' or (row.get('surface') or {}).get('syntheticPerformance') is not True:
+        return
+    x,y,w,h=rect
+    # This is an editorial label, never part of the native proof region.
+    if y>=38:
+        where,anchor=(x+w*.5,y-14),'ms'
+    elif y+h+29<=SIZE[1]:
+        where,anchor=(x+w*.5,y+h+10),'mt'
+    else:
+        return
+    ImageDraw.Draw(base).text(where,'AUTOMATED PRACTICE DEMO',font=_font(21),fill=(219,224,218),anchor=anchor)
+
+
 def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progress=0.):
     """Return the same legible native terminal frame at any point in the hold."""
     basis=_compatible(row,clip)
@@ -336,6 +350,7 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progres
     else:base=_ground(plan['palette']).copy()
     x,y,w,h=rect
     base.paste(_view(image,crop,rect),(x,y))
+    _typing_demo_label(base,row,rect)
     first=None
     if earlier:
         old, old_index=clip.get(0)
@@ -412,6 +427,7 @@ def opening(clip,row,plan,u,product='',*,matte=None):
         base=paint(matte,SIZE,0.,progress*.40)
     else:base=_opening_ground(plan['openingPalette']).copy()
     base.paste(_view(before,crop,rect),(x,y))
+    _typing_demo_label(base,row,rect)
     return base,dict(kind=OPENING_KIND,qualifiedForDecode=False,sourceRole='original-pre-action',
                     sourceFrame=fr,sourceNativeContextROI=sr,nativeContextROI=dr,layers=[layer])
 

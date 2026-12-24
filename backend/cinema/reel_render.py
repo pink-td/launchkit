@@ -162,7 +162,15 @@ def edit(j,intent,rows):
         settings=sum(q.get('setupOnly') is True for q in rows[0]['actions'])
         sequential=max(7.56,min(17.,raw*.85+3.+min(4,settings)*.6))
         from backend.cinema.complete_workflow_lens import full_state
-        if not settings and full_state(rows[0]):
+        if not settings and rows[0].get('resultKind')=='native-typing-completion':
+            # Establish the practice quickly, but show the actual clock and
+            # keystrokes at their original speed rather than implying a score.
+            typing_span=float(rows[0]['sourceClock']['recordedSeconds'])
+            motion=typing_span+1.93
+            close=max(3.62,15.13-1.23-motion)
+            chosen_timing=('native-typing-real-time',[round(1.23*FPS),round(motion*FPS),round(close*FPS)])
+            seg[-1]['nativeHoldFrames']=round((close-.66)*FPS)
+        elif not settings and full_state(rows[0]):
             chosen_timing=('single-complete-native-workflow',[round(1.10*FPS),round(7.40*FPS),round(6.53*FPS)])
             seg[-1]['nativeHoldFrames']=round(5.44*FPS)
         else:
