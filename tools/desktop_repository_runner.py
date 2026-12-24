@@ -1,6 +1,7 @@
 """A bounded desktop adapter for the existing no-listener repository CLI."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,7 @@ from urllib.parse import quote, urlsplit
 
 from backend.github_reference import Refused as _BadReference, parse as _parse, valid_branch
 from tools.process_temp import process_temp
+from tools.local_public_resume import Plan as ResumePlan, Rejected as ResumeRejected, open_plan
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +36,7 @@ _STAGES = frozenset({"pin","download","research","build","startup","action","res
                       "edit","screening","delivery","release","input","source","qualification"})
 _STATUS = frozenset({"registered","working","failed","partial","candidate","author_candidate","staged",
                      "fixture_candidate","not-started","interrupted"})
-_TERMINAL = frozenset({"failed","partial","candidate","author_candidate","staged"})
+_TERMINAL = frozenset({"failed","partial","candidate","author_candidate","staged","interrupted"})
 _KIND = {
     "native-candidate": "reels",
     "author-artifact-candidate": "reels",
@@ -374,10 +376,37 @@ def _drain(pipe, ready, *, line_handler=None, stdout=None):
         ready.set()
 
 
+def inspect_resume(did):
+    """Read the saved receipt without starting, retrying, or updating a job."""
+    try:plan,raw=open_plan(did,validate_media=True)
+    except ResumeRejected as exc:raise RunnerRejected(exc.code) from None
+    from tools.run_public_repository import CLIError,assert_workbench_idle,outcome
+    if plan.mode.startswith("reuse-evidence-"):
+        # An existing legacy workbench does not share the desktop file lease.
+        try:online=assert_workbench_idle(hashlib.sha256(("dot-studio-v1:"+str(ROOT)).encode()).hexdigest()[:24])
+        except CLIError as exc:raise RunnerRejected(str(exc)) from None
+        if online:raise RunnerRejected("local_resume_use_running_workbench")
+    view=outcome(raw)
+    if raw.get("status")=="working":view.update(status="interrupted",reason="local_prior_checkpoint_interrupted")
+    row=_final(json.dumps(view,ensure_ascii=True).encode('ascii'),2,plan.source,None)
+    if not row or row['id']!=did or row['repo']!=plan.source.repo or row['revision']!=plan.source.revision:
+        raise RunnerRejected('local_resume_receipt_unverified')
+    return plan,row
+
+
+def resume_run(plan,progress):
+    if not isinstance(plan,ResumePlan) or not _matches(_DID,plan.diagnosis) or not _matches(_HASH,plan.digest):
+        raise RunnerRejected('local_resume_receipt_unverified')
+    return _run(plan.source,['--resume',plan.diagnosis,'--expect-receipt-sha',plan.digest],progress,resume=plan)
+
+
 def run(url,branch,progress):
     """Run in a GUI worker thread. The child handles the sole lease and idle checks."""
     url,branch=validated_inputs(url,branch)
-    selected=_parse(url,branch or "")
+    return _run(_parse(url,branch or ''),[url]+(['--branch',branch] if branch is not None else []),progress)
+
+
+def _run(selected,args,progress,*,resume=None):
     if not callable(progress):
         raise RunnerRejected("invalid_progress_callback")
     try:
@@ -386,9 +415,7 @@ def run(url,branch,progress):
         tmp=process_temp()
         if tmp!=ROOT/"workbench"/"tmp" or not _plain_local(tmp,directory=True):
             raise RunnerRejected("copy_temp_not_verified")
-        args=[sys.executable,"-ISB",str(_SCRIPT),url]
-        if branch is not None:
-            args.extend(("--branch",branch))
+        args=[sys.executable,"-ISB",str(_SCRIPT),*args]
         proc=subprocess.Popen(args,cwd=ROOT,env=_environment(os.environ,tmp),shell=False,bufsize=0,
                               stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),close_fds=True)
@@ -439,6 +466,14 @@ def run(url,branch,progress):
         raise RunnerRejected('local_repository_progress_identity_mismatch')
     row=_final(bytes(stdout),code,selected,latest) if len(stdout)<=_MAX_STDOUT else None
     if row is not None:
+        if resume:
+            raw=_json(bytes(stdout)) or {}
+            lineage_ok=(row['id']==resume.diagnosis) if resume.mode.startswith('reuse-evidence-') else (row['id']!=resume.diagnosis)
+            if (not lineage_ok or raw.get('resumedFrom')!=resume.diagnosis or raw.get('continuationMode')!=resume.mode or
+                row['firstPass'] is not False or row['revision']!=resume.source.revision or
+                resume.archive is not None and row['archiveSha256']!=resume.archive):
+                raise RunnerRejected('local_resume_result_identity_mismatch')
+            row.update(resumedFrom=resume.diagnosis,continuationMode=resume.mode)
         return row
     if latest and latest["status"]=="not-started":
         raise RunnerRejected(latest["reason"])

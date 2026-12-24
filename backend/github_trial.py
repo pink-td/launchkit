@@ -472,12 +472,21 @@ def finish_campaign(doc,archive,update):
         return
     update('delivery','candidate', 'native_candidate_passed_technical_checks',filmPass=True,commercialApproved=False,nativeCandidate=rid,duration=result['duration'],filmSha256=result['sha256'],nativeDecodedCount=len(package['cut']['nativeDecodedChecks']),understanding=package['research'])
 
-def resume(did,announce):
+def resume(did,announce,*,expected_local_receipt=None):
     if not re.fullmatch('diag-[0-9a-f]{18}',did):raise GateError('input','invalid_job_id')
-    doc=read(secure(reports_root(),did+'.json'))
+    if expected_local_receipt is not None:
+        from tools.local_public_resume import Rejected, open_plan
+        try:local_plan,doc=open_plan(did,expected_digest=expected_local_receipt,validate_media=True)
+        except Rejected as exc:raise GateError('input',exc.code) from None
+    else:
+        local_plan=None
+        doc=read(secure(reports_root(),did+'.json'))
     if doc.get('status') in ('candidate','author_candidate'):return doc
     capture_repeat=doc.get('stage') in ('capture','result','action','startup') and doc.get('singleActionVerified') and doc.get('runnerSha256')==sha(secure(ROOT,'tools','offline_trial.py'))
-    if (capture_repeat or doc.get('stage') in ('director','edit','screening','delivery')) and doc.get('singleActionVerified') and doc.get('archiveSha256') and not is_separate(job_dir(did)):
+    keep_gate=(capture_repeat or doc.get('stage') in ('director','edit','screening','delivery')) and doc.get('singleActionVerified') and doc.get('archiveSha256') and not is_separate(job_dir(did))
+    if local_plan is not None and bool(keep_gate)!=(local_plan.mode in ('reuse-evidence-finish','reuse-evidence-capture')):
+        raise GateError('input','local_resume_evidence_route_changed')
+    if keep_gate:
         name=doc.get('archiveName') or doc['archiveSha256']+'.zip'
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,90}\.zip',name):raise GateError('input','invalid_cached_source_reference')
         archive=archive_path(name)

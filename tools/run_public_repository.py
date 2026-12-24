@@ -53,6 +53,7 @@ def assert_workbench_idle(branch_id,*,open_url=None):
     if not all(isinstance(s,dict) and type(s.get("busy")) is bool for s in states):
         raise CLIError("local_service_status_unrecognized")
     if any(s["busy"] for s in states):raise CLIError("local_workbench_is_busy")
+    return True
 
 
 def _legacy_owner_may_be_active(dir):
@@ -206,11 +207,35 @@ def start(url,branch,progress):
         return outcome(diagnose(url,task,progress,branch=branch))
 
 
+def resume_saved(did,expected,progress):
+    temp=_environment()
+    from backend.core import BRANCH_ID
+    from backend.github_trial import resume
+    from tools.local_public_resume import Rejected,open_plan
+    with _lock(temp):
+        online=assert_workbench_idle(BRANCH_ID)
+        try:plan,_=open_plan(did,expected_digest=expected,validate_media=True)
+        except Rejected as exc:raise CLIError(exc.code) from None
+        if online and plan.mode.startswith("reuse-evidence-"):
+            raise CLIError("local_resume_use_running_workbench")
+        doc=resume(did,progress,expected_local_receipt=plan.digest)
+        lineage_ok=(doc.get('id')==did if plan.mode.startswith('reuse-evidence-') else doc.get('parent')==did and doc.get('id')!=did)
+        if (not lineage_ok or doc.get('repo')!=plan.source.repo or doc.get('revision')!=plan.source.revision or doc.get('firstPass') is not False or
+                plan.archive is not None and doc.get('archiveSha256')!=plan.archive):
+            raise CLIError('local_resume_result_identity_mismatch')
+        return dict(outcome(doc),resumedFrom=did,continuationMode=plan.mode)
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("url",help="Canonical public GitHub repository or 40-digit commit link")
+    operation=parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument("url",nargs="?",help="Canonical public GitHub repository or 40-digit commit link")
+    operation.add_argument("--resume",metavar="DIAGNOSIS",help="Reopen an eligible local failure receipt at its exact public GitHub commit")
+    parser.add_argument("--expect-receipt-sha",help="Local receipt SHA-256 shown by the verification window")
     parser.add_argument("--branch",default="",help="Optional exact branch on a repository root link")
     a=parser.parse_args(argv)
+    if a.resume and (a.branch or not TASK.fullmatch(a.resume) or not a.expect_receipt_sha or not DIGEST.fullmatch(a.expect_receipt_sha)) or not a.resume and a.expect_receipt_sha:
+        parser.error('resume requires an eligible diagnosis ID and receipt SHA, without a branch or URL')
     previous=None
     def progress(doc):
         nonlocal previous
@@ -218,7 +243,7 @@ def main(argv=None):
         if view!=previous:
             previous=view
             print(json.dumps(view,ensure_ascii=True),file=sys.stderr,flush=True)
-    try:final=start(a.url,a.branch,progress)
+    try:final=resume_saved(a.resume,a.expect_receipt_sha,progress) if a.resume else start(a.url,a.branch,progress)
     except KeyboardInterrupt:
         print(json.dumps({"status":"interrupted","last":previous}),file=sys.stderr)
         return 130

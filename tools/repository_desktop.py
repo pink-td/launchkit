@@ -8,12 +8,12 @@ import re
 import sys
 from threading import Thread
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog,ttk
 
 ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0,str(ROOT))
-from tools.desktop_repository_runner import RunnerRejected, output_path, run, validated_inputs
+from tools.desktop_repository_runner import RunnerRejected, inspect_resume, output_path, resume_run, run, validated_inputs
 
 STAGES={
     "pin":"锁定提交","download":"获取归档","research":"读取资料","build":"检查构建",
@@ -53,12 +53,26 @@ KINDS={
 SAFE_CODE=re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,115}\Z")
 HEX64=re.compile(r"[a-f0-9]{64}\Z")
 HEX40=re.compile(r"[a-f0-9]{40}\Z")
+RESUME_NAMES={"same-source-download":"重新获取固定提交","same-snapshot-new-check":"用当前版本重查同一归档",
+              "same-snapshot-after-interruption":"从已中断的阶段重查同一归档",
+              "reuse-evidence-capture":"保留已验证动作，补采缺失镜头","reuse-evidence-finish":"沿用已有证据，继续制作或归档"}
+RESUME_SETUP_ERRORS={"local_resume_receipt_unverified":"找不到可核验的本机原始记录",
+                     "local_resume_receipt_changed":"记录已变化，请重新载入",
+                     "local_resume_cached_snapshot_mismatch":"同提交的本地压缩包缺失或校验不符，当前记录未改动",
+                     "local_resume_archive_reference_unverified":"归档不是已核验的固定压缩包",
+                     "local_resume_evidence_unavailable_in_copy":"现有证据不在可续做的副本目录",
+                     "local_resume_use_running_workbench":"工作台已在线；请在工作台继续已有证据，不从两个入口同时续做",
+                     "local_resume_checkpoint_not_yet_clear":"上次运行待确认，暂不重复运行",
+                     "local_resume_safety_boundary_unchanged":"当前隔离仍不支持，不会重复尝试",
+                     "local_resume_no_recoverable_stage":"这条失败没有可安全继续的阶段",
+                     "local_resume_requires_fixed_public_commit":"没有可核验的公开固定提交",
+                     "local_resume_capture_retries_exhausted":"已用完两次补采机会"}
 
 
 def readable_reason(code):
     if not isinstance(code,str) or not SAFE_CODE.fullmatch(code):
         return ""
-    return REASONS.get(code,code)
+    return REASONS.get(code,RESUME_SETUP_ERRORS.get(code,code))
 
 
 def fixed_source_summary(doc):
@@ -99,9 +113,13 @@ def fixed_source_summary(doc):
     return lines
 
 class RepositoryDesktop:
-    def __init__(self,window,*,runner=run):
+    def __init__(self,window,*,runner=run,resumer=resume_run,reader=inspect_resume):
         self.window=window
         self.runner=runner
+        self.resumer=resumer
+        self.reader=reader
+        self.saved_plan=None
+        self.previous_result=None
         self.events=Queue()
         self.running=False
         self.final=None
@@ -152,6 +170,10 @@ class RepositoryDesktop:
         result_scroll.grid(row=7,column=2,sticky="nse")
         actions=ttk.Frame(body)
         actions.grid(row=8,column=0,columnspan=3,sticky="e",pady=(10,0))
+        self.load=ttk.Button(actions,text="载入本机记录",command=self.load_receipt)
+        self.load.pack(side="left",padx=(0,8))
+        self.resume=ttk.Button(actions,text="继续同一提交",command=self.resume_current,state="disabled")
+        self.resume.pack(side="left",padx=(0,8))
         self.copy=ttk.Button(actions,text="复制结果",command=self.copy_result,state="disabled")
         self.copy.pack(side="left",padx=(0,8))
         self.reveal=ttk.Button(actions,text="打开证据文件夹",command=self.open_evidence,state="disabled")
@@ -173,6 +195,35 @@ class RepositoryDesktop:
             self.status.set("未启动。"+(readable_reason(exc.code) or "请检查仓库链接或分支。"))
             self.last_error=exc.code
             return
+        self.saved_plan=None
+        self.previous_result=None
+        self._start(lambda progress:self.runner(url,branch,progress))
+
+    def load_receipt(self):
+        if self.running:return
+        base=ROOT/"workbench"/"diagnoses"
+        chosen=filedialog.askopenfilename(parent=self.window,initialdir=base,title="选择已保存的本机判断记录",filetypes=(("判断记录","diag-*.json"),))
+        if not chosen:return
+        p=Path(chosen)
+        if p.parent!=base or not re.fullmatch(r"diag-[a-f0-9]{18}\.json",p.name) or output_path(f"workbench/diagnoses/{p.name}","receipt")!=p:
+            self.status.set("只可载入该副本的本机判断记录。")
+            return
+        try:plan,doc=self.reader(p.stem)
+        except RunnerRejected as exc:
+            self.status.set(readable_reason(exc.code));return
+        self.order.clear()
+        self.ledger.delete(*self.ledger.get_children())
+        self.url.set(f"https://github.com/{plan.source.repo}/commit/{plan.source.revision}")
+        self.branch.set("")
+        self.finish(doc,already_checked=plan)
+
+    def resume_current(self):
+        plan=self.saved_plan
+        if self.running or plan is None:return
+        self.previous_result=self.final
+        self._start(lambda progress:self.resumer(plan,progress),continuation=RESUME_NAMES[plan.mode])
+
+    def _start(self,operation,*,continuation=None):
         self.running=True
         self.final=None
         self.last_error=None
@@ -181,13 +232,16 @@ class RepositoryDesktop:
         self.set_result("")
         self.copy.configure(state="disabled")
         self.reveal.configure(state="disabled")
+        self.load.configure(state="disabled")
+        self.resume.configure(state="disabled")
         self.button.configure(state="disabled")
         self.input.configure(state="disabled")
         self.branch_input.configure(state="disabled")
         self.status.set("正在使用当前副本。旧工作台无需关闭；请不要同时从旧工作台开始新任务。")
+        if continuation:self.status.set(continuation+"。沿用原提交，不读取当前分支。")
         def worker():
             try:
-                final=self.runner(url,branch,lambda v:self.events.put(("progress",v)))
+                final=operation(lambda v:self.events.put(("progress",v)))
             except RunnerRejected as exc:
                 self.events.put(("error",exc.code))
             except (OSError,ValueError,RuntimeError):
@@ -220,8 +274,16 @@ class RepositoryDesktop:
             if cells[1] in ("正在处理","已登记"):
                 self.row(phase,"本次已结束",cells[2] or "未单独收到完成判定")
 
-    def finish(self,doc):
+    def finish(self,doc,*,already_checked=None):
         self.final=doc
+        self.previous_result=None
+        self.saved_plan=already_checked
+        self.resume.configure(state="disabled")
+        if already_checked is None and doc.get('status') in ('failed','partial','staged','interrupted') and output_path(doc.get('receipt'),'receipt') is not None:
+            try:plan,local=self.reader(doc.get('id'))
+            except RunnerRejected:pass
+            else:
+                if all(doc.get(k)==local.get(k) for k in ('id','repo','revision','archiveSha256','status','stage','reason')):self.saved_plan=plan
         phase,state=doc.get("stage"),doc.get("status")
         detail=readable_reason(doc.get("reason"))
         if phase in STAGES and state in STATES:
@@ -264,6 +326,9 @@ class RepositoryDesktop:
         if type(doc.get("firstPass")) is bool:
             lines.append("本地记录："+("首次执行" if doc["firstPass"] else "已见项目复跑"))
         if detail:lines.append("原阶段："+(STAGES.get(phase,phase) or "")+" · "+detail)
+        mode=doc.get('continuationMode')
+        if mode in RESUME_NAMES:lines.append("本次为同一提交续做："+RESUME_NAMES[mode])
+        if self.saved_plan:lines.append("可以继续："+RESUME_NAMES[self.saved_plan.mode])
         for k,label in (("video","影片"),("still","资料截图"),("receipt","原判定"),("movieReceipt","影片来源"),("materialReceipt","截图来源")):
             v=doc.get(k)
             if output_path(v,k) is not None:
@@ -273,9 +338,13 @@ class RepositoryDesktop:
         self.status.set(short)
         self.copy.configure(state="normal")
         if self.evidence_path() is not None:self.reveal.configure(state="normal")
+        if self.saved_plan:self.resume.configure(state="normal")
 
     def finish_error(self,code):
         self._settle_progress()
+        if self.previous_result is not None:
+            old=self.previous_result
+            self.finish(old)
         self.last_error=code
         self.status.set("未启动或未收到可验证结果。"+(readable_reason(code) or "请检查副本运行组件。"))
 
@@ -289,7 +358,7 @@ class RepositoryDesktop:
             if kind=="final":self.finish(data)
             else:self.finish_error(data)
             self.running=False
-            for w in (self.button,self.input,self.branch_input):w.configure(state="normal")
+            for w in (self.button,self.input,self.branch_input,self.load):w.configure(state="normal")
         self.window.after(100,self.poll)
 
     def copy_result(self):
