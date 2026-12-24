@@ -11,7 +11,7 @@ SCHEMA = "launchkit.single_outcome_story/v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _NUM = re.compile(r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?\Z")
 _TIME_EPS = 0.000003
-_ONE_ACTION = frozenset(("native-palette", "native-text-metrics"))
+_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid"))
 _HEX = re.compile(r"#[0-9a-f]{6}\Z")
 _METRIC_LABELS = {
     "words": re.compile(r"(?:words?|word count|total words|number of words):?\Z",re.I),
@@ -91,6 +91,44 @@ def _terminal(surface, action):
             dict(role="palette-native-colors",roi=list(color),literalText=False,value="",verifiedValues=list(native)),
             dict(role="palette-labels",roi=list(label),literalText=False,value="",verifiedValues=list(native)),
         ]
+    if surface["kind"]=="native-merge-grid":
+        from tools import native_merge_grid_rules as rules
+        from tools.native_merge_grid_proof import DIRECTIONS, OP, SCOPE
+        old,new=surface.get("beforeGrid"),surface.get("afterGrid")
+        marker=surface.get("nativePaintedCells")
+        if (surface.get("scope")!=SCOPE or op!=OP or probe not in DIRECTIONS or
+            surface.get("probe")!=probe or not _native_id(surface.get("key")) or not _sha(surface.get("claimSig")) or
+            surface.get("literalText") is not False or surface.get("persistenceProved") is not False or
+            surface.get("validDirectionAndExactlyOneSpawn") is not True or surface.get("focusOnlyBoardKept") is not True or
+            type(surface.get("independentBoardSessions")) is not int or surface["independentBoardSessions"]!=2 or
+            not all(isinstance(x,list) and len(x)==16 and all(type(y) is int for y in x) for x in (old,new)) or
+            not isinstance(marker,list) or not 1<=len(marker)<=16):
+            return None
+        valid=rules.verify([old[i:i+4] for i in range(0,16,4)],
+                           [new[i:i+4] for i in range(0,16,4)],probe)
+        if (not valid or surface.get("newTile")!=valid["spawn"] or
+            type(surface.get("mergeCount")) is not int or surface["mergeCount"]!=len(valid["merges"])):
+            return None
+        moved={(x["row"],x["col"]) for x in valid["moveChangedCells"]}
+        cells=set()
+        mapped=[]
+        for item in marker:
+            if (not isinstance(item,dict) or type(item.get("row")) is not int or
+                type(item.get("col")) is not int or type(item.get("changedPixels")) is not int or
+                item["changedPixels"]<22 or not _inside(box,item.get("roi"))):
+                return None
+            pos=item["row"],item["col"]
+            if pos not in moved or pos in cells:return None
+            cells.add(pos)
+            j=4*pos[0]+pos[1]
+            if (type(item.get("before")) is not int or type(item.get("after")) is not int or
+                item["before"]!=old[j] or item["after"]!=new[j] or old[j]==new[j]):
+                return None
+            if new[j]>0:mapped.append((pos,item))
+        if not mapped:return None
+        strongest=sorted(mapped,key=lambda p:(-p[1]["changedPixels"],p[0]))[:3]
+        return [dict(role=f"native-tile-r{r+1}c{c+1}",roi=list(item["roi"]),
+                     literalText=False,value="") for (r,c),item in strongest]
     if surface["kind"]!="native-text-metrics":return None
     vals=surface.get("metricValues"); names=surface.get("metricLabels")
     rois=surface.get("metricROIs"); labels=surface.get("metricLabelROIs")

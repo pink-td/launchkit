@@ -209,6 +209,8 @@ def session(browser, snapshot, entry):
         if text_preparation:gate.observed(page)
         from tools.native_markdown_editor import bind_declared as declared_markdown_workspace
         declared_markdown_workspace(page,snapshot.raw(entry))
+        from tools.native_merge_grid_proof import settle_initial as settle_merge_grid
+        settle_merge_grid(page)
         gate.markdown_drop_rows(page)
         page._studio_text_preparation=text_preparation
         yield page, intercepted
@@ -262,6 +264,10 @@ def restore_step(page, spec):
         try:gate.authorize_form_step(page,row,op,probe)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         allowed=True
+    elif op=="merge_grid_step":
+        from tools.native_merge_grid_proof import DIRECTIONS,KIND
+        allowed=(tag==typ==KIND and probe in DIRECTIONS and bool(spec.get("mergeGridKey")) and
+                 row.get("mergeGridKey")==spec.get("mergeGridKey"))
     elif op=="filter_step":
         from tools.native_collection_filter_action import KINDS,TAG
         allowed=(tag==typ==TAG and probe in KINDS and bool(spec.get("filterKey")) and
@@ -390,10 +396,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001)) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and 50000<=s["index"]<50180 or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -421,11 +427,11 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None
+    native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -453,6 +459,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 if s["op"]=="drop_markup":native_drop=delivered
                 if s["op"]=="raster_scene" and s["probe"]=="raster:import":native_raster=delivered
+            if s["op"]=="merge_grid_step":
+                if not isinstance(delivered,dict):raise Stop("action","native_merge_grid_action_receipt_missing")
+                merge_grid_receipt=delivered;act=delivered["at"]
             if s["op"]=="filter_step":
                 if not isinstance(delivered,dict):raise Stop("action","native_filter_action_receipt_missing")
                 filter_receipt=delivered;act=delivered["at"]
@@ -522,7 +531,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
             "begin": began, "end": time.monotonic(),"nativeDrop":native_drop,"sceneReceipt":native_raster,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
                {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
 
@@ -541,6 +550,9 @@ def shows(run, index, milestone):
     if surface.get('kind')=='native-calendar':
         from tools.native_calendar_proof import shows as calendar_shows
         return calendar_shows(run["surfaces"][index],surface)
+    if surface.get('kind')=='native-merge-grid':
+        from tools.native_merge_grid_proof import claim_replay
+        return index!=0 and bool(surface.get('claimSig')) and claim_replay(run,surface)==surface['claimSig']
     if surface.get('kind')=='native-palette':
         # A random-generating tool repeats the observed action/invariant,
         # not the same RGB values. A still cannot prove that it generated.
@@ -706,7 +718,7 @@ def continuity(run, prior, region, text, surface=None):
 
 def reapply(page, milestones, frames=False, raster_state=None):
     for m in milestones:
-        visual=(m.get("surface") or {}).get("kind") in ("native-raster","native-palette")
+        visual=(m.get("surface") or {}).get("kind") in ("native-raster","native-palette","native-merge-grid")
         # Replaying a prefix also needs its original screenshots when a
         # backed raster state is the thing being carried into the next shot.
         bio = one_group(page, m["specs"], need_frames=frames or visual)
@@ -1201,6 +1213,10 @@ def build(did, archive, out, report):
                             if not all(recorded_seed.get(k) and recorded_seed.get(k)==fresh_seed.get(k) for k in
                                 ("key","probe","claimSig","beforeClaimSig","claimStateSig")):
                                 raise Stop("result","replayed_palette_operation_or_structure_changed")
+                        elif recorded_seed.get("kind")==fresh_seed.get("kind")=="native-merge-grid":
+                            if not all(recorded_seed.get(k) and recorded_seed.get(k)==fresh_seed.get(k)
+                                       for k in ("key","probe","scope","claimSig")):
+                                raise Stop("result","replayed_native_merge_grid_action_or_component_changed")
                         elif any(fresh_seed.get(k)!=recorded_seed.get(k) for k in invariant):
                             raise Stop("result","recording_seed_component_or_state_identity_changed")
                         first['beforeControls']=before
@@ -1211,6 +1227,11 @@ def build(did, archive, out, report):
                                  if e.get("ok") is False and seed_semantic(e.get("stage"),e.get("reason"))
                                  and e.get("seedTake",old.get("seedTakeIndex",first_seed.take_id))==bound.take_id
                                  and isinstance(e.get("opSequence"),list)}
+                        if fresh_seed.get("kind")=="native-merge-grid":
+                            # The actual move is complete on its own. A second
+                            # random direction is a new outcome, not extra proof.
+                            return Probe(bound,"partial",proof(milestones,0,avoided),
+                                         routing_clean=routing_clean(audit),finished=True)
                         candidates=next_plans(first["after_controls"],milestones,before,avoided,first["after_form_plans"])
                         # If two already verified entry seeds exist, do not spend
                         # the whole shared clock exploring only the first branch.
