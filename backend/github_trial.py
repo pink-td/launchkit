@@ -126,7 +126,7 @@ def history():
             d=read(secure(reports_root(),f.name),100000)
             if d.get('id')==f.stem:
                 overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
-                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode')}})
+                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
@@ -176,6 +176,29 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         if selected_entry or not can_try_author_release(prior):
             raise GateError('input','author_release_requires_an_original_fixed_startup_failure')
         doc.update(recoveryMode='author-browser-release',firstPass=False,runClass='author-browser-release')
+    if author_release:doc['sourceClass']='public-github'
+    def wrap():
+        recovery(doc);record(doc);announce(dict(doc))
+        if author_release or not source_archive:
+            return doc
+        from backend.automatic_recovery import eligible,run
+        if not eligible(doc):
+            return doc
+        # The original failed receipt stays on disk and stays failed. A child
+        # job may independently run an exact immutable author browser artifact.
+        try_author=(not selected_entry and can_try_author_release(doc) and
+                    doc.get('reason') not in ('edge_sandbox_unavailable','offline_trial_timeout'))
+        def alternative():
+            child='diag-'+secrets.token_hex(9)
+            return diagnose('https://github.com/'+repo+'/commit/'+rev,child,lambda _:None,
+                            prior=doc,author_release=True)
+        def recovered(progress):
+            doc['automaticRecovery']=progress
+            doc['updated']=utc()
+            recovery(doc);record(doc);announce(dict(doc))
+        run(doc,source_archive,report=recovered,author=alternative if try_author else None)
+        return doc
+    source_archive=None
     stage='pin'
     try:
         if prior and prior.get('repo')==repo and prior.get('revision') is not None:
@@ -231,6 +254,9 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         overview=brief(source_archive,repo,rev)
         from backend.repo_shape import inspect as inspect_shape
         overview['runtimeReadiness']=inspect_shape(source_archive,repo,rev)
+        if doc.get('sourceClass')=='public-github' and not lineage:
+            from backend.runtime_evidence import inspect_snapshot
+            doc['runtimeEvidence']=inspect_snapshot(source_archive,repo=repo,revision=rev,archive_sha256=h)
         if lineage:
             overview['runtimeReadiness'].update(runtimeArtifact='exact-commit-author-browser-release',sourceBuildReproduced=False)
         save(secure(reports_root(),id+'-brief.json'),overview)
@@ -252,13 +278,17 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         gate=read(path,1000000)
         if gate.get('repo')!=repo or gate.get('revision')!=rev or gate.get('archiveSha256')!=h or gate.get('runId')!=id:raise GateError('result','trial_identity_mismatch')
         if selected_entry and gate.get('selectedEntry')!=selected_entry:raise GateError('input','reviewed_entry_did_not_reach_browser_worker')
-        ok=proc.returncode==0 and gate.get('status')=='verified' and gate.get('filmPass') is False
-        st='result' if ok else str(gate.get('failureStage') or 'result')
+        from tools.preview_contract import selected as select_preview
+        naturally_verified=proc.returncode==0 and gate.get('status')=='verified' and gate.get('filmPass') is False
+        selected_health=select_preview(gate,h,need_action=naturally_verified)
+        ok=bool(naturally_verified and selected_health)
+        st='result' if ok else 'startup' if naturally_verified else str(gate.get('failureStage') or 'result')
         inputs=dict(runnerSha256=sha(cli),proofCount=len(gate.get('evidence') or []) if ok else 0,receiptSha256=sha(path),filmPass=False,
-            attempts=[{k:g.get(k) for k in ('entry','stage','reason','eligiblePlans')} for g in gate.get('runs',[])[:3]],singleActionVerified=ok)
+            attempts=[{k:g.get(k) for k in ('entry','stage','reason','eligiblePlans')} for g in gate.get('runs',[])[:3]],singleActionVerified=ok,
+            previewHealth=selected_health)
         if not ok:
-            update(st,'failed',str(gate.get('reason',''))[:160],**inputs)
-            recovery(doc);record(doc);announce(dict(doc));return doc
+            update(st,'failed','ready_preview_contract_missing' if naturally_verified else str(gate.get('reason',''))[:160],**inputs)
+            return wrap()
         update('capture',reason='single_action_verified_need_connected_workflow',**inputs)
         finish_campaign(doc,archive,update)
         if doc.get('status')=='partial' and doc.get('capturedSteps')==1 and doc.get('gapPlansRemaining',0)>0:
@@ -273,7 +303,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
     except (error.URLError,TimeoutError):update(stage,'failed','github_unreachable_or_timed_out')
     except subprocess.TimeoutExpired:update('startup','failed','offline_trial_timeout')
     except Exception as exc:update(stage,'failed','local_'+type(exc).__name__)
-    if doc['status'] not in ('candidate','author_candidate','fixture_candidate','fixture_capture_only'):recovery(doc);record(doc);announce(dict(doc))
+    if doc['status'] not in ('candidate','author_candidate','fixture_candidate','fixture_capture_only','staged'):return wrap()
     return doc
 
 def registry_preflight(archive,repo,rev,sha256,selected=None):
@@ -318,6 +348,8 @@ def recovery(doc):
     if stage=='release':
         missing='未找到或无法核验同一提交的作者浏览器发布包。'
         action='保留原源码记录；可对可运行入口重试，或补充本机真实录屏。不会执行仓库安装脚本。'
+    if doc.get('automaticRecovery'):
+        action='已保留同一提交和已有证据。查看此任务下的自动兜底结果、素材来源以及未通过阶段。'
     doc['recovery']={'missing':missing,'action':action,'reusePinnedSnapshot':bool(doc.get('archiveSha256')),'retainPriorEvidence':True,'supplementIsUserSource':True}
 def narrative_name(doc):
     name=doc.get('narrativeDir') or 'narrative'

@@ -200,7 +200,7 @@ def quality_summary():
 def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
-    return dict(task=task,features={'githubBranchSelection':True},history=[local_checkpoint.project(row,task) for row in history])
+    return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True},history=[local_checkpoint.project(row,task) for row in history])
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
     try:
@@ -214,7 +214,7 @@ def diagnosis_create(data:dict):
         did='diag-'+secrets.token_hex(9);diag_task.update(busy=True,current=dict(
             id=did,repo=repo,requestedBranch=selection.branch,sourceRefKind=selection.kind,stage='pin',status='working'))
     def announce(doc):
-        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount','filmPass')}
+        with lock:diag_task['current']={k:doc.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount','filmPass','automaticRecovery')}
     def check():
         try:github_diagnosis.diagnose(data['url'],did,announce,branch=branch)
         except Exception as exc:announce(dict(id=did,repo=repo,stage='startup',status='failed',reason='local_'+type(exc).__name__,filmPass=False))
@@ -239,6 +239,25 @@ def diagnosis_receipt(did:str,name:str):
     except (ValueError,OSError):return error('Not found',404)
     if not p.is_file():return error('Not found',404)
     return FileResponse(p,media_type='application/json')
+
+
+@app.get('/diagnosis/{did}/documentary/{name}')
+def documentary_fallback_media(did:str,name:str):
+    from backend.editorial_render import EditorialBlocked, media_path
+    try:
+        p=media_path(did,name)
+        summary=github_diagnosis.read(github_diagnosis.secure(DATA,'diagnoses',did+'.json'),250000)
+        child=(summary.get('automaticRecovery') or {}).get('editorial') or {}
+        manifest=github_diagnosis.read(media_path(did,'review.json'),160000)
+        if (summary.get('id')!=did or summary.get('sourceClass')!='public-github' or
+                summary.get('status') not in ('failed','partial') or summary.get('filmPass') is not False or
+                child.get('status')!='candidate' or child.get('diagnosis')!=did or
+                child.get('filmSha256')!=manifest.get('filmSha256') or
+                any(summary.get(k)!=manifest.get(k) for k in ('repo','revision','archiveSha256'))):
+            return error('Not found',404)
+    except (EditorialBlocked,OSError,ValueError,TypeError,KeyError):return error('Not found',404)
+    return FileResponse(p,media_type='video/mp4' if name=='film.mp4' else 'application/json',
+                        headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 
 @app.get('/diagnosis/{did}/attempt-frame/{slot}/{role}.jpg')

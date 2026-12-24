@@ -617,6 +617,37 @@ function failureDisclosure(item){
  details.addEventListener('toggle',()=>{void reveal();});
  return details;
 }
+function automaticRecoveryDetails(row,item){
+ const rec=item.automaticRecovery;
+ if(!rec||rec.schema!=='studio/automatic-recovery/v1')return;
+ const release=rec.authorPreview||{}, media=rec.editorial||{};
+ if(release.status==='candidate'&&FAILURE_DID.test(release.diagnosis||'')&&/^[a-f0-9]{16}$/.test(release.nativeCandidate||'')){
+  const p=proofLine('自动兜底：同一提交的作者发布包拍到了真实应用。源代码构建仍未通过。');
+  p.append(document.createTextNode(' '),link('看作者发布包候选','/review-media/'+release.nativeCandidate+'/film.mp4'),
+           document.createTextNode(' · '),link('看独立运行记录','/diagnosis/'+release.diagnosis+'/receipt.json'));
+  row.append(p);
+ }else if(release.status==='checking'){
+  row.append(proofLine('自动兜底：正在查找同一提交的不可变作者发布包。'));
+ }else if(release.status==='unavailable'){
+  const p=proofLine('未能从同一提交的作者发布包获得可核验实机画面。');
+  if(FAILURE_DID.test(release.diagnosis||''))p.append(document.createTextNode(' '),link('看独立尝试','/diagnosis/'+release.diagnosis+'/receipt.json'));
+  row.append(p);
+ }
+ if(media.status==='candidate'&&media.diagnosis===item.id&&/^[a-f0-9]{64}$/.test(media.filmSha256||'')){
+  const base='/diagnosis/'+item.id+'/documentary/';
+  const p=proofLine('备用资料片：来自这个提交的授权界面截图，静音，未验证真实操作。');
+  p.append(document.createTextNode(' '), link('观看资料片',base+'film.mp4'),document.createTextNode(' · '),link('查看出处、署名和授权',base+'review.json'));
+  row.append(p);
+ }else if(media.status==='no-material'||media.status==='unavailable'){
+  const count=Number.isSafeInteger(media.acceptedCount)?media.acceptedCount:null;
+  const withheld=Number.isSafeInteger(media.withheldUnclearScope)&&media.withheldUnclearScope>0?'另有 '+media.withheldUnclearScope+' 张潜在界面图因授权范围不明未采用。':'';
+  row.append(proofLine(media.status==='no-material'?
+    '自动找素材：'+(count===1?'找到 1 张合格界面图，不足以剪资料片。':'没有足够可确认授权的界面图。')+withheld:
+    '已自动尝试素材兜底，但没有产出通过编码复核的资料片。'));
+ }else if(media.status==='checking'||media.status==='rendering'){
+  row.append(proofLine(media.status==='rendering'?'正在剪辑静音资料片。':'正在扫描此提交中的授权项目界面图。'));
+ }
+}
 function renderDiagnosisCard(item,host){
  const row=document.createElement('div');row.className='row';
  const title=document.createElement('p');
@@ -636,7 +667,14 @@ function renderDiagnosisCard(item,host){
  if(item.nativeCandidate)row.append(document.createTextNode(' · '),
        link(item.status==='author_candidate'?'查看作者发布包实拍候选':'查看本次成片','/review-media/'+item.nativeCandidate+'/film.mp4'),document.createTextNode(' · '),
        link('成片证据','/review-media/'+item.nativeCandidate+'/review.json'));
-  const direct=['failed','partial'].includes(item.status)?recoverySummary(item):'';
+  const direct=!item.automaticRecovery&&['failed','partial'].includes(item.status)?recoverySummary(item):'';
+  const health=item.previewHealth;
+  if(health&&health.schema==='studio/ready-preview/v1'&&health.httpStatus===200&&health.visibleWorkspace===true)
+   row.append(proofLine('已打开并检查隔离浏览器预览：'+proofText(health.entry,100)+'。此项不表示后端已经启动。'));
+  const runtime=item.runtimeEvidence;
+  if(!health&&runtime&&runtime.reason==='verified_isolated_runner_unavailable')
+   row.append(proofLine('找到了仓库的构建或启动线索；当前没有经过验证的全栈隔离运行环境，未执行仓库代码。'));
+  automaticRecoveryDetails(row,item);
   if(direct)row.append(proofLine(direct));
   else if(item.recovery)row.append(proofLine(item.recovery.missing+' '+item.recovery.action));
  if(item.status==='awaiting_checkpoint')row.append(proofLine('本次启动没有检测到这项任务在运行。为避免重复执行，距最近记录未满 13 分钟时不能恢复。'));
