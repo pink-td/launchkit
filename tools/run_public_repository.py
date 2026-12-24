@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import sys
 from urllib import error, request
 
@@ -53,20 +55,85 @@ def assert_workbench_idle(branch_id,*,open_url=None):
     if any(s["busy"] for s in states):raise CLIError("local_workbench_is_busy")
 
 
-@contextmanager
-def _lock(dir):
+def _legacy_owner_may_be_active(dir):
+    """Check older CLI markers without removing one or signalling a process."""
     from backend.evidence_reel import secure
     p=secure(dir,".launchkit-run-public.lock")
-    credential=(str(os.getpid())+" "+secrets.token_hex(12)).encode("ascii")
-    try:f=p.open("xb")
-    except FileExistsError:raise CLIError("another_command_owns_the_local_diagnosis_lock") from None
     try:
-        with f:
-            if f.write(credential)!=len(credential):raise CLIError("local_diagnosis_lock_not_written")
+        entry=p.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(entry.st_mode) or getattr(entry,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or not 26<=entry.st_size<=36):
+        return True
+    with p.open("rb") as f:
+        live=os.fstat(f.fileno())
+        if (live.st_dev,live.st_ino,live.st_size)!=(entry.st_dev,entry.st_ino,entry.st_size):return True
+        match=re.fullmatch(rb"([0-9]{1,10}) [a-f0-9]{24}",f.read(37))
+    if not match or not 0<int(match[1])<=0xFFFFFFFF:return True
+    from ctypes import WinDLL, get_last_error, wintypes
+    kernel=WinDLL("kernel32",use_last_error=True)
+    kernel.OpenProcess.argtypes=(wintypes.DWORD,wintypes.BOOL,wintypes.DWORD)
+    kernel.OpenProcess.restype=wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes=(wintypes.HANDLE,wintypes.DWORD)
+    kernel.WaitForSingleObject.restype=wintypes.DWORD
+    kernel.CloseHandle.argtypes=(wintypes.HANDLE,)
+    kernel.CloseHandle.restype=wintypes.BOOL
+    handle=kernel.OpenProcess(0x00100000,False,int(match[1]))  # Windows SYNCHRONIZE only.
+    if not handle:
+        return get_last_error()!=87  # ERROR_INVALID_PARAMETER: no such process ID.
+    try:
+        return kernel.WaitForSingleObject(handle,0)!=0  # WAIT_OBJECT_0 means already exited.
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _valid_marker(path, fd):
+    info=path.lstat()
+    body=os.fstat(fd)
+    return (path.resolve()==path and stat.S_ISREG(info.st_mode) and stat.S_ISREG(body.st_mode)
+        and not (getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        and info.st_nlink==body.st_nlink==1 and info.st_size==body.st_size==0
+        and (info.st_dev,info.st_ino)==(body.st_dev,body.st_ino) and info.st_ino!=0)
+
+
+@contextmanager
+def _lock(dir):
+    # The inode is a permanent, empty marker. The Windows kernel releases the
+    # byte-range lock when the descriptor or owning process exits, even if
+    # Python teardown never runs. Do not delete/recreate it to "free" the slot.
+    if os.name!="nt":raise CLIError("the_copy_local_browser_requires_windows")
+    import msvcrt
+    from backend.evidence_reel import secure
+    try:
+        p=secure(dir,".launchkit-run-public.lease")
+        fd=os.open(p,os.O_CREAT|os.O_RDWR|os.O_BINARY|os.O_NOINHERIT,0o600)
+    except (OSError,ValueError):
+        raise CLIError("local_diagnosis_lease_unavailable") from None
+    locked=False
+    try:
+        if not _valid_marker(p,fd):
+            raise CLIError("local_diagnosis_lease_identity_not_verified")
+        try:
+            msvcrt.locking(fd,msvcrt.LK_NBLCK,1)
+            locked=True
+        except OSError as exc:
+            if exc.errno in (errno.EACCES,errno.EAGAIN,errno.EDEADLK):
+                raise CLIError("another_command_owns_the_local_diagnosis_lock") from None
+            raise CLIError("local_diagnosis_lease_unavailable") from None
+        if not _valid_marker(p,fd):
+            raise CLIError("local_diagnosis_lease_identity_not_verified")
+        if _legacy_owner_may_be_active(dir):
+            raise CLIError("older_local_diagnosis_may_still_be_running")
         yield
     finally:
-        if p.is_file() and p.resolve()==p and p.stat().st_size==len(credential) and p.read_bytes()==credential:
-            p.unlink()
+        if locked:
+            try:
+                os.lseek(fd,0,os.SEEK_SET)
+                msvcrt.locking(fd,msvcrt.LK_UNLCK,1)
+            except OSError:
+                pass  # close still releases a descriptor-owned lock.
+        os.close(fd)
 
 
 def _key(data,key,regex):
