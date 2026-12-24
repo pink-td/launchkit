@@ -18,7 +18,7 @@ def ident(did):
     from tools.job_storage import job_dir
     return job_dir(did)
 def prepare(did):
-    from backend.capture_versions import recognized
+    from backend.capture_versions import DELIVERED_V2,recognized
     from backend.github_trial import narrative_name
     folder=ident(did);trial_file=E.secure(folder,'trial.json');gate=E.read(trial_file);parent=E.read(E.secure(DATA,'diagnoses',did+'.json'))
     if gate.get('status')!='verified' or gate.get('filmPass') is not False or not gate.get('offline') or gate.get('runId')!=did:raise Blocked('builder','trusted_gate_not_confirmed')
@@ -45,9 +45,9 @@ def prepare(did):
         evidence=next(e for e in gate["evidence"] if e["id"]==seed)
         witnesses=evidence.get("negativeAndReplay")
         if not isinstance(witnesses,dict):raise Blocked("capture","historical_independent_frames_not_available")
-        def checked_original(name,h,limit):
+        def checked_original(name,h,limit,*,base=folder):
             try:
-                p=E.secure(folder,name)
+                p=E.secure(base,name)
                 return (isinstance(h,str) and re.fullmatch(r"[a-f0-9]{64}",h) and p.is_file()
                         and 0<p.stat().st_size<=limit and E.sha(p)==h)
             except (OSError,ValueError):
@@ -59,6 +59,8 @@ def prepare(did):
             file=seed_name+"-"+role+".jpg"
             if not (isinstance(w,dict) and w.get("file")==file and checked_original(file,w.get("sha256"),3500*1024)):
                 raise Blocked("capture","historical_independent_frames_not_available")
+    if ver==DELIVERED_V2:
+        _check_previous_delivered_v2(parent,nar,proof,trial_sha,checked_original)
     proof['recognizedCaptureVersion']=ver
     if proof.get('repo')!=gate['repo'] or proof.get('revision')!=gate['revision'] or proof.get('archiveSha256')!=gate['archiveSha256']:raise Blocked('capture','narrative_provenance_mismatch')
     flags=proof.get('validation') or {}
@@ -155,6 +157,50 @@ def prepare(did):
                                             "resultLabel" if component.get("kind") in ("native-live-text","native-text-metrics") else "label"),45)}
         prepared.append(row)
     return folder,nar,gate,proof,prepared
+def _check_previous_delivered_v2(parent,nar,proof,trial_sha,checked_original):
+    # New contract is deliberately limited to an already technically screened
+    # silent candidate. It cannot recover a missing or modified original by
+    # turning an unrecognized capture into a fresh success.
+    from backend.evidence_reel import REELS
+    rid=parent.get('nativeCandidate')
+    if not isinstance(rid,str) or not re.fullmatch(r'[a-f0-9]{16}',rid):
+        raise Blocked('capture','historical_native_candidate_not_available')
+    try:
+        base=E.secure(REELS,rid);doc=E.read(E.secure(base,'review.json'),1_500_000);film=E.secure(base,'film.mp4')
+        if not isinstance(doc,dict):raise ValueError()
+        original_hash=doc.get('sha256');bytes_=doc.get('bytes');clip=proof.get('clip') or {}
+        exact=(doc.get('schema')=='studio/native-campaign/v1' and doc.get('id')==rid and doc.get('source')==proof['id'] and
+               all(doc.get(k)==proof.get(k) for k in ('repo','revision','archiveSha256')) and
+               doc.get('provenance')=='native-github-single-session' and doc.get('recognizedCaptureVersion')=='current' and
+               doc.get('technicalCandidate') is True and doc.get('releaseApproved') is False and doc.get('operatorSupplement') is None and
+               doc.get('trialSha256')==trial_sha and doc.get('narrativeSha256')==E.sha(E.secure(nar,'narrative.json')) and
+               doc.get('sourceClipSha256')==clip.get('sha256') and isinstance(original_hash,str) and re.fullmatch(r'[a-f0-9]{64}',original_hash) and
+               type(bytes_) is int and 1<=bytes_<=150*1024**2 and film.is_file() and film.stat().st_size==bytes_ and E.sha(film)==original_hash)
+        if not exact:raise ValueError()
+        _assert_video_only_receipt(doc)
+        evidence=(doc.get('cut') or {}).get('nativeDecodedChecks')
+        if not isinstance(evidence,list) or not 2<=len(evidence)<=120:
+            raise ValueError()
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        raise Blocked('capture','historical_native_candidate_not_available') from None
+    steps=proof.get('steps')
+    if not isinstance(steps,list) or not 1<=len(steps)<=8:
+        raise Blocked('capture','historical_continuous_witnesses_not_available')
+    for idx,step in enumerate(steps):
+        facts=step.get('proof') if isinstance(step,dict) else None
+        if (not isinstance(facts,dict) or step.get('id')!=idx or facts.get('independentReplays')!=2 or
+            facts.get('negativeHoverFocusDidNotProduceResult') is not True or
+            facts.get('separateLiveReplayMatchedContinuousTake') is not True):
+            raise Blocked('capture','historical_continuous_witnesses_not_available')
+        tags=[]
+        for role in ('control','replay'):
+            item=facts.get(role+'Frame'); name=f'{role}-step{idx:02d}.jpg'
+            if not isinstance(item,dict) or item.get('file')!=name or not checked_original(name,item.get('sha256'),3500*1024,base=nar):
+                raise Blocked('capture','historical_continuous_witnesses_not_available')
+            tags.append(item['sha256'])
+        if tags[0]==tags[1]:raise Blocked('capture','historical_continuous_witnesses_not_available')
+
+
 def signature():
     files=('backend/product_campaign.py','backend/release_preview.py','tools/pinned_browser_release.py','tools/locked_cdn_assets.py','tools/locked_cdn_fetch.py','tools/locked_cdn_npm.py','tools/locked_cdn_git.py','backend/product_brief.py','backend/cinema/reel_render.py','backend/cinema/native_lens.py','backend/cinema/launch_cut.py','backend/cinema/authorized_audio_retime.py','backend/cinema/shadow_lens.py','backend/cinema/reading_lens.py','backend/cinema/board_lens.py','backend/cinema/timer_lens.py','backend/cinema/raster_lens.py','backend/cinema/quiz_lens.py','backend/cinema/calendar_lens.py','backend/cinema/default_native_hook.py','backend/cinema/palette_lens.py','backend/cinema/readout_lens.py','backend/cinema/readout_question.py','backend/cinema/frame_check.py','backend/reel_audio.py','backend/editing/studio_score.py','tools/offline_trial.py','tools/documented_browser_entry.py','tools/visible_product_link.py','tools/classic_tailwind_projection.py','tools/module_preflight.py','tools/pinned_node_runtime.py','tools/module_preflight_ast.cjs','tools/archive_route.py','tools/narrative_capture.py','tools/business_outcome.py','tools/seed_fallback.py','backend/cinema/surface_proof.py','tools/media_workspace.py','tools/demo_inputs.py','tools/dataset_proof.py','tools/offline_ts.py','backend/capture_versions.py','backend/repo_shape.py','backend/cinema/action_clock.py','backend/cinema/native_value_proof.py','backend/cinema/comparison_lens.py','backend/cinema/sound_check.py','backend/cinema/launch_art.py','tools/local_samples.py','tools/scene_intent.py','tools/job_storage.py','tools/entry_gate.py','tools/visible_workspace.py','tools/workflow_hints.py','tools/local_form_scene.py','tools/local_collection_cluster.py','tools/inventory_native_proof.py','tools/markup_proof.py','tools/native_markdown_drop.py','tools/native_markdown_editor.py','tools/native_markup_workspace.py','tools/native_numeric_panel.py','tools/native_numeric_result.py','tools/numeric_panel_transport.py','tools/native_local_tabs.py','tools/native_dated_form.py','tools/native_dated_record_proof.py','tools/dated_record_flow.py','tools/native_pixel_grid.py','tools/native_pixel_grid_proof.py','tools/native_interval_widgets.py','tools/native_interval_action.py','tools/native_interval_result.py','tools/native_palette_widgets.py','tools/native_palette_action.py','tools/native_palette_proof.py','tools/native_shadow_action.py','tools/native_shadow_widgets.py','tools/native_shadow_proof.py','tools/native_collection_filter_action.py','tools/native_collection_filter_widgets.py','tools/native_collection_filter_proof.py','tools/data_reduction_action.py','tools/data_reduction_widgets.py','tools/data_reduction_proof.py','tools/live_numeric_widgets.py','tools/live_numeric_action.py','tools/live_numeric_proof.py','tools/live_text_widgets.py','tools/live_text_action.py','tools/live_text_proof.py','tools/text_metrics_widgets.py','tools/text_metrics_action.py','tools/text_metrics_proof.py','tools/optional_telemetry.py','tools/committed_text_sample.py','tools/single_outcome_story.py','backend/cinema/complete_workflow_lens.py','backend/cinema/native_state_matte.py','tools/native_board_proof.py','tools/native_merge_grid_rules.py','tools/native_merge_grid_view.py','tools/native_merge_grid_proof.py','tools/native_table_sort_widgets.py','tools/native_table_sort_proof.py','tools/native_table_sort_rules.py','tools/native_typing_completion.py','tools/native_typing_proof.py','tools/native_document_title.py','tools/native_document_title_proof.py','tools/native_rich_heading.py','tools/native_rich_heading_proof.py','tools/native_keypad.py','tools/preview_contract.py','tools/committed_sort_sample.py','tools/committed_sort_import_action.py','tools/committed_sort_import_proof.py','tools/native_timer_proof.py','tools/native_quiz_proof.py','tools/native_calendar_scene.py','tools/native_calendar_proof.py','tools/local_image_sample.py','tools/native_raster_range.py','tools/raster_scene_proof.py','tools/ink_surface.py','backend/cinema/brush_sound.py','tools/react_module_map.cjs','tools/react_export_slice.cjs','tools/react_link_worker.py','tools/browser_export_visibility.cjs','tools/browser_vendor.py','tools/browser_vendor_link.py','tools/browser_cjs.py','tools/browser_cjs_ast.cjs','tools/offline_react.py','tools/yarn_lock_view.py','tools/declared_source_alias.py','tools/offline_tailwind.py','tools/tailwind_theme_facts.py','tools/tailwind_theme_ast.cjs','tools/tailwind_class_facts.py','tools/tailwind_class_ast.cjs','tools/vendor_local_react/PROVENANCE.json','tools/vendor_local_react18/PROVENANCE.json','tools/vendor_local_react18/react-runtime-dom.mjs','tools/vendor_local_react18/react-dom.mjs')
     return hashlib.sha256(''.join(E.sha(E.secure(ROOT,*p.split('/'))) for p in files).encode()).hexdigest()

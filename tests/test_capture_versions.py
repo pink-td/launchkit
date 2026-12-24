@@ -86,6 +86,29 @@ class CaptureVersionTests(unittest.TestCase):
                     mutate(d,case)
                     self.assertIsNone(V.recognized(g,n,**d))
 
+    def test_known_released_delivery_pair_is_limited_to_completed_native_public_proof(self):
+        _,_,d=facts()
+        g,n=V._RELEASED_V2_ENTRY_LOCKED_DELIVERY
+        t,p,parent=(d[k] for k in ("trial","proof","parent"))
+        t["runnerSha256"]=g
+        p.update(trialRunnerSha256=g,narrativeRunnerSha256=n,clip={"sha256":"6"*64})
+        parent.update(runnerSha256=g,sourceClass="public-github",filmPass=True,status="candidate",
+                      stage="delivery",nativeCandidate="7"*16,archiveName=parent["archiveSha256"]+".zip",
+                      officialSource=f"https://codeload.github.com/{t['repo']}/zip/{t['revision']}")
+        with patch.object(V.E,"sha",return_value="0"*64):
+            self.assertEqual(V.recognized(g,n,**d),V.DELIVERED_V2)
+            for key,changes in (
+                ("parent",{"sourceClass":"synthetic-local-fixture"}),
+                ("parent",{"status":"staged","filmPass":False}),
+                ("parent",{"archiveName":"a-different-source.zip"}),
+                ("proof",{"clip":"false clip"}),
+                ("proof",{"selectedEntry":"different-entry.html"}),
+            ):
+                changed=copy.deepcopy(d)
+                changed[key].update(changes)
+                self.assertIsNone(V.recognized(g,n,**changed))
+            self.assertIsNone(V.recognized(g,"8"*64,**d))
+
     def test_current_and_existing_frozen_compatibility_unchanged(self):
         g="8"*64;n="9"*64
         with patch.object(V.E,"sha",side_effect=[g,n]):

@@ -37,8 +37,17 @@ _RELEASED_V2_BEFORE_ENTRY_LINK=(
     "f24da8db13bd938dd006a421cb2653c30261c6b0ece37f77cdfab5d123c7b5c5",
     "a90c02c68651c0d13e9c2e9d40dd750642ce1cac5c1d18900cdae04217918065",
 )
+# A later, audited v2 milestone with source blobs independently checked at
+# public commit 7f295cdb9b827f27147df2947b40804a777ff6a7. The selector is the
+# exact pair, regardless of how many surrounding release commits share it.
+_RELEASED_V2_ENTRY_LOCKED_DELIVERY=(
+    "b01ae43c67c28b52dca76fc8ee671bc64922b850b0c27776241191bd64d08a05",
+    "1f2d74a67503ea8e79c428ad6630a17531907899d6c48fe3ebc49e6a7a6bae50",
+)
+DELIVERED_V2="released-v2-entry-locked-delivery"
 _HEX64=re.compile(r"[a-f0-9]{64}")
 _HEX40=re.compile(r"[a-f0-9]{40}")
+_FILM=re.compile(r"[a-f0-9]{16}")
 _DID=re.compile(r"(?:diag|offline-fixture)-[a-f0-9]{9,28}")
 _REPO=re.compile(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}")
 
@@ -47,7 +56,7 @@ def _match(pattern,value):
     return isinstance(value,str) and pattern.fullmatch(value) is not None
 
 
-def _released_v2(gate,narrative,trial,proof,parent,trial_sha):
+def _released_v2(gate,narrative,trial,proof,parent,trial_sha,*,delivered=False):
     # The caller supplies the digest of the actual trial.json, not a value
     # read from that document. Its original archive and artifact file digests
     # are checked independently by the ordinary capture/encoder boundary.
@@ -58,6 +67,17 @@ def _released_v2(gate,narrative,trial,proof,parent,trial_sha):
     if (not _match(_DID,did) or not _match(_REPO,repo) or ".." in repo or
         not _match(_HEX40,revision) or not _match(_HEX64,archive)):
         return False
+    if delivered:
+        official=f"https://codeload.github.com/{repo}/zip/{revision}"
+        clip=proof.get('clip')
+        if (parent.get('sourceClass')!='public-github' or parent.get('officialSource')!=official or
+            parent.get('status')!='candidate' or parent.get('stage')!='delivery' or parent.get('filmPass') is not True or
+            parent.get('archiveName')!=archive+'.zip' or not _match(_FILM,parent.get('nativeCandidate')) or
+            parent.get('recoveryMode') or proof.get('selectedEntry') or trial.get('selectedEntry') or
+            not isinstance(clip,dict) or not _match(_HEX64,clip.get('sha256'))):
+            return False
+    elif parent.get('filmPass') is not False:
+        return False
     if (trial.get("schema")!="launchkit.offline_trial/v1" or trial.get("status")!="verified" or
         trial.get("offline") is not True or trial.get("previewContract")!=CONTRACT or
         trial.get("runnerSha256")!=gate or trial.get("filmPass") is not False or
@@ -67,7 +87,7 @@ def _released_v2(gate,narrative,trial,proof,parent,trial_sha):
         proof.get("narrativeRunnerSha256")!=narrative or proof.get("trialSha256")!=trial_sha or
         parent.get("schema")!="studio/public-github-diagnosis/v1" or
         parent.get("sourceClass") not in ("public-github","synthetic-local-fixture") or
-        parent.get("filmPass") is not False or parent.get("singleActionVerified") is not True or
+        parent.get("singleActionVerified") is not True or
         parent.get("runnerSha256")!=gate or parent.get("receiptSha256")!=trial_sha):
         return False
     if any(x.get("id")!=did or x.get("repo")!=repo or x.get("revision")!=revision or
@@ -91,6 +111,8 @@ def recognized(gate,narrative,*,trial=None,proof=None,parent=None,trial_sha=None
         if _released_v2(gate,narrative,trial,proof,parent,trial_sha):
             return "released-v2-before-entry-link"
         return None
+    if (gate,narrative)==_RELEASED_V2_ENTRY_LOCKED_DELIVERY:
+        return DELIVERED_V2 if _released_v2(gate,narrative,trial,proof,parent,trial_sha,delivered=True) else None
     for tag,(finger,g,n,z) in FROZEN.items():
         if (gate,narrative)!=(g,n):continue
         manifest=E.read(E.secure(DATA,'acceptance','freeze-'+tag+'.json'))
