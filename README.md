@@ -47,8 +47,19 @@ python -m pip install --only-binary=:all: --target .runtime -r requirements-loca
 
 - **FFmpeg**：`.runtime/imageio_ffmpeg/binaries/` 内需有且只有一个获许可的 Windows FFmpeg 可执行文件。逐像素复核使用与当前发行记录一致的 `ffmpeg-win-x86_64-v9.0.2.exe`，会核对完整摘要。
 - **FFprobe**：使用与依赖版本相符的 Remotion Windows x64 compositor 软件包。保留软件包所需的相邻文件；入口是 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
-- **影片渲染包**：需要同版本获许可的本地固定资源。两套 React 浏览器资源位于 `tools/vendor_local_react/` 和 `tools/vendor_local_react18/`；影片配方校验会检查它们的来源收据，以及 React 18 的两个固定浏览器文件。此包及本机媒体素材不随 Git 仓库分发。拿不到匹配包时，先补资源，不要找不明文件替代。
+- **浏览器运行时与影片配方**：`tools/vendor_local_react/` 和 `tools/vendor_local_react18/` 的固定资料不随 Git 分发。完成上文固定依赖后，用下面的命令从官方版本恢复；只补缺失文件，遇到已有文件不匹配会停止，不覆盖。构建过程不执行依赖脚本，也不使用待预览仓库的代码。
 - **离线前端分析**：部分仓库需要副本中的受信 Node 工具 `.runtime/studio-tools/node.exe`；运行器会核对精确二进制摘要。这与编译本项目界面的 Node 不同，不必为了编译界面复制系统目录。
+
+### 恢复固定浏览器运行时
+
+在 LaunchKit 项目根目录运行。第一条只用本地上一步准备的固定工具和 React 19 文件；第二条明确允许从官方 npm 读取三项固定版本的 React 18 依赖归档，不安装，验证完整性和许可证。命令会在所有产物与已审定的摘要相符后才补齐缺件。
+
+```powershell
+python -B -S -m tools.restore_local_browser_runtime --profile react19 --apply
+python -B -S -m tools.restore_local_browser_runtime --profile react18 --official-npm --apply
+```
+
+不带 `--apply` 只核对、不写入。React 18 不带 `--official-npm` 仅离线核对已有文件。FFmpeg、FFprobe、Edge 和 Python 依赖仍按上面的安装清单准备。
 
 ### 先做只读预检
 

@@ -298,8 +298,10 @@ def inspect(root):
         finding('capture-and-render-source-files','missing','Restore the matching product campaign source and its safe static inventory.',
                 reason='source-inventory-unavailable-or-unsafe',check='static-listed-source-paths-only')
     absent,changed=_render_assets(root)
-    finding('film-recipe-locked-assets','missing' if absent or changed else 'ok',
-            'Restore the approved matching copy-local render kit; Git source alone does not include it.' if absent or changed else '',
+    restore_help=('At least one existing browser asset does not match its lock. Preserve it and use a clean checkout.'
+                  if changed else 'Restore the missing pinned React profiles with tools.restore_local_browser_runtime. '
+                  'See README for the offline React 19 and explicit official npm React 18 commands.' if absent else '')
+    finding('film-recipe-locked-assets','missing' if absent or changed else 'ok',restore_help,
             missing=absent,checksumMismatch=changed)
     path_check('ffmpeg',lambda:_ffmpeg(root),
                'Provide exactly one approved Windows FFmpeg executable in .runtime/imageio_ffmpeg/binaries/.')
