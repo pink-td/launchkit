@@ -69,7 +69,7 @@ python -B -S -m tools.restore_local_browser_runtime --profile react18 --official
 .\Motion.cmd --doctor --json
 ```
 
-先看 `capture-and-render-source-files` 是否缺工作台、取证或剪辑的源码，再看 `film-recipe-locked-assets` 是否还缺固定资源。其余检查包括 Python、前端、编解码器、Edge 和磁盘空间。预检不安装、不访问网络、不启动工作台，也不读取配置内容。`ready-static` 表示静态资源检查通过，实际出片还取决于目标仓库和可用磁盘。
+先看 `capture-and-render-source-files` 是否缺工作台、取证或剪辑的源码，再看 `desktop-and-continuation-source-files` 是否缺本机窗口、命令行或私有续做源文件，最后看 `film-recipe-locked-assets` 是否还缺固定资源。其余检查包括 Python、前端、编解码器、Edge 和磁盘空间。预检不安装、不访问网络、不启动工作台，也不读取配置内容。`ready-static` 表示静态资源检查通过，实际出片还取决于目标仓库和可用磁盘。
 
 ### 启动工作台
 
@@ -122,7 +122,7 @@ python -B -S .\tools\run_public_repository.py "https://github.com/owner/repo"
 # 如需固定分支，可追加：--branch feature/new-view
 ```
 
-此命令和工作台使用同一 GitHub、隔离浏览器及成片核验流程。不启动监听端口；运行进度写到标准错误，结尾的 JSON 给出原诊断记录和存在的本地影片相对路径。真实完整候选返回 0；分级兜底或尚未核验完整成片则返回 2，并保留已取得的素材和诊断。命令行同一时刻接受一个任务，异常退出后无需手动清理锁。不要同时从工作台提交另一个任务。
+此命令和工作台使用同一 GitHub、隔离浏览器及成片核验流程。不启动监听端口；运行进度写到标准错误，结尾的 JSON 给出原诊断记录和存在的本地影片相对路径。真实完整候选返回 0；分级兜底或尚未核验完整成片则返回 2，并保留已取得的素材和诊断。普通仓库命令使用本地独占锁，异常退出后不用手动清理；独立后段续做不抢旧工作台的任务锁。运行时仍请避免同时提交另一个制作任务。
 
 ### 自动恢复与素材出处
 

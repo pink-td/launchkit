@@ -31,6 +31,11 @@ _MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/_
           'httpx/__init__.py','moderngl/__init__.py','imageio_ffmpeg/__init__.py','playwright/__init__.py',
           'pydantic/__init__.py','dotenv/__init__.py','playwright/driver/node.exe','playwright/driver/package/cli.js')
 _FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
+_DESKTOP_ENTRY={
+ 'verification-window':('Verify-LaunchKit.cmd','tools/repository_desktop.py','tools/desktop_repository_runner.py'),
+ 'repository-cli':('tools/run_public_repository.py','tools/local_public_resume.py'),
+ 'private-verified-finish':('tools/private_evidence_finish.py','tools/evidence_check.py'),
+}
 _HOST_SOURCES=('backend/api.py','backend/github_trial.py','backend/github_snapshot_transfer.py','backend/github_reference.py',
                'backend/diagnosis_context.py','backend/runtime_evidence.py','backend/git_ref_transport.py','tools/preview_contract.py',
                'backend/automatic_recovery.py','backend/fallback_assets.py','backend/editorial_render.py','backend/partial_native_preview.py',
@@ -329,6 +334,18 @@ def inspect(root):
     except (OSError,ValueError,SyntaxError):
         finding('capture-and-render-source-files','missing','Restore the matching product campaign source and its safe static inventory.',
                 reason='source-inventory-unavailable-or-unsafe',check='static-listed-source-paths-only')
+    entry_parts={}
+    for name,paths in _DESKTOP_ENTRY.items():
+        missing=[]
+        for p in paths:
+            try:ok=_kind(root,p,'file')
+            except (OSError,ValueError):ok=False
+            if not ok:missing.append(p)
+        entry_parts[name]={'status':'missing' if missing else 'present','missing':missing}
+    need_entry=any(x['missing'] for x in entry_parts.values())
+    finding('desktop-and-continuation-source-files','missing' if need_entry else 'ok',
+            'Restore the matching desktop and continuation source files; the window, CLI and private finish share the same checkout.' if need_entry else '',
+            parts=entry_parts,check='static-source-entries-only',tclTkRuntimeVerified=False)
     absent,changed=_render_assets(root)
     restore_help=('At least one existing browser asset does not match its lock. Preserve it and use a clean checkout.'
                   if changed else 'Restore the missing pinned React profiles with tools.restore_local_browser_runtime. '

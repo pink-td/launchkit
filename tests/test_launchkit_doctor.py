@@ -125,6 +125,29 @@ class Doctor(TestCase):
         self.assertFalse(result['runtimeVerified'])
         self.assertFalse(result['binariesExecuted'])
 
+    def test_desktop_sources_are_reported_separately_from_media_and_runtime(self):
+        missing=('Verify-LaunchKit.cmd','tools/private_evidence_finish.py')
+        def fake_text(_root,rel,_max,**kw):
+            if rel=='requirements-local.txt':return b'fastapi==0.2.1\n'
+            if rel==d._RECIPE_SOURCE:return b"def signature():\n files=('backend/render.py',)\n"
+            return b'Name: fastapi\nVersion: 0.2.1\n'
+        with (mock.patch.object(d,'_root',return_value=Path('copy')),
+              mock.patch.object(d,'_small',side_effect=fake_text),
+              mock.patch.object(d,'_kind',side_effect=lambda _,p,t:p not in missing),
+              mock.patch.object(d,'_render_assets',return_value=([],[])),
+              mock.patch.object(d,'_ffmpeg',return_value=True),
+              mock.patch.object(d,'_exe',return_value=True),
+              mock.patch.object(d,'_edge',return_value=True),
+              mock.patch.object(d.sys,'version_info',d.PYTHON),
+              mock.patch.object(d.shutil,'disk_usage',return_value=SimpleNamespace(free=600*d.MIB))):
+            report=d.inspect('copy')
+        check=next(x for x in report['checks'] if x['id']=='desktop-and-continuation-source-files')
+        self.assertEqual(report['status'],'missing')
+        self.assertEqual(check['parts']['verification-window']['missing'],[missing[0]])
+        self.assertEqual(check['parts']['private-verified-finish']['missing'],[missing[1]])
+        self.assertEqual(check['parts']['repository-cli']['status'],'present')
+        self.assertFalse(check['tclTkRuntimeVerified'])
+
     def test_recipe_does_not_evaluate_dynamic_or_outside_paths(self):
         dynamic=b"def signature():\n files=compute_external_paths()\n"
         outside=b"def signature():\n files=('backend/../private.py',)\n"
