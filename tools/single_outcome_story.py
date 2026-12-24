@@ -11,7 +11,7 @@ SCHEMA = "launchkit.single_outcome_story/v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _NUM = re.compile(r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?\Z")
 _TIME_EPS = 0.000003
-_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid", "native-table-sort", "native-typing-completion"))
+_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid", "native-table-sort", "native-typing-completion","native-svg-series"))
 _HEX = re.compile(r"#[0-9a-f]{6}\Z")
 _METRIC_LABELS = {
     "words": re.compile(r"(?:words?|word count|total words|number of words):?\Z",re.I),
@@ -76,6 +76,27 @@ def _native_id(x):
 
 def _terminal(surface, action):
     op=action["op"]; probe=action["probe"]; box=surface["resultROI"]
+    if surface["kind"]=="native-svg-series":
+        from tools.native_svg_series import OP,PROBE
+        from tools.native_svg_series_proof import SCOPE
+        label,stroke=(surface.get(k) for k in ("labelROI","strokeROI"))
+        before,after=(surface.get(k) for k in ("beforeCount","afterCount"))
+        if (op!=OP or probe!=PROBE or surface.get("scope")!=SCOPE or
+                surface.get("value")!="One named SVG series added" or surface.get("literalText") is not False or
+                surface.get("nativePaintedSeries") is not True or surface.get("hoverUnchanged") is not True or
+                surface.get("captionLiteral") is not False or surface.get("persistenceProved") is not False or
+                surface.get("probe")!=PROBE or not _sha(surface.get("labelHash")) or
+                not all(isinstance(surface.get(k),str) and re.fullmatch(r"[0-9]+(?:/[0-9]+){0,14}",surface[k]) for k in ("ownerKey","svgKey","buttonKey")) or
+                type(before) is not int or not 2<=before<=24 or type(after) is not int or after!=before+1 or
+                type(surface.get("independentReplays")) is not int or surface["independentReplays"]!=2 or
+                type(surface.get("nativeLabelPixels")) is not int or surface["nativeLabelPixels"]<40 or
+                type(surface.get("nativeStrokePixels")) is not int or surface["nativeStrokePixels"]<18 or
+                not (_inside(box,label) and _inside(box,stroke) and _disjoint(label,stroke) and
+                     _inside(stroke,surface.get("strokeInkROI"))) or
+                not all(_disjoint(action["nativeControlROI"],roi) for roi in (label,stroke))):
+            return None
+        return [dict(role="svg-series-name",roi=list(label),literalText=False,value=""),
+                dict(role="svg-series-painted-trace",roi=list(stroke),literalText=False,value="")]
     if surface["kind"]=="native-typing-completion":
         from tools.native_typing_completion import OP,PROBE,SCOPE
         h,m,p=(surface.get(k) for k in ("headingROI","mistakesROI","panelROI"))

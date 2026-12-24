@@ -71,6 +71,39 @@ class SingleOutcome(unittest.TestCase):
             bad=copy.deepcopy(s);mutate(bad)
             self.assertIsNone(qualify(bad,c))
 
+    def test_native_svg_requires_both_original_painted_results(self):
+        from tools.native_svg_series import OP,PROBE
+        from tools.native_svg_series_proof import KIND,SCOPE
+        s,c=example()
+        label=[.25,.62,.08,.03];stroke=[.45,.62,.19,.026];roi=[.445,.62,.51,.05]
+        s.update(resultKind=KIND,resultROI=roi,resultIsLiteralText=False,visibleResult="One named SVG series added")
+        s["actions"]=[dict(op=OP,probe=PROBE,atSec=.9,nativeControlROI=s["control"],setupOnly=False)]
+        s["surface"]=dict(kind=KIND,scope=SCOPE,beforeSig="1"*64,afterSig="2"*64,key="svg-series:abc",
+            ownerKey="0",svgKey="0/2",buttonKey="0/1",labelHash="3"*64,probe=PROBE,captionLiteral=False,
+            literalText=False,persistenceProved=False,value=s["visibleResult"],resultROI=roi,labelROI=label,strokeROI=stroke,
+            strokeInkROI=[.45,.62,.19,.01],
+            nativePaintedSeries=True,hoverUnchanged=True,beforeCount=4,afterCount=5,
+            independentReplays=2,nativeLabelPixels=56,nativeStrokePixels=78)
+        contract=qualify(s,c)
+        self.assertIsNotNone(contract)
+        self.assertEqual({x["role"] for x in contract["terminalWitnesses"]},{"svg-series-name","svg-series-painted-trace"})
+        self.assertTrue(matches_contract(s,c,contract))
+        from backend.product_brief import relate
+        research=relate({"documentedPosition":""},[s],complete_one=True,single_contract=contract)
+        self.assertEqual(5,research["verifiedWorkflow"][0]["observedSVGSeries"]["afterCount"])
+        bad_contract=copy.deepcopy(contract);bad_contract["terminalWitnesses"].pop()
+        with self.assertRaises(ValueError):
+            relate({"documentedPosition":""},[s],complete_one=True,single_contract=bad_contract)
+        for change in (
+            lambda d:d["surface"].update(nativeStrokePixels=5),
+            lambda d:d["surface"].update(nativeLabelPixels=0),
+            lambda d:d["surface"].update(persistenceProved=True),
+            lambda d:d["surface"].update(hoverUnchanged=False),
+            lambda d:d["surface"].update(labelROI=stroke),
+            lambda d:d["surface"].update(strokeInkROI=[.45,.44,.19,.01]),
+        ):
+            a=copy.deepcopy(s);change(a);self.assertIsNone(qualify(a,c))
+
     def test_named_container_allows_only_proved_overview_to_input_screen_reuse(self):
         from tools.nested_record_proof import SCOPE
         s,c=example()

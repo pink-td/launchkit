@@ -83,6 +83,15 @@ def grid_witness_roles(roles,surface):
     return roles <= expected
 
 
+def svg_series_witness_roles(roles,surface):
+    b,a=(surface.get(k) for k in ("beforeCount","afterCount"))
+    return (surface.get("kind")=="native-svg-series" and surface.get("probe")=="svg:add-series" and
+            surface.get("nativePaintedSeries") is True and surface.get("hoverUnchanged") is True and
+            surface.get("persistenceProved") is False and surface.get("literalText") is False and
+            surface.get("independentReplays")==2 and type(b) is int and 2<=b<=24 and type(a) is int and a==b+1 and
+            roles=={"svg-series-name","svg-series-painted-trace"})
+
+
 def relate(b,steps,*,complete_one=False,single_contract=None):
     def unique(items):
         out=[]
@@ -121,6 +130,10 @@ def relate(b,steps,*,complete_one=False,single_contract=None):
               surface.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}):
             structured[0]['observedTypingPractice']={'mode':'automated practice run','accuracy':'100%','mistakes':0}
             single_action=True
+        elif operation=='svg_series' and svg_series_witness_roles(roles,surface):
+            structured[0]['observedSVGSeries']={'beforeCount':surface['beforeCount'],'afterCount':surface['afterCount'],
+                                                'originalNameAndTrace':True,'persistenceProved':False}
+            single_action=True
     if ((complete_one and (count!=1 or (len(structured[0]['actions'])<2 and not single_action))) or
             (not complete_one and count<2) or any(not s['actions'] or not s['observedOutput'] for s in structured)):
         raise ValueError('Research cannot associate captured actions with a complete observed workflow')
@@ -145,7 +158,9 @@ def creative_premise(research,rows):
         single_metrics=actions==1 and kind=='native-text-metrics' and roles=={'words-label','characters-value','characters-label'}
         single_grid=actions==1 and grid_witness_roles(roles,s)
         single_typing=actions==1 and kind=='native-typing-completion' and s.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}
-        if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or (actions==1 and table_sort_roles(roles,s))):return None
+        single_series=actions==1 and svg_series_witness_roles(roles,s)
+        if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or single_series or
+                              (actions==1 and table_sort_roles(roles,s))):return None
         stories={
             'native-persisted-record':('native-local-record-created','Turn a thought into a real record.',
                 'The new title appears in its original workspace.',r'task|list|project|note|record'),
@@ -155,6 +170,8 @@ def creative_premise(research,rows):
                 'The new opening line appears in the original read-only slide beside its unchanged accent text.',r'document|edit|presentation|slide|preview'),
             'native-document-title-preview':('document-title-in-preview' ,'How will this page read?',
                 'The edited title appears in the original read-only preview beside the unchanged document.',r'document|edit|presentation|preview'),
+            'native-svg-series':('native-named-series-append','Add one track without moving the rest.',
+                'The new name and its trace appear on the original chart.',r'waveform|signal|trace|series|track|timing|chart|时序|信号'),
             'native-typing-completion':('original-practice-result' ,'From prompt to result.',
                 'An automated practice run reaches the original completion screen.',r'typing|practice|wpm|keyboard'),
             'native-table-sort':('sort-real-table','Find the order in this table.',
