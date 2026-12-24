@@ -39,7 +39,22 @@ def pin_selection(choice):
         left=deadline-time.monotonic()
         if left<=.05:raise TimeoutError('official_git_refs_deadline')
         return endpoint(url,timeout=min(10,left))
-    try:return refs.resolve(choice,acquire)
+    def fallback():
+        from backend.git_ref_transport import probe
+        return probe(choice,deadline)
+    try:
+        try:return refs.resolve(choice,acquire)
+        except error.HTTPError as exc:
+            if exc.code not in (500,502,503,504) or choice.kind not in ('default','branch'):raise
+            exc.close()
+            return fallback()
+        except (error.URLError,TimeoutError) as exc:
+            if choice.kind not in ('default','branch'):raise
+            if isinstance(exc,error.URLError):
+                import socket,ssl
+                why=exc.reason
+                if isinstance(why,ssl.SSLError) or not isinstance(why,(TimeoutError,ConnectionError,socket.gaierror)):raise
+            return fallback()
     except refs.Refused as exc:raise GateError('pin',str(exc)) from None
 
 def download(repo,rev,*,acquisition=None):
@@ -126,7 +141,7 @@ def history():
             d=read(secure(reports_root(),f.name),100000)
             if d.get('id')==f.stem:
                 overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
-                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
+                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','pinTransport','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
@@ -164,7 +179,9 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         if checked>600:break
         try:previous=read(secure(reports_root(),candidate.name),120000)
         except (OSError,ValueError):continue
-        if previous.get('sourceClass')=='public-github' and str(previous.get('repo','')).casefold()==repo.casefold():
+        prior_public=(previous.get('sourceClass')=='public-github' or
+                      previous.get('sourceClass') is None and previous.get('sourceRefKind') in ('default','branch','tree-branch','commit'))
+        if prior_public and str(previous.get('repo','')).casefold()==repo.casefold():
             seen=previous.get('id');break
     doc.update(firstPass=not(prior or seen or checked>600),blindQualification='separate_preregistered_ledger_only',runClass='known_repository_new_execution' if seen or prior else 'new_to_local_history' if checked<=600 else 'local_history_incomplete')
     if seen:doc['priorLocalRun']=seen
@@ -210,6 +227,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
             if prior.get('sourceRefKind') in ('default','branch','tree-branch','commit'):
                 doc['sourceRefKind']=prior['sourceRefKind']
             else:doc['sourceRefKind']='commit'
+            if prior.get('pinTransport') in ('github-rest-api','github-anonymous-git-ref'):doc['pinTransport']=prior['pinTransport']
             for key in ('sourceBranch','requestedBranch'):
                 if refs.valid_branch(prior.get(key)):doc[key]=prior[key]
         update(stage)
@@ -232,6 +250,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                 pinned=attempt('pin',lambda:pin_selection(choice))
                 rev=pinned.revision
                 if pinned.branch:doc['sourceBranch']=pinned.branch
+                doc['pinTransport']=pinned.reference_transport or 'github-rest-api'
             stage='download';update(stage,revision=rev)
             acquisition={}
             try:archive,h,n,zurl=download(repo,rev,acquisition=acquisition)

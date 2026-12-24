@@ -26,7 +26,7 @@ _MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/_
           'pydantic/__init__.py','dotenv/__init__.py','playwright/driver/node.exe','playwright/driver/package/cli.js')
 _FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
 _HOST_SOURCES=('backend/api.py','backend/github_trial.py','backend/github_snapshot_transfer.py','backend/github_reference.py',
-               'backend/diagnosis_context.py','backend/runtime_evidence.py','tools/preview_contract.py',
+               'backend/diagnosis_context.py','backend/runtime_evidence.py','backend/git_ref_transport.py','tools/preview_contract.py',
                'backend/automatic_recovery.py','backend/fallback_assets.py','backend/editorial_render.py',
                'frontend/review.html','frontend/reel-ui.js')
 _RECIPE_SOURCE='backend/product_campaign.py'

@@ -25,6 +25,7 @@ class Selection:
     revision: str | None = None
     branch: str | None = None
     kind: str = "default"
+    reference_transport: str | None = None
 
 
 def valid_branch(value):
