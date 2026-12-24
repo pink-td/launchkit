@@ -412,6 +412,8 @@ function automaticProgress(item){
  if(a==='candidate')return '源流程未通过，已有独立的作者发布包实拍候选';
  if(p==='candidate')return '完整流程未验证，已保留单项动作证据';
  if(m==='candidate')return '主流程未通过，已有备用静音资料片';
+ if(m==='preserving-material')return '主流程未通过；正在保留授权截图与署名';
+ if(m==='material')return '主流程未通过；已保存授权原始画面的审阅图';
  if(m==='no-material')return '主流程未通过；自动兜底未找到足够授权素材';
  if(m==='unavailable')return '主流程未通过；自动兜底未产出可核验资料片';
  return '';
@@ -714,6 +716,15 @@ function automaticRecoveryDetails(row,item){
   const p=proofLine('备用资料片：来自这个提交的授权界面截图，静音，未验证真实操作。');
   p.append(document.createTextNode(' '), link('观看资料片',base+'film.mp4'),document.createTextNode(' · '),link('查看出处、署名和授权',base+'review.json'));
   row.append(p);
+ }else if(media.status==='material'&&media.diagnosis===item.id&&media.nativeResultVerified===false&&
+           media.publicationReviewRequired===true&&/^[a-f0-9]{64}$/.test(media.posterSha256||'')){
+  const base='/diagnosis/'+item.id+'/material/';
+  const p=proofLine('已保存一张有明确授权的项目截图与来源。它只是备选素材，不是影片或实机验证。');
+  p.append(document.createTextNode(' '),link('查看授权截图',base+'poster.jpg'),
+           document.createTextNode(' · '),link('查看来源与署名',base+'review.json'));
+  row.append(p);
+ }else if(media.status==='preserving-material'){
+  row.append(proofLine('正在保存可复核的授权截图与来源。'));
  }else if(media.status==='no-material'||media.status==='unavailable'){
   const count=Number.isSafeInteger(media.acceptedCount)?media.acceptedCount:null;
   const withheld=Number.isSafeInteger(media.withheldUnclearScope)&&media.withheldUnclearScope>0?'另有 '+media.withheldUnclearScope+' 张潜在界面图因授权范围不明未采用。':'';

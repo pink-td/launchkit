@@ -27,3 +27,17 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(result["createdListeningService"])
         bad=C.outcome({"id":did,"status":"candidate","filmPass":True,"nativeCandidate":"../../elsewhere"})
         self.assertEqual(bad["kind"],"no-film")
+
+    def test_cli_reports_only_the_same_task_licensed_still_without_video(self):
+        did="diag-"+"b"*18
+        base={"id":did,"status":"failed","stage":"build","filmPass":False}
+        still={"status":"material","diagnosis":did,"posterSha256":"c"*64,
+               "nativeResultVerified":False,"publicationReviewRequired":True}
+        report=lambda p:C.outcome({**base,"automaticRecovery":{"editorial":p}})
+        result=report(still)
+        self.assertEqual(result["kind"],"licensed-documentation-still")
+        self.assertEqual(result["still"],f"workbench/editorial-material/{did}/poster.jpg")
+        self.assertNotIn("video",result)
+        self.assertEqual(result["status"],"failed")
+        for fields in ({"diagnosis":"diag-"+"0"*18},{"posterSha256":"../elsewhere"},{"nativeResultVerified":True}):
+            self.assertEqual(report({**still,**fields})["kind"],"no-film")

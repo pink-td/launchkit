@@ -266,6 +266,26 @@ def documentary_fallback_media(did:str,name:str):
                         headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 
+@app.get('/diagnosis/{did}/material/{name}')
+def editorial_material_media(did:str,name:str):
+    from backend.editorial_material import MaterialBlocked, media_path
+    try:
+        p=media_path(did,name)
+        summary=github_diagnosis.read(github_diagnosis.secure(DATA,'diagnoses',did+'.json'),250000)
+        child=(summary.get('automaticRecovery') or {}).get('editorial') or {}
+        manifest=github_diagnosis.read(media_path(did,'review.json'),32768)
+        if (summary.get('id')!=did or summary.get('sourceClass')!='public-github' or
+                summary.get('status') not in ('failed','partial') or summary.get('filmPass') is not False or
+                child.get('status')!='material' or child.get('diagnosis')!=did or
+                child.get('nativeResultVerified') is not False or child.get('publicationReviewRequired') is not True or
+                child.get('posterSha256')!=manifest.get('posterSha256') or
+                any(summary.get(k)!=manifest.get(k) for k in ('repo','revision','archiveSha256'))):
+            return error('Not found',404)
+    except (MaterialBlocked,OSError,ValueError,TypeError,KeyError,AttributeError):return error('Not found',404)
+    return FileResponse(p,media_type='image/jpeg' if name=='poster.jpg' else 'application/json',
+                        headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+
 @app.get('/diagnosis/{did}/partial-action/{name}')
 def partial_action_media(did:str,name:str):
     from backend.partial_native_preview import PartialBlocked, media_path

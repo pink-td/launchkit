@@ -64,15 +64,52 @@ class RecoveryTest(unittest.TestCase):
             m["author"].assert_not_called()
             m["discover"].assert_not_called()
 
-    def test_result_stage_skips_author_and_single_image_skips_encoder(self):
+    def material(self, **updates):
+        return {**dict(schema="launchkit.editorial-material/v1",status="licensed_still",did=DID,
+                      repo=SRC["repo"],revision=REV,archiveSha256=SHA,posterSha256="a"*64,
+                      filmPass=False,nativeProof=False,releaseApproved=False,commerciallyApproved=False,
+                      publicationReviewRequired=True),**updates}
+
+    def test_result_stage_preserves_one_licensed_still_without_invoking_encoder(self):
         doc={**SRC,"stage":"result"}
         found=SimpleNamespace(receipt={"reason":"licensed_images_found"}, assets=(1,))
-        result,m=self.raw(doc,discover=Mock(return_value=found))
-        self.assertEqual(result["editorial"]["status"],"no-material")
+        p=Mock(return_value=self.material())
+        result,m=self.raw(doc,discover=Mock(return_value=found), material_publisher=p)
+        self.assertEqual(result["editorial"]["status"],"material")
         self.assertEqual(result["editorial"]["acceptedCount"],1)
+        self.assertEqual(result["editorial"]["format"],"licensed_documentation_still")
+        self.assertFalse(result["editorial"]["nativeResultVerified"])
         m["discover"].assert_called_once_with(Path("source.zip"),repo=doc["repo"],revision=REV,archive_sha256=SHA)
+        p.assert_called_once_with(found,did=DID)
         m["author"].assert_not_called()
         m["renderer"].assert_not_called()
+
+    def test_no_explicit_rights_never_publishes_a_still(self):
+        found=SimpleNamespace(receipt={"reason":"no_explicitly_licensed_documentary_image",
+                                      "potentialRasterWithoutScopedDeclaration":2},assets=())
+        p=Mock()
+        outcome,m=self.raw(discover=Mock(return_value=found),material_publisher=p)
+        self.assertEqual(outcome["editorial"]["status"],"no-material")
+        self.assertEqual(outcome["editorial"]["withheldUnclearScope"],2)
+        m["renderer"].assert_not_called()
+        p.assert_not_called()
+
+    def test_duplicate_views_preserves_only_the_licensed_still_and_other_failures_dont_fallback(self):
+        from backend.editorial_render import EditorialBlocked
+        for code,status in (("editorial_needs_two_distinct_licensed_views","material"),(
+                              "editorial_original_raster_mismatch","unavailable")):
+            with self.subTest(code=code):
+                p=Mock(return_value=self.material())
+                result,_=self.raw(renderer=Mock(side_effect=EditorialBlocked(code)),material_publisher=p)
+                self.assertEqual(result["editorial"]["status"],status)
+                self.assertEqual(p.call_count,int(status=="material"))
+
+    def test_material_requires_same_task_sha_and_negative_claims(self):
+        found=SimpleNamespace(receipt={"reason":"licensed_images_found"}, assets=(1,))
+        for mutation in ({"revision":"e"*40},{"did":CHILD},{"nativeProof":True},{"publicationReviewRequired":False}):
+            with self.subTest(mutation=mutation):
+                outcome,_=self.raw(discover=Mock(return_value=found),material_publisher=Mock(return_value=self.material(**mutation)))
+                self.assertEqual(outcome["editorial"]["status"],"unavailable")
 
     def test_partial_verified_action_has_precedence_and_does_not_mark_full_film(self):
         doc={**SRC,"stage":"capture","singleActionVerified":True,"receiptSha256":"5"*64}

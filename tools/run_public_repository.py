@@ -15,6 +15,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PORT=44328
 TASK=re.compile(r"diag-[a-f0-9]{18}")
 FILM=re.compile(r"[a-f0-9]{16}")
+DIGEST=re.compile(r"[a-f0-9]{64}")
 MAX_STATUS=2*1024*1024
 
 
@@ -98,6 +99,15 @@ def outcome(d):
                 result.update(kind=kind,video=prefix+"film.mp4",movieReceipt=prefix+"review.json")
                 return result
         result["automaticRecovery"]=auto
+        still=auto.get("editorial")
+        if (isinstance(still,dict) and d.get("status") in ("failed","partial") and d.get("filmPass") is False
+            and still.get("status")=="material" and still.get("diagnosis")==did
+            and still.get("nativeResultVerified") is False and still.get("publicationReviewRequired") is True
+            and _key(still,"posterSha256",DIGEST)):
+            prefix=f"workbench/editorial-material/{did}/"
+            result.update(kind="licensed-documentation-still",still=prefix+"poster.jpg",
+                          materialReceipt=prefix+"review.json")
+            return result
     result["kind"]="no-film"
     return result
 

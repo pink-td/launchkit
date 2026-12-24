@@ -85,6 +85,19 @@ test('history distinguishes old navigation, observed-only, and verified v2',()=>
  assert.doesNotMatch(card({...ready,selectedEntry:'other.html'}).textContent,/已验证同一归档/);
 });
 
+test('one authorized view opens only a still and its rights receipt',()=>{
+ const material={status:'material',diagnosis:base.id,posterSha256:'a'.repeat(64),
+     nativeResultVerified:false,publicationReviewRequired:true};
+ const item={...base,automaticRecovery:{...rec,editorial:material}};
+ const n=card(item);
+ assert.match(n.textContent,/不是影片或实机验证/);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/material/poster.jpg')).length,1);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/material/review.json')).length,1);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('.mp4')).length,0);
+ const unrelated=card({...base,automaticRecovery:{...rec,editorial:{...material,diagnosis:'diag-'+'9'.repeat(18)}}});
+ assert.equal(all(unrelated,x=>x.tag==='a'&&x.href.includes('/material/')).length,0);
+});
+
 test('primary status stays failed while fallback is checked or runs out of material',async()=>{
  const c={...base,automaticRecovery:{...rec,editorial:{status:'checking'}}};
  state={features:{},history:[],task:{busy:true,current:c}};await ctx.pollDiag();

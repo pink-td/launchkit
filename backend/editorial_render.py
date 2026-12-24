@@ -77,7 +77,9 @@ def _package(did):
     return E.secure(DATA, "editorial-fallback", did)
 
 
-def _draft(discovery):
+def _draft(discovery, *, min_assets=2):
+    if type(min_assets) is not int or min_assets not in (1, 2):
+        raise EditorialBlocked("editorial_invalid_minimum_views")
     receipt = getattr(discovery, "receipt", None)
     assets = getattr(discovery, "assets", None)
     if not (
@@ -95,7 +97,7 @@ def _draft(discovery):
         raise EditorialBlocked("editorial_no_licensed_material")
     details = receipt.get("assets")
     if not (isinstance(details, list) and isinstance(assets, tuple)
-            and 2 <= len(assets) == len(details) <= 8):
+            and min_assets <= len(assets) == len(details) <= 8):
         raise EditorialBlocked("editorial_needs_two_distinct_licensed_views")
     result = []
     paths, digests = set(), set()

@@ -43,7 +43,24 @@ def _identity(child, original):
         child.get("filmPass") is False)
 
 
-def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None, partial_renderer=None):
+def _preserved_material(found, src, *, publisher, accepted, film_reason):
+    if publisher is None:
+        from backend.editorial_material import publish as publisher
+    m=publisher(found,did=src["id"])
+    if (not isinstance(m,dict) or m.get("schema")!="launchkit.editorial-material/v1"
+        or m.get("status")!="licensed_still" or m.get("did")!=src["id"]
+        or any(m.get(k)!=src[k] for k in ("repo","revision","archiveSha256"))
+        or any(m.get(k) is not False for k in ("filmPass","nativeProof","releaseApproved","commerciallyApproved"))
+        or m.get("publicationReviewRequired") is not True or
+        not HEX64.fullmatch(str(m.get("posterSha256","")))):
+        raise ValueError("editorial_material_receipt_invalid")
+    return {"status":"material","diagnosis":src["id"],"posterSha256":m["posterSha256"],
+            "acceptedCount":accepted,"format":"licensed_documentation_still","reason":film_reason,
+            "nativeResultVerified":False,"publicationReviewRequired":True}
+
+
+def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None, partial_renderer=None,
+        material_publisher=None):
     """Receive an unchanged terminal diagnosis; publish bounded progress snapshots.
 
     Adapters are trusted components, not language/model plans from ZIP data.
@@ -103,22 +120,39 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
     try:
         if discover is None:
             from backend.fallback_assets import discover
-        if renderer is None:
-            from backend.editorial_render import render as renderer
         found=discover(archive,repo=src["repo"],revision=src["revision"],archive_sha256=src["archiveSha256"])
         receipt=found.receipt
         # Source hash is verified by the asset reader. Avoid passing injected
         # arbitrary reasons, paths or credits into the primary diagnosis.
-        if len(found.assets)<2:
+        accepted=len(found.assets)
+        if not accepted:
             missing=receipt.get("potentialRasterWithoutScopedDeclaration")
-            result["editorial"]={"status":"no-material","acceptedCount":len(found.assets),
+            result["editorial"]={"status":"no-material","acceptedCount":0,
                                   "withheldUnclearScope":missing if type(missing) is int and 0<=missing<=20000 else None,
-                                  "reason":("fewer_than_two_licensed_project_images" if found.assets else
-                                            _reason(receipt.get("reason"),"no_licensed_project_images"))}
+                                  "reason":_reason(receipt.get("reason"),"no_licensed_project_images")}
             tell();return result
-        result["editorial"]={"status":"rendering","acceptedCount":len(found.assets)}
+        if accepted==1:
+            result["editorial"]={"status":"preserving-material","acceptedCount":accepted}
+            tell()
+            result["editorial"]=_preserved_material(found,src,publisher=material_publisher,accepted=accepted,
+                                                   film_reason="fewer_than_two_licensed_project_images")
+            tell();return result
+        if renderer is None:
+            from backend.editorial_render import render as renderer
+        from backend.editorial_render import EditorialBlocked
+        result["editorial"]={"status":"rendering","acceptedCount":accepted}
         tell()
-        art=renderer(found,did=src["id"])
+        try:
+            art=renderer(found,did=src["id"])
+        except EditorialBlocked as exc:
+            # Don't discard independently cleared material when there isn't
+            # a second distinct view or when only the local encoder is missing.
+            if exc.code not in ("editorial_needs_two_distinct_licensed_views","editorial_local_encoder_missing"):
+                raise
+            result["editorial"]={"status":"preserving-material","acceptedCount":accepted}
+            tell()
+            result["editorial"]=_preserved_material(found,src,publisher=material_publisher,accepted=accepted,film_reason=exc.code)
+            tell();return result
         if (not isinstance(art,dict) or art.get("schema")!="launchkit.editorial-fallback.v1" or
             art.get("status")!="documentary_candidate" or art.get("did")!=src["id"] or
             any(art.get(k)!=src[k] for k in ("repo","revision","archiveSha256")) or
