@@ -2,14 +2,14 @@
 Network acquisition never receives cookies, credentials, redirects or private hosts.
 Untrusted code is not installed, imported or executed as a host command."""
 from __future__ import annotations
-import hashlib, json, os, re, secrets, shutil, subprocess, sys, tempfile, time
+import json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
 from urllib import error, request
 from urllib.parse import urlsplit
 from backend.core import ROOT,DATA,save,utc
-from backend.evidence_reel import secure,read,sha,MIN_FREE
+from backend.evidence_reel import secure,read,sha
+from backend.github_snapshot_transfer import MAX_ZIP, TOTAL_SECONDS, Refused, exact_url
 
-MAX_ZIP=12*1024*1024
 from tools.media_workspace import media_headroom,enough_for
 from tools.job_storage import archive_dir,archive_path,job_dir,is_separate
 class GateError(ValueError):
@@ -47,41 +47,63 @@ def latest(repo):
     except (IndexError,KeyError,TypeError,ValueError):raise GateError('pin','default_revision_unavailable') from None
     if not isinstance(ref,str) or not re.fullmatch('[0-9a-f]{40}',ref):raise GateError('pin','invalid_commit_digest')
     return ref
-def download(repo,rev):
-    try:enough_for(ROOT,media_headroom())
+def download(repo,rev,*,acquisition=None):
+    audit=acquisition if acquisition is not None else {}
+    audit.update(deadlineSeconds=TOTAL_SECONDS,maxAttempts=2,partialBytesReused=False,outcomes=[])
+    try:enough_for(ROOT,media_headroom()+65536)
     except (ValueError,OSError):raise GateError('download','disk_reserve_for_snapshot_and_browser') from None
     folder=archive_dir(new=True);folder.mkdir(exist_ok=True,parents=True)
-    trial_limit=0 if is_separate(folder) else media_headroom()
-    def capacity(n):
-        try:enough_for(folder,trial_limit+n)
-        except (ValueError,OSError):raise GateError('download','disk_reserve_for_snapshot_and_browser') from None
-    capacity(65536)
     zurl='https://codeload.github.com/'+repo+'/zip/'+rev
-    part=secure(folder,'incoming-'+secrets.token_hex(12)+'.part');digest=hashlib.sha256();size=0;t=time.monotonic()
+    try:exact_url(zurl)
+    except Refused as exc:raise GateError('download',str(exc)) from None
+    part=secure(folder,'incoming-'+secrets.token_hex(12)+'.part')
+    if part.exists():raise GateError('download','snapshot_partial_path_not_new')
+    env={**os.environ,'PYTHONPATH':'','PYTHONDONTWRITEBYTECODE':'1','PYTHONUTF8':'1'}
     try:
-        with endpoint(zurl) as response,part.open('xb') as out:
-            hint=response.headers.get('Content-Length')
-            if hint and (not hint.isdigit() or int(hint)>MAX_ZIP):raise GateError('download','archive_exceeds_12_mib_budget')
-            if hint:capacity(int(hint))
-            while True:
-                if time.monotonic()-t>42:raise GateError('download','snapshot_download_timed_out')
-                block=response.read(65536)
-                if not block:break
-                size+=len(block)
-                if size>MAX_ZIP:raise GateError('download','archive_exceeds_12_mib_budget')
-                if size%1048576<65536:capacity(len(block))
-                digest.update(block);out.write(block)
-        with part.open('rb') as f:
-            if f.read(4)!=b'PK\x03\x04':raise GateError('download','not_a_zip_archive')
-        h=digest.hexdigest();dest=archive_path(h+'.zip',new=True)
+        # The child has a single budget spanning its connections, body reads and
+        # optional backoff. The wall-clock limit also stops a stuck socket/DNS.
+        try:
+            proc=subprocess.run([sys.executable,'-B','-S','-m','backend.github_snapshot_transfer',zurl,part.name],
+                                cwd=ROOT,env=env,timeout=TOTAL_SECONDS,stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except subprocess.TimeoutExpired:
+            audit.update(terminal='snapshot_download_timed_out',processDeadlineReached=True)
+            raise GateError('download','snapshot_download_timed_out') from None
+        try:
+            if len(proc.stdout)>4096:raise ValueError()
+            result=json.loads(proc.stdout)
+            if not isinstance(result,dict):raise ValueError()
+            outcomes=result.get('outcomes')
+            if not isinstance(outcomes,list) or len(outcomes)>2 or not all(
+                    isinstance(x,str) and re.fullmatch(r'[a-z0-9_]{3,90}',x) for x in outcomes):raise ValueError()
+            attempts=result.get('attemptCount')
+            if type(attempts) is not int or not 0<=attempts<=2 or result.get('ok') is True and attempts<1:raise ValueError()
+            audit.update(outcomes=outcomes,attemptCount=attempts,retryPerformed=attempts==2)
+            if proc.returncode or result.get('ok') is not True:
+                why=result.get('reason')
+                if not isinstance(why,str) or not re.fullmatch(r'[a-z0-9_]{3,90}',why):raise ValueError()
+                audit.update(terminal=why)
+                raise GateError('download',why)
+            h,n=result.get('digest'),result.get('byteCount')
+            if (not isinstance(h,str) or not re.fullmatch(r'[0-9a-f]{64}',h) or type(n) is not int or
+                    not 4<=n<=MAX_ZIP or not part.is_file() or part.resolve()!=part or
+                    part.stat().st_size!=n or sha(part)!=h):raise ValueError()
+        except GateError:raise
+        except (ValueError,TypeError,OSError):
+            audit.update(terminal='snapshot_transfer_worker_invalid_receipt')
+            raise GateError('download','snapshot_transfer_worker_invalid_receipt') from None
+        dest=archive_path(h+'.zip',new=True)
         if not dest.is_file():
             if not dest.is_relative_to(ROOT):raise GateError('download','read_only_snapshot_no_longer_available')
             try:os.link(part,dest)
             except FileExistsError:pass
         if sha(dest)!=h:raise GateError('download','existing_snapshot_mismatch')
-        return dest,h,size,zurl
+        audit.update(terminal='verified_complete_snapshot',archiveBytes=n)
+        return dest,h,n,zurl
     finally:
-        if part.exists():part.unlink()
+        # Only the randomly named plain partial owned by this exact call.
+        if part.is_file() and not part.is_symlink() and part.resolve()==part:part.unlink()
 
 def reports_root():
     f=secure(DATA,'diagnoses');f.mkdir(exist_ok=True);return f
@@ -152,6 +174,12 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         doc.update(recoveryMode='author-browser-release',firstPass=False,runClass='author-browser-release')
     stage='pin'
     try:
+        if prior and prior.get('repo')==repo and prior.get('revision') is not None:
+            fixed=prior['revision']
+            if not isinstance(fixed,str) or not re.fullmatch(r'[0-9a-f]{40}',fixed) or (rev is not None and rev!=fixed):
+                raise GateError('input','pinned_retry_revision_is_invalid')
+            rev=fixed
+            doc['revision']=fixed
         update(stage)
         if prior and prior.get('repo')==repo and prior.get('revision') and prior.get('archiveSha256'):
             rev=prior['revision'];h=prior['archiveSha256'];zurl=prior.get('officialSource','')
@@ -169,7 +197,10 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                         if n:raise
                         update(stage,reason='retrying_transient_official_connection',acquisitionRetries=1);time.sleep(.65)
             rev=rev or attempt('pin',lambda:latest(repo));stage='download';update(stage,revision=rev)
-            archive,h,n,zurl=attempt(stage,lambda:download(repo,rev))
+            acquisition={}
+            try:archive,h,n,zurl=download(repo,rev,acquisition=acquisition)
+            finally:
+                if acquisition:doc['snapshotAcquisition']=acquisition
         source_archive=archive
         lineage=None
         if author_release:
@@ -263,6 +294,9 @@ def recovery(doc):
     if doc.get('capturedSteps')==1 and doc.get('singleActionVerified'):
         missing='已保留第一段真实动作；还缺同一产品对象的第二个可复验状态，不把现有一镜当作整片。'
         action='在同一任务补拍时复用归档与首个已验证动作，并保留上一轮录像。可补充本地录屏参与人工核对。'
+    if stage=='download' and not doc.get('archiveSha256') and re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or '')):
+        missing='提交已固定，尚未收到完整快照。没有启动或运行应用。'
+        action='恢复会重新获取同一提交，不换到最新分支，也不会续用不完整文件。'
     shape=(doc.get('understanding') or {}).get('runtimeReadiness') or {}
     if stage in ('build','startup') and shape.get('suggestedWhenBlocked'):action+=' '+shape['suggestedWhenBlocked']
     if stage=='release':
