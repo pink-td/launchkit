@@ -72,6 +72,7 @@ class RecoveryHttpTest(unittest.TestCase):
                 id=start.json()["id"]
                 for _ in range(180):
                     listing=c.get("/api/diagnosis/status").json()
+                    self.assertTrue(listing["features"]["editorialMaterialStill"])
                     if not listing["task"]["busy"]:break
                     time.sleep(.12)
                 self.assertFalse(listing["task"]["busy"])

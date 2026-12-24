@@ -207,7 +207,7 @@ def quality_summary():
 def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
-    return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True},history=[local_checkpoint.project(row,task) for row in history])
+    return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True,'editorialMaterialStill':True},history=[local_checkpoint.project(row,task) for row in history])
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
     try:

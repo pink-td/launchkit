@@ -720,8 +720,12 @@ function automaticRecoveryDetails(row,item){
            media.publicationReviewRequired===true&&/^[a-f0-9]{64}$/.test(media.posterSha256||'')){
   const base='/diagnosis/'+item.id+'/material/';
   const p=proofLine('已保存一张有明确授权的项目截图与来源。它只是备选素材，不是影片或实机验证。');
-  p.append(document.createTextNode(' '),link('查看授权截图',base+'poster.jpg'),
-           document.createTextNode(' · '),link('查看来源与署名',base+'review.json'));
+  if(diagMaterialReady){
+   p.append(document.createTextNode(' '),link('查看授权截图',base+'poster.jpg'),
+            document.createTextNode(' · '),link('查看来源与署名',base+'review.json'));
+  }else{
+   p.append(document.createTextNode(' 当前运行版本尚不能从页面打开这张图。'));
+  }
   row.append(p);
  }else if(media.status==='preserving-material'){
   row.append(proofLine('正在保存可复核的授权截图与来源。'));
@@ -815,7 +819,7 @@ function renderDiagnosisHistory(){
  }
 }
 
-let diagTimer,lastScreened='',diagSeen=false,githubBranchReady=false;
+let diagTimer,lastScreened='',diagSeen=false,githubBranchReady=false,diagMaterialReady=false;
 function sourceBranchLabel(item){
  const branch=typeof item?.sourceBranch==='string'?shortText(item.sourceBranch,120):'';
  const requested=typeof item?.requestedBranch==='string'?shortText(item.requestedBranch,120):'';
@@ -837,6 +841,7 @@ function diagnosisRequest(){
 el('jobHistoryJump').addEventListener('click',()=>{el('jobHistory').open=true});
 async function pollDiag(){try{const ans=await fetch('/api/diagnosis/status',{cache:'no-store'});if(!ans.ok)throw Error('读取失败');const s=await ans.json();
  setBranchCapability(s.features?.githubBranchSelection===true);
+ diagMaterialReady=s.features?.editorialMaterialStill===true;
   const c=s.task.current;el('diagnose').disabled=!!s.task.busy;
   const recovery=automaticProgress(c);
   const progressing=['working','queued','running'].includes(c?.status);

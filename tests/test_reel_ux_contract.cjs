@@ -29,7 +29,7 @@ const ctx=vm.createContext({document,fetch:async(route)=>{
  isFixtureDiagnosis:()=>false,showFixtureHistory:false,
  explain:x=>x||'',researchCard:()=>new Node('research'),failureDisclosure:()=>null,
  recoveryEntries(){},setBranchCapability(){},sourceBranchLabel(){return '';},
- renderDiagnosisHistory(){},refresh(){},diagSeen:false,lastScreened:'',diagnosisHistory:[],diagTimer:null,
+ renderDiagnosisHistory(){},refresh(){},diagSeen:false,lastScreened:'',diagnosisHistory:[],diagTimer:null,diagMaterialReady:false,
  link:(text,href)=>{assert.match(href,/^\/(?!\/)/);const n=new Node('a');n.textContent=text;n.href=href;return n;}});
 const body=[
  section('function addFootageTools(','function exactDiagnosis('),
@@ -85,10 +85,15 @@ test('history distinguishes old navigation, observed-only, and verified v2',()=>
  assert.doesNotMatch(card({...ready,selectedEntry:'other.html'}).textContent,/已验证同一归档/);
 });
 
-test('one authorized view opens only a still and its rights receipt',()=>{
+test('one authorized view opens only a still and its rights receipt after the endpoint is ready',async()=>{
  const material={status:'material',diagnosis:base.id,posterSha256:'a'.repeat(64),
      nativeResultVerified:false,publicationReviewRequired:true};
  const item={...base,automaticRecovery:{...rec,editorial:material}};
+ state={features:{},history:[item],task:{busy:false,current:item}};await ctx.pollDiag();
+ const old=card(item);
+ assert.match(old.textContent,/尚不能从页面打开/);
+ assert.equal(all(old,x=>x.tag==='a'&&x.href.includes('/material/')).length,0);
+ state.features.editorialMaterialStill=true;await ctx.pollDiag();
  const n=card(item);
  assert.match(n.textContent,/不是影片或实机验证/);
  assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/material/poster.jpg')).length,1);
