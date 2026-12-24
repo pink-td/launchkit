@@ -11,7 +11,7 @@ SCHEMA = "launchkit.single_outcome_story/v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _NUM = re.compile(r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?\Z")
 _TIME_EPS = 0.000003
-_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid", "native-table-sort"))
+_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid", "native-table-sort", "native-typing-completion"))
 _HEX = re.compile(r"#[0-9a-f]{6}\Z")
 _METRIC_LABELS = {
     "words": re.compile(r"(?:words?|word count|total words|number of words):?\Z",re.I),
@@ -66,6 +66,21 @@ def _native_id(x):
 
 def _terminal(surface, action):
     op=action["op"]; probe=action["probe"]; box=surface["resultROI"]
+    if surface["kind"]=="native-typing-completion":
+        from tools.native_typing_completion import OP,PROBE,SCOPE
+        h,m,p=(surface.get(k) for k in ("headingROI","mistakesROI","panelROI"))
+        heading=surface.get("heading")
+        if (op!=OP or probe!=PROBE or surface.get("probe")!=PROBE or surface.get("scope")!=SCOPE or
+                not isinstance(heading,str) or not 1<=len(heading)<=38 or
+                surface.get("literalText") is not True or surface.get("value")!="100%" or
+                surface.get("sameVisiblePromptCompleted") is not True or
+                surface.get("focusOnlyUnchanged") is not True or surface.get("syntheticPerformance") is not True or
+                type(surface.get("independentCompletionSessions")) is not int or surface["independentCompletionSessions"]!=2 or
+                not _same_roi(surface.get("accuracyROI"),box) or not all(_inside(p,r) for r in (box,h,m)) or
+                not (_disjoint(h,m) and _disjoint(h,box) and _disjoint(m,box))):
+            return None
+        return [dict(role="typing-native-completed",roi=list(h),literalText=True,value=heading),
+                dict(role="typing-native-zero-mistakes",roi=list(m),literalText=True,value="0")]
     if surface["kind"]=="native-palette":
         count=surface.get("count"); native=surface.get("observedNativeColors"); label=surface.get("labelROI")
         color=surface.get("colorROI"); swatches=surface.get("swatchWitnesses")

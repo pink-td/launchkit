@@ -117,6 +117,10 @@ def relate(b,steps,*,complete_one=False,single_contract=None):
         elif operation=='merge_grid_step' and grid_witness_roles(roles,surface):
             structured[0]['observedBoard']={k:surface[k] for k in ('probe','beforeGrid','afterGrid','newTile','mergeCount')}
             single_action=True
+        elif (operation=='typing_complete' and surface.get('kind')=='native-typing-completion' and
+              surface.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}):
+            structured[0]['observedTypingPractice']={'mode':'automated practice run','accuracy':'100%','mistakes':0}
+            single_action=True
     if ((complete_one and (count!=1 or (len(structured[0]['actions'])<2 and not single_action))) or
             (not complete_one and count<2) or any(not s['actions'] or not s['observedOutput'] for s in structured)):
         raise ValueError('Research cannot associate captured actions with a complete observed workflow')
@@ -140,8 +144,11 @@ def creative_premise(research,rows):
         single_palette=actions==1 and kind=='native-palette' and roles=={'palette-native-colors','palette-labels'}
         single_metrics=actions==1 and kind=='native-text-metrics' and roles=={'words-label','characters-value','characters-label'}
         single_grid=actions==1 and grid_witness_roles(roles,s)
-        if actions<2 and not (single_palette or single_metrics or single_grid or (actions==1 and table_sort_roles(roles,s))):return None
+        single_typing=actions==1 and kind=='native-typing-completion' and s.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}
+        if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or (actions==1 and table_sort_roles(roles,s))):return None
         stories={
+            'native-typing-completion':('original-practice-result','From prompt to result.',
+                'An automated practice run reaches the original completion screen.',r'typing|practice|wpm|keyboard'),
             'native-table-sort':('sort-real-table','Find the order in this table.',
                 'The same original rows fall into place by the selected numeric column.',r'table|sort|data|list'),
             'native-merge-grid':('move-native-grid','One move changes the board.',
