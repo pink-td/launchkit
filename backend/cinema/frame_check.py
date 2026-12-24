@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image,ImageFilter
 from backend.cinema.reel_render import W,H
 
-def capture_reference(work,clip,lens,row,frame,scene,*,identity=False,referenceSlot=None):
+def capture_reference(work,clip,lens,row,frame,scene,*,identity=False,referenceSlot=None,require_intact=False):
     position,(x,y,sw,sh)=lens
     src,idx=clip.get(position)
     roi=row['resultROI'];pw,ph=src.size
@@ -14,6 +14,8 @@ def capture_reference(work,clip,lens,row,frame,scene,*,identity=False,referenceS
     l=(pw*(cx-rw*.5)-x)*W/sw;t=(ph*(cy-rh*.5)-y)*H/sh
     right=(pw*(cx+rw*.5)-x)*W/sw;bottom=(ph*(cy+rh*.5)-y)*H/sh
     if right-l<24 or bottom-t<14:raise ValueError('Native outcome region too small in the final edit')
+    if require_intact and not (-1e-6<=l and -1e-6<=t and right<=W+1e-6 and bottom<=H+1e-6):
+        raise ValueError('The protected heading area left the encoded action view')
     l0=max(0,l);t0=max(0,t);r0=min(W,right);b0=min(H,bottom)
     if (r0-l0)*(b0-t0)/max(1,(right-l)*(bottom-t))<.92:raise ValueError('Native outcome cropped out of the final edit')
     L,T=max(0,math.floor(l0)-4),max(0,math.floor(t0)-4)

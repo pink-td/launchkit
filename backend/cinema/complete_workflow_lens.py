@@ -27,6 +27,34 @@ def full_state(row):
             (row.get("surface") or {}).get("kind")==row.get("resultKind"))
 
 
+def rich_heading_state(row):
+    s=row.get("surface") or {}
+    kind="native-rich-heading-preview"
+    return (row.get("proved") is True and row.get("resultKind")==s.get("kind")==kind and
+            s.get("editingActivationVerified") is True and s.get("originalStructureKept") is True and
+            s.get("viewerModeConfirmed") is True)
+
+
+def rich_heading_bounds(row):
+    if not rich_heading_state(row):return None
+    a=row.get("actions")
+    original=(a or [])[:3]
+    if (not isinstance(a,list) or len(a)!=3 or not all(isinstance(x,dict) for x in a) or
+            [x.get("op") for x in a]!=["click","fill","rich_heading_preview"] or
+            [x.get("setupOnly") for x in a]!=[True,True,False]):
+        raise ValueError("The original rich heading action sequence was not bound")
+    origin,field,preview=(_safe_roi(x.get("nativeControlROI")) for x in original)
+    result=_safe_roi(row.get("resultROI"))
+    fmt=_safe_roi((row.get("surface") or {}).get("contextROI"))
+    identity=_identity(row)
+    if (not all((origin,field,preview,result,fmt,identity)) or fmt!=identity or
+            preview!=_safe_roi(row.get("controlROI"))):
+        raise ValueError("Missing original heading, styled text, or mode controls")
+    subject=_union_roi(_union_roi(field,result),fmt)
+    scene=_union_roi(_union_roi(subject,origin),preview)
+    return subject,scene
+
+
 def _lane(src, required, lane):
     x,y,maxw,maxh=lane
     l,t,r,b=_bbox_px(required,src)
@@ -60,7 +88,7 @@ def _contrast(src, result, identity, witnesses):
 
 def scoped_action(clip,row,plan,pos,phase,*,matte=None,progress=0.,balance=0.):
     basis=_compatible(row,clip)
-    if (not basis or not full_state(row) or plan.get('sourceBinding')!=basis[0] or
+    if (not basis or not (full_state(row) or rich_heading_state(row)) or plan.get('sourceBinding')!=basis[0] or
             plan.get('sourceResultROI')!=basis[1]):
         raise ValueError('Unbound whole-workflow action view')
     img,_=clip.get(pos)
@@ -68,8 +96,13 @@ def scoped_action(clip,row,plan,pos,phase,*,matte=None,progress=0.,balance=0.):
     control=_control_roi(row,clip)
     if control is None and _safe_roi(row.get('control'))==_safe_roi(clip.row.get('control')):
         control=_safe_roi(row.get('control'))
-    required=_union_roi(basis[1],control)
-    crop,rect=_placement(img.size,required)
+    workspace=rich_heading_bounds(row)
+    if workspace and row.get("actions")!=clip.row.get("actions"):
+        raise ValueError("The original heading action points do not match the browser source")
+    required=workspace[1] if workspace else _union_roi(basis[1],control)
+    layout=_placement(img.size,required)
+    if not layout:raise ValueError("The editor cannot retain every original action and both heading lines")
+    crop,rect=layout
     bx,by,w,h=rect
     p=min(1.,max(0.,phase));f=p*p*(3.-2.*p)
     # Move the intact surface, not the cells or glyphs inside it.
@@ -424,7 +457,8 @@ def opening(clip,row,plan,u,product='',*,matte=None):
         raise ValueError('native original opening frame changed')
     control=plan.get('openingControlROI')
     progress=min(1.,max(0.,float(u)))
-    context=_union_roi(control,basis[1]) if full_state(row) else control
+    workspace=rich_heading_bounds(row)
+    context=workspace[1] if workspace else _union_roi(control,basis[1]) if full_state(row) else control
     crop,rect=_opening_placement(before.size,context,progress)
     layer=_record(before,0,row,fr,crop,rect,1.,control=control)
     sr,dr=_context(before,crop,rect,control)

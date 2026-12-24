@@ -289,6 +289,24 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     def frame(s,k,num):
         nonlocal poster
         visual=director.frame(s,k)
+        current=rows[s["row"]]
+        if s["role"] not in ("hook","end") and current.get("resultKind")=="native-rich-heading-preview":
+            from backend.cinema.complete_workflow_lens import rich_heading_bounds
+            from backend.cinema.frame_check import capture_reference
+            clock=s.get("actionClock") or {}
+            writes=[q["frame"] for q in (clock.get("nativeSetupCues") or ()) if q.get("op")=="fill"]
+            reveal=clock.get("revealFrame")
+            if len(writes)!=1 or type(reveal) is not int or not 0<=writes[0]<reveal<s["frames"]-1:
+                raise ValueError("Unverified native heading edit/preview timeline")
+            for key,at in (("type",writes[0]+1),("preview",reveal+1)):
+                if k==at:
+                    actual=rich_heading_bounds(current)
+                    if not actual:raise ValueError("Original heading scope missing at its action")
+                    ref=dict(current,resultROI=actual[0],resultKind="native-rich-heading-preserved-action-view",
+                             after="",resultIsLiteralText=False)
+                    q=capture_reference(work,clips[s["row"]],director.last_map,ref,frame_count,num,require_intact=True)
+                    q["verificationRole"]="rich-heading-complete-action-view-"+key
+                    native_checks.append(q)
         if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in (round(s['frames']*.78),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_reference
             native_checks.append(capture_reference(work,clips[s["row"]],director.last_map,rows[s["row"]],frame_count,num))

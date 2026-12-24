@@ -113,6 +113,41 @@ class Outcome(unittest.TestCase):
         changed['verifiedIdentityROI']=first
         self.assertIsNone(lens.select(changed,Clip(deepcopy(changed))))
 
+    def test_opposite_editor_controls_do_not_crop_the_original_two_heading_lines(self):
+        from backend.cinema.comparison_lens import _bbox_px
+        from backend.cinema.frame_check import capture_reference
+        kind="native-rich-heading-preview"
+        result=[.239,.44,.341,.115];fmt=[.33,.56,.505,.06]
+        control=[.961,.905,.062,.04]
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file="take.clip",hash="a"*64,
+            sourceFrames=[2,7],resultKind=kind,resultROI=result,controlROI=control,identityVerified=True,
+            verifiedIdentityROI=fmt,singleNativeWitnesses=[dict(role="native-preserved-heading-format",
+                roi=fmt,literalText=False,value="")],
+            surface=dict(kind=kind,contextROI=fmt,editingActivationVerified=True,originalStructureKept=True,
+                         viewerModeConfirmed=True),
+            actions=[dict(op="click",nativeControlROI=[.969,.96,.046,.04],setupOnly=True),
+                      dict(op="fill",nativeControlROI=[.31,.44,.48,.115],setupOnly=True),
+                      dict(op="rich_heading_preview",nativeControlROI=control,setupOnly=False)])
+        clip=Clip(deepcopy(row))
+        ImageDraw.Draw(clip.before).rectangle((24,79,102,96),fill=(245,110,98))
+        ImageDraw.Draw(clip.after).rectangle((25,80,126,96),fill=(25,51,72))
+        plan=lens.select(row,clip)
+        self.assertIsNotNone(plan)
+        subject,scene=lens.rich_heading_bounds(row)
+        self.assertGreater(scene[0]+scene[2]/2,.99)
+        self.assertLess(subject[0]-subject[2]/2,.09)
+        for pos in (0.,.5,1.):
+            image,view=lens.scoped_action(clip,row,plan,pos,pos)
+            l,t,r,b=_bbox_px(subject,clip.before.size);x,y,w,h=view
+            self.assertTrue(x<=l<r<x+w and y<t<b<y+h)
+            self.assertGreater(min((r-l)*1920/w,(b-t)*1080/h),110)  # Small 320px synthetic source.
+            self.assertEqual(image.size,(1920,1080))
+        altered=deepcopy(row);altered["actions"][0]["nativeControlROI"]=[.9,.8,.045,.040]
+        with self.assertRaises(ValueError):lens.scoped_action(clip,altered,plan,.5,.5)
+        with self.assertRaisesRegex(ValueError,"protected heading area"):
+            capture_reference(None,clip,(1.,(25.,0.,295.,200.)),
+                dict(row,resultROI=[.105,.50,.06,.18]),34,1,require_intact=True)
+
     def test_director_signoff_keeps_native_terminal_and_all_witnesses(self):
         from backend.cinema.native_lens import Director
         witness=[.76,.46,.12,.08]

@@ -277,6 +277,18 @@ def build(did,operator_key=None,*,recut_from=None):
                             c.get('literalText') is not w['literalText'] or c.get('visibleResult')!=w['value'] or
                             len(c.get('nativeSubregions') or [])!=expected_count for c in witnesses)):
                     raise Blocked('screening','single_workflow_complete_native_witness_missing')
+        if any(r.get("resultKind")=="native-rich-heading-preview" for r in rows):
+            from backend.cinema.complete_workflow_lens import rich_heading_bounds
+            if len(rows)!=1:raise Blocked("screening","ambiguous_native_heading_workflow")
+            actor=rows[0];native_area=rich_heading_bounds(actor)
+            action_rows=[c for c in checks if str(c.get("verificationRole","")).startswith("rich-heading-complete-action-view-")]
+            if (not native_area or len(action_rows)!=2 or
+                    {c["verificationRole"] for c in action_rows}!={"rich-heading-complete-action-view-type","rich-heading-complete-action-view-preview"} or
+                    len({c.get("frame") for c in action_rows})!=2 or
+                    any(tuple(c.get("sourceROI") or ())!=native_area[0] or c.get("sourceSha256")!=actor["hash"] or
+                        c.get("literalText") is not False or not actor["sourceFrames"][0]<=c.get("sourceIndex",-1)<=actor["sourceFrames"][1]
+                        for c in action_rows)):
+                raise Blocked("screening","rich_heading_action_must_keep_original_title_and_format")
         if any(r.get('resultKind')=='native-box-shadow' for r in rows) and not operator_key:
             linked=cut['director'].get('comparison') or {}
             baseline=[q for q in checks if q.get('verificationRole')=='shadow-native-original-baseline']

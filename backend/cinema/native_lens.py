@@ -160,8 +160,8 @@ class Director:
         full_plan=self.single_ending or self.multi_scope.get(idx)
         if full_plan and role not in ('hook','end') and s.get('actionClock'):
             from backend.cinema.action_clock import position
-            from backend.cinema.complete_workflow_lens import full_state, scoped_action
-            if full_state(r):
+            from backend.cinema.complete_workflow_lens import full_state, rich_heading_state, scoped_action
+            if full_state(r) or rich_heading_state(r):
                 clock=s['actionClock'];p=position(clock,k)
                 phase=(k-clock['actionFrame'])/max(1,clock['revealFrame']-clock['actionFrame'])
                 mix_native=clamp(phase,0.,1.)
