@@ -71,6 +71,39 @@ class SingleOutcome(unittest.TestCase):
             bad=copy.deepcopy(s);mutate(bad)
             self.assertIsNone(qualify(bad,c))
 
+    def test_named_container_allows_only_proved_overview_to_input_screen_reuse(self):
+        from tools.nested_record_proof import SCOPE
+        s,c=example()
+        v="Measure the display shelf";owner="0/1/0";h="e"*64
+        s.update(resultKind="native-persisted-record",visibleResult=v)
+        s["surface"]=dict(kind=s["resultKind"],scope=SCOPE,ownerKey=owner,titleHash=h,
+                          key="nested:"+owner+":"+h[:18],literalText=True,value=v,
+                          beforeSig="1"*64,afterSig="2"*64,beforeCount=0,afterCount=1,
+                          independentReplays=2,separateReopenWitnesses=2,nativeExactTitle=True,
+                          persistedAfterIndependentReopens=True,negativeNoCommit=True,syntheticTitle=True,
+                          nativeSingleListItem=True,resultROI=s["resultROI"])
+        s["proof"]["separateReopenWitnesses"]=2
+        shared=[.43,.34,.11,.04]
+        s["actions"]=[
+            dict(op="click",probe="",atSec=.18,nativeControlROI=shared,setupOnly=True,nativeViewPhase="original-collection-overview"),
+            dict(op="click",probe="",atSec=.35,nativeControlROI=[.51,.81,.22,.07],setupOnly=True,nativeViewPhase="native-new-container-dialog"),
+            dict(op="fill",probe=v,atSec=.59,nativeControlROI=shared,setupOnly=True,nativeViewPhase="verified-new-collection"),
+            dict(op="click",probe="",atSec=.9,nativeControlROI=s["control"],setupOnly=False,nativeViewPhase="verified-new-collection"),
+        ]
+        contract=qualify(s,c)
+        self.assertIsNotNone(contract)
+        self.assertTrue(matches_contract(s,c,contract))
+        for alter in (
+            lambda r:r["actions"][2].update(nativeViewPhase="original-collection-overview"),
+            lambda r:r["actions"][0].pop("nativeViewPhase"),
+            lambda r:r["actions"][1].update(nativeControlROI=shared),
+            lambda r:r["actions"][-1].update(nativeControlROI=shared),
+            lambda r:r["proof"].update(separateReopenWitnesses=1),
+            lambda r:r["surface"].update(scope="same-local-owner-record-reopened/v1"),
+        ):
+            q=copy.deepcopy(s);alter(q)
+            self.assertIsNone(qualify(q,c))
+
     def test_positive_and_bound_media(self):
         step, clip = example()
         contract = qualify(step, clip)

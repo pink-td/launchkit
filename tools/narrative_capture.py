@@ -503,7 +503,9 @@ def one_group(page, specs, negative=False, need_frames=True):
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
     record_execution=None;record_observations=[]
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
+    from tools.local_named_collection_flow import start as named_start,Unverified as NamedUnverified
+    nested=named_start(specs)
+    end_form_watch=gate.monitor_form_requests(page,nested is not None or any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -522,6 +524,10 @@ def one_group(page, specs, negative=False, need_frames=True):
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 surfaces[0]=dated_anchor["surface"]
                 if need_frames:frames.append(dated_anchor["frame"])
+            if nested:
+                if end_form_watch.pending():raise NamedUnverified("named_collection_attempted_service_or_navigation")
+                nested.step(page,i,row,(lambda:shot(page)) if need_frames else None)
+                if end_form_watch.pending():raise NamedUnverified("named_collection_attempted_service_or_navigation")
             act = time.monotonic();delivered=None
             if s["op"]=="record_create":
                 if len(specs)!=1:raise Stop("action","local_record_requires_one_modal_workflow")
@@ -653,7 +659,8 @@ def one_group(page, specs, negative=False, need_frames=True):
                 if 0<=x<x+w<=gate.W+.5 and 0<=y<y+h<=gate.H+.5:
                     hit=[(x+w*.5)/gate.W,(y+h*.5)/gate.H,w/gate.W,h/gate.H]
             actions.append({"op":s["op"],"label":s["label"],"probe":s["probe"],"at":act,
-                            "setupOnly":i!=len(specs)-1,"nativeControlROI":hit})
+                            "setupOnly":i!=len(specs)-1,"nativeControlROI":hit,
+                            **({"nativeViewPhase":nested.view_phase(i)} if nested else {})})
             if need_frames and i != len(specs) - 1:
                 frames.append(shot(page))
             action={"row":row,"op":s["op"],"value":s["probe"]}
@@ -668,14 +675,18 @@ def one_group(page, specs, negative=False, need_frames=True):
         now = gate.observed(page)
         surfaces.append(gate.surface_samples(page))
         if record_execution:record_observations.append(M.record_state(page,row,s["probe"]))
+        if nested:nested.snapshot(page)
         if need_frames:
             frames.append(shot(page))
         page.wait_for_timeout(1200 if temporal else 410)
         final = gate.observed(page)
         surfaces.append(gate.surface_samples(page))
         if record_execution:record_observations.append(M.record_state(page,row,s["probe"]))
+        if nested:nested.snapshot(page)
         if need_frames:
             frames.append(shot(page))
+    except NamedUnverified as exc:
+        raise Stop("action",str(exc)) from None
     except Error:
         raise Stop("action", "native_action_could_not_complete") from None
     finally:
@@ -687,7 +698,12 @@ def one_group(page, specs, negative=False, need_frames=True):
         try:gate.position_dated_camera(page,dated_anchor,return_to_form=True)
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     from tools.committed_sort_import_proof import identity as sort_example_identity
+    try:
+        nested_proof=nested.output(frames,negative) if nested else {}
+    except NamedUnverified as exc:
+        raise Stop("action",str(exc)) from None
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
+            **nested_proof,**({"_namedCollection":nested} if nested else {}),
             **({"recordExecution":record_execution,"recordObservations":record_observations,
                 "surfaceFrames":[frames[0],frames[-2],frames[-1]] if need_frames else None} if record_execution else {}),
             "begin": began, "end": time.monotonic(),"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"workspaceMarkup":workspace,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,
@@ -708,8 +724,10 @@ def shows(run, index, milestone):
     if not bound(surface):return False
     if surface.get('kind')=='native-persisted-record':
         from tools.persisted_record_proof import state_at
+        from tools.nested_record_proof import SCOPE as NAMED_SCOPE,state_at as named_state_at
         captured=run.get("recordObservations") or []
-        return len(captured)==3 and state_at(captured[index],surface)==surface.get("afterSig")
+        identify=named_state_at if surface.get("scope")==NAMED_SCOPE else state_at
+        return len(captured)==3 and identify(captured[index],surface)==surface.get("afterSig")
     if surface.get('kind')=='native-raster':
         from tools.raster_scene_proof import shows as raster_shows
         return raster_shows(run,index,surface)
@@ -948,7 +966,14 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                 if not mode:
                     candidates = controls(p)
                     candidate_form_routes=gate.native_form_plans(p,candidates)
-                    if sample.get("recordExecution"):
+                    if nested:=sample.pop("_namedCollection",None):
+                        from tools.local_named_collection_flow import Unverified as NamedUnverified
+                        try:
+                            sample["recordRetained"]=nested.retained(p,gate.monitor_form_requests,gate.observed)
+                        except NamedUnverified as exc:
+                            raise Stop("action",str(exc)) from None
+                        sample["retained"]=[];sample["alternate"]=None
+                    elif sample.get("recordExecution"):
                         from tools import modal_record_action as M
                         sample["recordRetained"]=M.retained(p,sample["plan"][0]["row"],sample["recordExecution"])
                         sample["retained"]=[];sample["alternate"]=None

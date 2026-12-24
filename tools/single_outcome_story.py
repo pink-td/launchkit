@@ -255,6 +255,12 @@ def retained_record_anchors(surface):
             dict(role="native-record-code",roi=list(code_roi),literalText=True,value=code)]
 
 
+def _named_view_sequence(actions):
+    phases=("original-collection-overview","native-new-container-dialog","verified-new-collection")
+    if len(actions) not in (4,5):return False
+    return [a.get("nativeViewPhase") for a in actions]==[phases[0]]+[phases[1]]*(len(actions)-3)+[phases[2]]*2
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
@@ -263,6 +269,23 @@ def _complete(surface, actions):
     if kind=="native-persisted-record":
         from tools.modal_record_action import OP,PROBE
         from tools.persisted_record_proof import SCOPE as RECORD_SCOPE
+        from tools.nested_record_proof import SCOPE as NAMED_SCOPE,PROBES as NAMED_PROBES
+        if surface.get("scope")==NAMED_SCOPE:
+            from tools.scene_route import SAFE_VALUES
+            owner,h,value=(surface.get(x) for x in ("ownerKey","titleHash","value"))
+            ops=[a["op"] for a in setup]
+            return (_named_view_sequence(actions) and
+                    all(surface.get(k) is True for k in ("nativeExactTitle","persistedAfterIndependentReopens","negativeNoCommit",
+                       "syntheticTitle","literalText","nativeSingleListItem")) and
+                    all(type(surface.get(k)) is int and surface[k]==2 for k in ("separateReopenWitnesses","independentReplays")) and
+                    type(surface.get("beforeCount")) is int and surface["beforeCount"]==0 and
+                    type(surface.get("afterCount")) is int and surface["afterCount"]==1 and
+                    isinstance(owner,str) and bool(re.fullmatch(r"[0-9]+(?:/[0-9]+){0,13}",owner)) and _sha(h) and
+                    surface.get("key")=="nested:"+owner+":"+h[:18] and value in NAMED_PROBES and
+                    (ops==["click","click","fill"] and used==["","",value] or
+                     ops==["click","fill","click","fill"] and used[0]==used[2]=="" and used[1] in SAFE_VALUES and used[3]==value) and
+                    op=="click" and probe=="" and
+                    all(_disjoint(surface["resultROI"],a["nativeControlROI"]) for a in actions[-2:]))
         count,want,slot=surface.get("beforeCount"),surface.get("afterCount"),surface.get("appendedSlot")
         return (surface.get("scope")==RECORD_SCOPE and
                 all(surface.get(k) is True for k in ("nativeExactTitle","persistedAfterIndependentReopens","negativeNoCommit","syntheticTitle","literalText")) and
@@ -401,6 +424,9 @@ def qualify(step, clip):
     if not isinstance(actions, list) or (len(actions)!=1 if single else not 2 <= len(actions) <= 5):
         return None
     rich_preview=surface["kind"]=="native-rich-heading-preview"
+    named_record=(surface["kind"]=="native-persisted-record" and
+                  surface.get("scope")=="same-named-container-record-reopened/v1")
+    named_views=named_record and all(isinstance(a,dict) for a in actions) and _named_view_sequence(actions)
     previous = begin
     boxes = []
     for i, a in enumerate(actions):
@@ -409,6 +435,10 @@ def qualify(step, clip):
                 not _finite(a.get("atSec")) or not previous < a["atSec"] <= main or
                 not _roi(a.get("nativeControlROI")) or any(_coincident(a["nativeControlROI"], b)
                     and not (rich_preview and i==2 and j==0 and _same_mode_anchor(a["nativeControlROI"],b))
+                    # The proved blank-container transition may put the new
+                    # input over the old overview button's former screen spot.
+                    # Reuse never extends to a second click or either submit.
+                    and not (named_views and j==0 and i==len(actions)-2 and a.get("op")=="fill" and actions[j].get("op")=="click")
                     for j,b in enumerate(boxes))):
             return None
         boxes.append(a["nativeControlROI"])
@@ -476,7 +506,8 @@ def qualify(step, clip):
         ])
     data = [
         contract, clip["sha256"], times, sources, clocks, step["surface"], step["resultROI"], visible,
-        [(a["op"], a["probe"], a["atSec"], a["nativeControlROI"]) for a in actions],
+        [(a["op"], a["probe"], a["atSec"], a["nativeControlROI"],a["nativeViewPhase"]) if named_record else
+         (a["op"], a["probe"], a["atSec"], a["nativeControlROI"]) for a in actions],
         step["proof"]["controlFrame"], step["proof"]["replayFrame"],
     ]
     try:

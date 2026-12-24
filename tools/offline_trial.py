@@ -656,6 +656,7 @@ def monitor_form_requests(page,enabled):
     def stop():
         if enabled:page.remove_listener("request",request)
         return bool(watched)
+    stop.pending=lambda:bool(watched)
     return stop
 
 
@@ -1556,6 +1557,10 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    from tools.local_named_collection_action import intent as named_collection_intent
+    if named_collection_intent(plan):
+        from tools.local_named_collection_flow import verify as verify_named_collection
+        return verify_named_collection(negative,one,two,plan)
     if any(s.get("op")=="record_create" for s in plan):
         if len(plan)!=1:return None,0
         from tools import modal_record_action as M,persisted_record_proof as P
@@ -2234,7 +2239,9 @@ def observe(browser, snapshot, entry, plan, mode):
                 cdp = None
         native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
         record_execution=None;record_observations=[]
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        from tools.local_named_collection_flow import start as named_start,Unverified as NamedUnverified
+        nested=named_start(plan)
+        end_form_watch=monitor_form_requests(page,nested is not None or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2307,6 +2314,13 @@ def observe(browser, snapshot, entry, plan, mode):
                 if c.get("collectionKey") or c.get("inventoryQuantity"):
                     live=authorize_inventory_step(page,live,p["op"],p["value"],c)
                 el = actual_locator(page,live)
+                if nested:
+                    def native_before_commit():
+                        snap()
+                        return frames[-1]
+                    if end_form_watch.pending():raise NamedUnverified("named_collection_attempted_service_or_navigation")
+                    nested.step(page,i,live,native_before_commit)
+                    if end_form_watch.pending():raise NamedUnverified("named_collection_attempted_service_or_navigation")
                 if p["op"]=="calendar_step" and p["value"]=="calendar:commit":
                     surface_states[0]=surface_samples(page)
                 if p["op"]=="dated_record":
@@ -2390,12 +2404,16 @@ def observe(browser, snapshot, entry, plan, mode):
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
+            if nested:nested.snapshot(page)
             snap()
             page.wait_for_timeout(1200 if temporal else 420)
             visible.append(observed(page))
             surface_states.append(surface_samples(page))
             if record_execution:record_observations.append(M.record_state(page,live,p["value"]))
+            if nested:nested.snapshot(page)
             snap()
+        except NamedUnverified as exc:
+            raise Rejection("action",str(exc)) from None
         except Error:
             raise Rejection("action", "input_not_executed") from None
         finally:
@@ -2407,15 +2425,23 @@ def observe(browser, snapshot, entry, plan, mode):
                     pass
         if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
         final_health = settled_preview(page)
+        nested_proof={}
+        try:
+            if nested:
+                nested_proof=nested.output(frames,mode=="control")
+                nested_proof["recordRetained"]=nested.retained(page,monitor_form_requests,observed) if mode!="control" else None
+        except NamedUnverified as exc:
+            raise Rejection("action",str(exc)) from None
         record_retained=M.retained(page,live,record_execution) if record_execution and mode!="control" else None
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
-        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution else []
-        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution else None
+        retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested else []
+        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested else None
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,
                 **({"recordExecution":record_execution,"recordObservations":record_observations,
                     "recordRetained":record_retained,"surfaceFrames":[frames[0],frames[-2],frames[-1]]} if record_execution else {}),
+                **nested_proof,
                 "workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
@@ -2646,11 +2672,17 @@ def handle_browser(args, out, snapshot, report):
                         update("action", "browser_session_interrupted")
                         attempt.update(reason="browser_session_interrupted")
                         continue
+                    from tools.local_named_collection_action import intent as known_named_intent
+                    named_intent=known_named_intent(plan)
                     check, pixels = verify(n, a, b, plan)
                     attempt.update(pixels=pixels, intercepted=[r["intercepted"] for r in (n, a, b)],
                                    errors=[r["errors"] for r in (n, a, b)])
                     if not check:
                         attempt.update(reason=rejection_after_replay(n,a,b) or "no_repeatable_visible_business_result")
+                        if named_intent:
+                            attempt["namedCollectionWitnesses"]=[
+                                dict(counts=[q.get("count") if isinstance(q,dict) else None for q in r.get("recordObservations",[])],
+                                     reopened=bool(r.get("recordRetained"))) for r in (n,a,b)]
                         if inventory_actions(plan):
                             attempt["knownSampleResultObservations"]=[
                                 [{"complete":q.get("complete") is True,"cards":len(q.get("cards",[]))}
