@@ -321,6 +321,24 @@ class Snapshot:
             page=self.virtual[entry][entry]
             h=ScriptRefs()
             h.feed(page.decode("utf8",errors="replace"))
+        if b"cdn.jsdelivr.net/npm/bootstrap" in page.lower():
+            from tools import reviewed_vendor_projection as R, locked_cdn_assets as C
+            folder=entry.rpartition("/")[0]
+            prefix=(folder+"/" if folder else "")+C.PREFIX+"/"
+            if any(p.startswith(prefix.casefold()) for p in self.reserved_collisions):return "cdn_reserved_archive_asset_collision"
+            if entry in self.build_receipts:return "cdn_reviewed_bootstrap_combined_projection_not_supported"
+            try:
+                reviewed=R.prepare(page,fetch=registry_fetch)
+                if reviewed:
+                    page,assets,proof=reviewed
+                    self.virtual[entry]={entry:page}
+                    self.generated[entry]={(folder+"/"+p).lstrip("/"):b for p,b in assets.items()}
+                    self.build_receipts[entry]={"mode":"committed-static-with-reviewed-vendor",
+                        "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,"reviewedBrowserVendor":proof}
+                    h=ScriptRefs()
+                    h.feed(page.decode("utf8"))
+            except C.Refuse as exc:return exc.code
+            except (OSError,ValueError,TypeError):return "cdn_reviewed_bootstrap_preflight_unavailable"
         if any(isinstance(s,str) and s.startswith("https://cdnjs.cloudflare.com/ajax/libs/") for s in h.refs):
             from tools import locked_cdn_assets as C
             from tools import locked_cdn_fetch

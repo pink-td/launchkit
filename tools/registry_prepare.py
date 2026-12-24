@@ -5,10 +5,11 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from tools.offline_trial import Snapshot,digest
 from tools.job_storage import allowed_archive
+from tools.reviewed_vendor_projection import possible as possible_reviewed
 
 def run(path,repo,rev,expected,selected=None):
     doc={"mode":"locked-browser-dependency-preflight","attempts":[],"npmRegistry":"registry.npmjs.org",
-         "pinnedClassicScriptSources":["api.cdnjs.com","cdnjs.cloudflare.com"],"sameBytesOfficialFallbackSources":["registry.npmjs.org","api.github.com","official cdnjs/packages mapping"],"ranRepositoryScripts":False}
+         "pinnedClassicScriptSources":["api.cdnjs.com","cdnjs.cloudflare.com"],"reviewedVendorProfiles":["reviewed-bootstrap-5-3-7-v1"],"sameBytesOfficialFallbackSources":["registry.npmjs.org","api.github.com","official cdnjs/packages mapping"],"ranRepositoryScripts":False}
     if not allowed_archive(path) or not (0<path.stat().st_size<=12*1024**2):
         raise ValueError('official_snapshot_not_in_copy_cache')
     with path.open('rb') as stream:
@@ -24,7 +25,8 @@ def run(path,repo,rev,expected,selected=None):
                 base=member.rpartition('/')[0]
                 key=(base+'/package-lock.json').lstrip('/')
                 html=snap.raw(member)
-                if key not in snap.files and not (html and b"https://cdnjs.cloudflare.com/ajax/libs/" in html and b"integrity" in html.lower()):
+                if (key not in snap.files and not possible_reviewed(html) and
+                    not (html and b"https://cdnjs.cloudflare.com/ajax/libs/" in html and b"integrity" in html.lower())):
                     continue
                 issue=snap.references(member,registry_fetch=True)
                 attempt={'entry':member,'status':'blocked' if issue else 'qualified','reason':issue,'moduleLocation':snap.build_failures.get(member)}
@@ -32,8 +34,10 @@ def run(path,repo,rev,expected,selected=None):
                 if qualified:attempt["dependencyGraph"]=qualified
                 cdn=snap.build_receipts.get(member,{}).get("pinnedCdn")
                 if cdn:attempt["pinnedCdn"]=cdn
+                reviewed=snap.build_receipts.get(member,{}).get("reviewedBrowserVendor")
+                if reviewed:attempt["reviewedBrowserVendor"]=reviewed
                 doc["attempts"].append(attempt)
-                if (qualified or cdn) and not issue:break
+                if (qualified or cdn or reviewed) and not issue:break
         finally:
             snap.z.close()
     return doc
