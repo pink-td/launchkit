@@ -298,6 +298,14 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                     q=capture_reference(work,clips[s["row"]],director.last_map,current,frame_count,num,require_intact=True)
                     q["verificationRole"]="record-"+name
                     native_checks.append(q)
+                    from backend.cinema.complete_workflow_lens import series_reveal_witnesses
+                    for role,roi in series_reveal_witnesses(current).items():
+                        slot="svg-reveal-name" if role=="svg-series-name" else "svg-reveal-trace"
+                        witness=dict(current,resultROI=roi,after="",resultKind="native-"+role,resultIsLiteralText=False)
+                        detail=capture_reference(work,clips[s["row"]],director.last_map,witness,frame_count,num,
+                                                 referenceSlot=slot,require_intact=True)
+                        detail["verificationRole"]=slot+"-"+name
+                        native_checks.append(detail)
         if s["role"] not in ("hook","end") and current.get("resultKind")=="native-rich-heading-preview":
             from backend.cinema.complete_workflow_lens import rich_heading_bounds
             from backend.cinema.frame_check import capture_reference

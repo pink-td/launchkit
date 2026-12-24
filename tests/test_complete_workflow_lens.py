@@ -50,6 +50,35 @@ class Outcome(unittest.TestCase):
         with self.assertRaises(ValueError):
             lens.record_reveal(Sequence(dict(row,hash="0"*64)),row,plan,.53,verify=True)
 
+    def test_svg_reveal_shows_both_original_witnesses_at_the_actual_beat(self):
+        label=[.29,.46,.16,.11];stroke=[.68,.49,.40,.10]
+        r=dict(proved=True,mediaSource="native_capture",file="take.clip",hash="6"*64,sourceFrames=[2,7],
+            resultROI=list(lens._union_roi(label,stroke)),resultKind="native-svg-series",
+            identityVerified=True,verifiedIdentityROI=list(lens._union_roi(label,stroke)),
+            singleNativeWitnesses=[dict(role="svg-series-name",roi=label,literalText=False,value=""),
+                                   dict(role="svg-series-painted-trace",roi=stroke,literalText=False,value="")],
+            surface=dict(kind="native-svg-series",scope="native-named-svg-series-append/v1",nativePaintedSeries=True,
+                         hoverUnchanged=True,persistenceProved=False,independentReplays=2,labelROI=label,strokeROI=stroke))
+        class Series(Clip):
+            def __init__(self,row):
+                super().__init__(row); self.after=self.before.copy()
+                draw=ImageDraw.Draw(self.after)
+                for x in range(73,114,4):draw.rectangle((x,87,x+2,99),fill=(37,56,77))
+                self.incomplete=self.after.copy()
+                draw.line([(156,99),(277,99)],fill=(41,123,140),width=3)
+            def get(self,u):
+                return (self.before,2) if u==0 else (self.incomplete,4) if u<.5 else (self.after,7 if u==1 else 6)
+        clip=Series(r); plan=lens.select(r,clip)
+        self.assertTrue(lens.native_result_reveal(r))
+        self.assertIsNotNone(plan)
+        self.assertTrue(plan.get("recordRevealCrop"))
+        actual,_=lens.record_reveal(clip,r,plan,.65,verify=True)
+        x,y,w,h=plan["rect"]
+        self.assertIsNone(ImageChops.difference(actual.crop((x,y,x+w,y+h)),_view(clip.after,plan["recordRevealCrop"],plan["rect"])).getbbox())
+        with self.assertRaises(ValueError):lens.record_reveal(clip,r,plan,.4,verify=True)
+        missing=deepcopy(r);missing["singleNativeWitnesses"].pop()
+        self.assertFalse(lens.native_result_reveal(missing))
+
     def test_terminal_result_preserved_at_real_edge_and_rejects_other_hash(self):
         row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
                  sourceFrames=[2,7],resultROI=[.95,.5,.1,.14])

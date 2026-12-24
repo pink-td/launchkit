@@ -36,6 +36,22 @@ def local_record_reveal(row):
             s.get("kind")=="inventory" and s.get("materializedRecord")=="retained-local-record/v1" and s.get("scope")=="retained")
 
 
+def series_reveal_witnesses(row):
+    s=row.get("surface") or {}
+    if (row.get("proved") is not True or row.get("resultKind")!=s.get("kind") or s.get("kind")!="native-svg-series" or
+            s.get("scope")!="native-named-svg-series-append/v1" or s.get("nativePaintedSeries") is not True or
+            s.get("hoverUnchanged") is not True or s.get("persistenceProved") is not False or
+            type(s.get("independentReplays")) is not int or s["independentReplays"]!=2):
+        return {}
+    expected={"svg-series-name":_safe_roi(s.get("labelROI")),"svg-series-painted-trace":_safe_roi(s.get("strokeROI"))}
+    seen={role:roi for role,roi,literal,value in _witnesses(row) if literal is False and value==""}
+    return expected if all(expected.values()) and seen==expected else {}
+
+
+def native_result_reveal(row):
+    return local_record_reveal(row) or bool(series_reveal_witnesses(row))
+
+
 def rich_heading_state(row):
     s=row.get("surface") or {}
     kind="native-rich-heading-preview"
@@ -388,7 +404,7 @@ def select(row, clip):
                   identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
                   openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
         if witnesses:plan['witnesses']=witnesses
-        if local_record_reveal(row):
+        if native_result_reveal(row):
             # A straight cut into the real newly visible region, wide enough to
             # keep surrounding product context, tight enough to read its label.
             l,t,r,b=crop; natural=(r-l)/(b-t)
@@ -413,7 +429,7 @@ def select(row, clip):
 def record_reveal(clip,row,plan,position,*,verify=False,matte=None,progress=0.):
     """Frame from the same continuous clip, never a replay or replacement still."""
     basis=_compatible(row,clip)
-    if (not local_record_reveal(row) or not basis or plan.get("sourceBinding")!=basis[0] or
+    if (not native_result_reveal(row) or not basis or plan.get("sourceBinding")!=basis[0] or
             "recordRevealCrop" not in plan or position<=0):
         raise ValueError("Native record reveal has no verified original result region")
     native,index=clip.get(position)
@@ -429,8 +445,9 @@ def record_reveal(clip,row,plan,position,*,verify=False,matte=None,progress=0.):
             raise ValueError("The claimed reveal is earlier than the first original result")
         from backend.cinema.frame_check import compare
         compare(after.crop(crop_box),native.crop(crop_box))
-        for _,roi,literal,_ in plan.get("witnesses",()):
-            if not literal:continue
+        series=series_reveal_witnesses(row)
+        for role,roi,literal,_ in plan.get("witnesses",()):
+            if not literal and role not in series:continue
             original=tuple(round(v) for v in _bbox_px(roi,native.size))
             compare(after.crop(original),native.crop(original))
     # The motion/texture lives entirely outside the original browser image.

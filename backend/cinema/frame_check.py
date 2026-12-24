@@ -24,7 +24,8 @@ def capture_reference(work,clip,lens,row,frame,scene,*,identity=False,referenceS
     # the editorial camera but has no overlays or composited text.
     ref=src.transform((W,H),Image.Transform.EXTENT,(x,y,x+sw,y+sh),
                       resample=Image.Resampling.BICUBIC,fillcolor=src.getpixel((pw-3,ph-3))).crop((L,T,R,B))
-    if referenceSlot is not None and referenceSlot not in ("metric-characters-value","metric-characters-label"):
+    if referenceSlot is not None and referenceSlot not in ("metric-characters-value","metric-characters-label",
+                                                           "svg-reveal-name","svg-reveal-trace"):
         raise ValueError("Unsupported original camera witness slot")
     path=work/(f"{referenceSlot}-{frame}.png" if referenceSlot else
                f"identity-proof-{frame}.png" if identity else f"raw-proof-{frame}.png")
