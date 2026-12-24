@@ -32,7 +32,10 @@ def markers(row,segment,bpm,fps=30):
     if segment.get('visibleStoryPacing')=='single-complete-native-workflow':
         span=float(ref['recordedSeconds'])
         if not math.isfinite(span) or not .6<=span<=30:raise ValueError('Invalid measured complete workflow time')
-        lead=int(clamp(round((.48+span*x*.88)*fps),round(.80*fps),round(frames*.38)))
+        if row.get('resultKind') in ('native-merge-grid','native-table-sort') and not ref.get('setup'):
+            lead=int(clamp(round((.34+span*x*.77)*fps),round(.52*fps),round(frames*.28)))
+        else:
+            lead=int(clamp(round((.48+span*x*.88)*fps),round(.80*fps),round(frames*.38)))
         reveal=int(clamp(lead+round(clamp((y-x)*span*1.20,.45,2.15)*fps),
                          lead+6,frames*.61))
         locked=int(clamp(reveal+round(clamp((1-y)*span*.92,.28,1.18)*fps),reveal+2,frames*.70))

@@ -261,6 +261,11 @@ def build(did,operator_key=None,*,recut_from=None):
             if (len(tails)!=2 or len({c.get('frame') for c in tails})!=2 or
                     any(c.get('sourceIndex')!=rows[0]['sourceFrames'][1] or c.get('sourceSha256')!=rows[0]['hash'] for c in tails)):
                 raise Blocked('screening','single_workflow_original_result_must_remain_readable_in_ending')
+            compare=[c for c in checks if c.get('verificationRole')=='single-complete-original-comparison-before']
+            if (len(compare)>1 or any(c.get('sourceIndex')!=rows[0]['sourceFrames'][0] or
+                    c.get('sourceSha256')!=rows[0]['hash'] or c.get('sourceROI')!=rows[0]['resultROI'] or
+                    c['frame']!=max(x['frame'] for x in tails) for c in compare)):
+                raise Blocked('screening','comparison_must_use_original_pre_action_surface')
             for w in rows[0].get('singleNativeWitnesses',[]):
                 role='single-native-'+w['role']
                 witnesses=[c for c in checks if c.get('verificationRole')==role]

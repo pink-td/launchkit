@@ -148,6 +148,15 @@ class Director:
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
+        if self.single_ending and role not in ('hook','end') and s.get('actionClock'):
+            from backend.cinema.action_clock import position
+            from backend.cinema.complete_workflow_lens import full_state, scoped_action
+            if full_state(r):
+                clock=s['actionClock'];p=position(clock,k)
+                phase=(k-clock['actionFrame'])/max(1,clock['revealFrame']-clock['actionFrame'])
+                visual,lens=scoped_action(clip,r,self.single_ending,p,phase)
+                self.last_map=(p,lens)
+                return visual
         if self.readout_design and role in ('hook','end'):
             from backend.cinema.readout_lens import opening,ending
             if role=='hook' and self.readout_question:

@@ -19,6 +19,70 @@ SIGNOFF_KIND = 'native-palette-signoff'
 SIZE = (1920, 1080)
 
 
+_FULL_STATE = frozenset(("native-merge-grid","native-table-sort"))
+
+
+def full_state(row):
+    return (row.get("proved") is True and row.get("resultKind") in _FULL_STATE and
+            (row.get("surface") or {}).get("kind")==row.get("resultKind"))
+
+
+def _lane(src, required, lane):
+    x,y,maxw,maxh=lane
+    l,t,r,b=_bbox_px(required,src)
+    sw,sh=src
+    width=min(sw,(r-l)*1.10+20)
+    height=min(sh,(b-t)*1.12+19)
+    scale=min(maxw/width,maxh/height,2.25)
+    w,h=int(width*scale),int(height*scale)
+    if min(w,h)<100:return None
+    rect=(x+(maxw-w)//2,y+(maxh-h)//2,w,h)
+    cp=_crop(src,w/h,((l+r)*.5,(t+b)*.5),width,(l,t,r,b))
+    if not _map((l,t,r,b),cp,rect):return None
+    return cp,rect
+
+
+def _contrast(src, result, identity, witnesses):
+    all_required=_union_roi(result,identity)
+    before=_lane(src,result,(64,181,462,700))
+    after=_lane(src,all_required,(568,124,1290,820))
+    if not before or not after:return None
+    l=_map(_bbox_px(result,src),*before); r=_map(_bbox_px(result,src),*after)
+    if min(l or [0])<=0 or min(r or [0])<=0 or min(l[2:])<138 or min(r[2:])<192:
+        return None
+    cp,rect=after
+    # Don't downgrade a witness into tiny type just to fit the comparison plate.
+    for _,roi,_,_ in witnesses or ():
+        q=_map(_bbox_px(roi,src),cp,rect)
+        if not q or q[2]<24.1 or q[3]<15.5:return None
+    return before,after
+
+
+def scoped_action(clip,row,plan,pos,phase):
+    basis=_compatible(row,clip)
+    if (not basis or not full_state(row) or plan.get('sourceBinding')!=basis[0] or
+            plan.get('sourceResultROI')!=basis[1]):
+        raise ValueError('Unbound whole-workflow action view')
+    img,_=clip.get(pos)
+    if img.size!=plan.get('sourceSize'):raise ValueError('Native action viewport changed')
+    control=_control_roi(row,clip)
+    required=_union_roi(basis[1],control)
+    crop,rect=_placement(img.size,required)
+    bx,by,w,h=rect
+    p=min(1.,max(0.,phase));f=p*p*(3.-2.*p)
+    # Move the intact surface, not the cells or glyphs inside it.
+    x=round(bx+10*f);y=round(by-9*f);target=x,y,w,h
+    out=Image.blend(_opening_ground(plan['openingPalette']),_ground(plan['palette']),.91*f)
+    native=_view(img,crop,target)
+    d=ImageDraw.Draw(out)
+    d.rounded_rectangle((x-9,y-7,x+w+9,y+h+9),radius=12,
+                        fill=tuple(round(v*.61) for v in plan['palette'][0]))
+    out.paste(native,(x,y))
+    l,t,r,b=crop
+    sx,sy=(r-l)/w,(b-t)/h
+    return out,(l-x*sx,t-y*sy,SIZE[0]*sx,SIZE[1]*sy)
+
+
 def _intersection(a, b):
     return max(0., min(a[2], b[2])-max(a[0], b[0]))*max(0., min(a[3], b[3])-max(a[1], b[1]))
 
@@ -213,6 +277,9 @@ def select(row, clip):
                   identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
                   openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
         if witnesses:plan['witnesses']=witnesses
+        if full_state(row):
+            pair=_contrast(after.size,result,identity,witnesses)
+            if pair:plan['originalContrast']=pair
         return plan
     except (ArithmeticError,TypeError,ValueError,OSError,KeyError):
         return None
@@ -245,6 +312,11 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
     if expected!=(plan.get('crop'),plan.get('rect')):
         raise ValueError('native terminal crop was altered')
     crop,rect=expected
+    earlier=None
+    if full_state(row) and plan.get('originalContrast') and u>=.59:
+        pair=_contrast(image.size,basis[1],identity,witnesses)
+        if pair!=plan['originalContrast']:raise ValueError('Native comparison layout changed')
+        earlier,(crop,rect)=pair
     layer=_record(image,0,row,fr,crop,rect,1.,result=basis[1])
     if not layer['resultROI']:
         raise ValueError('native terminal proof region was lost')
@@ -254,6 +326,19 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
     base=_ground(plan['palette']).copy()
     x,y,w,h=rect
     base.paste(_view(image,crop,rect),(x,y))
+    first=None
+    if earlier:
+        old, old_index=clip.get(0)
+        if old_index!=basis[0][2] or old.size!=image.size:
+            raise ValueError('Native before plate is from the wrong browser frame')
+        cp,rc=earlier
+        first=_record(old,0,row,old_index,cp,rc,1.,result=basis[1])
+        if not first.get('resultROI'):raise ValueError('The native before plate lost its result context')
+        base.paste(_view(old,cp,rc),(rc[0],rc[1]))
+        labels=ImageDraw.Draw(base)
+        for stage,box in (('BEFORE',rc),('AFTER',rect)):
+            xx,yy,ww,_=box
+            labels.text((xx+ww*.5,yy-29),stage,font=_font(23),fill=(225,230,225),anchor='ms')
     title=_title(product)
     if title and signoff_alpha>0.:
         # Only the wordmark fades, in the matte. Never blend the native plate.
@@ -263,6 +348,7 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.):
                                         fill=(*tone,opacity),anchor='mt')
     result=dict(kind=KIND,qualifiedForDecode=True,holdSec=HOLD_SEC,layers=[layer],identityLayer=identity_layer)
     if witnesses:result['witnessLayers']=_witness_layers(image,row,fr,crop,rect,witnesses)
+    if first:result['originalContrastBefore']=first
     return base,result
 
 
@@ -305,7 +391,8 @@ def opening(clip,row,plan,u,product=''):
         raise ValueError('native original opening frame changed')
     control=plan.get('openingControlROI')
     progress=min(1.,max(0.,float(u)))
-    crop,rect=_opening_placement(before.size,control,progress)
+    context=_union_roi(control,basis[1]) if full_state(row) else control
+    crop,rect=_opening_placement(before.size,context,progress)
     layer=_record(before,0,row,fr,crop,rect,1.,control=control)
     sr,dr=_context(before,crop,rect,control)
     layer.update(sourceNativeContextROI=sr,nativeContextROI=dr)
