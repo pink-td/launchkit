@@ -44,8 +44,16 @@ OBSERVE_JS = r"""
   }
   return null;
  }
- function geometry(e,hit){
-   const b=e.getBoundingClientRect();
+ function geometry(e,hit,owner=false){
+   const raw=e.getBoundingClientRect();
+   // A visible calculator section may continue into a below-fold footer.
+   // Keep only its viewport intersection; the individual keys and result
+   // still use their complete, hit-tested, unclipped original rectangles.
+   if(owner&&(raw.width>900||raw.height>1400))return null;
+   const b=owner?{x:Math.max(0,raw.x),y:Math.max(0,raw.y),right:Math.min(1600,raw.right),
+                  bottom:Math.min(1000,raw.bottom),
+                  width:Math.min(1600,raw.right)-Math.max(0,raw.x),
+                  height:Math.min(1000,raw.bottom)-Math.max(0,raw.y)}:raw;
    if(e.closest(exclude)||!(b.x>=0&&b.y>=0&&b.right<=1600&&b.bottom<=1000&&b.width>=5&&b.height>=8))return null;
    for(let n=e;n&&n!==document.documentElement;n=n.parentElement){
     const css=getComputedStyle(n);
@@ -111,7 +119,7 @@ OBSERVE_JS = r"""
  let outcomes=[];
  // Keypads often use one compact grid beside a readout inside their widget.
  for(let depth=0;depth<4&&root&&root!==document.body;depth++,root=root.parentElement){
-   const box=geometry(root,false),key=id(root);
+   const box=geometry(root,false,true),key=id(root);
    if(!box||!key||box[2]>900||box[3]>950||
       root.querySelector('form,a[href],input:not([readonly]),textarea,select,[contenteditable]:not([contenteditable=false])'))continue;
    if(sensitive.test([document.title,root.id,root.getAttribute('aria-label')].join(' ')))return null;
