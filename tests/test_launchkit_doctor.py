@@ -63,6 +63,22 @@ class Doctor(TestCase):
                 self.assertEqual(witness,{})
                 self.assertEqual(missing[0]['status'],'expected-pinned-metadata-missing')
 
+    def test_film_recipe_reports_missing_and_mismatched_without_reading_anything_else(self):
+        from hashlib import sha256
+        expected={'tools/vendor_local_react/PROVENANCE.json':sha256(b'known').hexdigest(),
+                  'tools/vendor_local_react18/react-dom.mjs':sha256(b'original').hexdigest(),
+                  'tools/vendor_local_react18/PROVENANCE.json':sha256(b'whole').hexdigest()}
+        def item(root,name,limit):
+            self.assertEqual(root,Path('copy'))
+            self.assertEqual(limit,1024*1024)
+            if name.endswith('react-dom.mjs'):return b'wrong'
+            if '/vendor_local_react/' in name:return b'known'
+            raise FileNotFoundError
+        with mock.patch.object(d,'_RENDER_LOCKS',expected), mock.patch.object(d,'_small',side_effect=item) as files:
+            self.assertEqual(d._render_assets(Path('copy')),
+                             (['tools/vendor_local_react18/PROVENANCE.json'],['tools/vendor_local_react18/react-dom.mjs']))
+            self.assertEqual(files.call_count,3)
+
     def test_reparse_rejected_at_lstat(self):
         with mock.patch('pathlib.Path.lstat',return_value=SimpleNamespace(st_mode=stat.S_IFDIR,
                         st_file_attributes=d._REPARSE)):

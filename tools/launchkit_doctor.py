@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,14 @@ _MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/_
           'httpx/__init__.py','moderngl/__init__.py','imageio_ffmpeg/__init__.py','playwright/__init__.py',
           'pydantic/__init__.py','dotenv/__init__.py','playwright/driver/node.exe','playwright/driver/package/cli.js')
 _FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
+# Required when the shipped film recipe computes provenance, even for a
+# fully static website. These ignored assets do not come with a Git clone.
+_RENDER_LOCKS={
+ 'tools/vendor_local_react/PROVENANCE.json':'398688f20b3e603fc8e02c42a5a391a0a7fdcd650d33aa493d321ef6c4da84d8',
+ 'tools/vendor_local_react18/PROVENANCE.json':'d4f2212df00144098b874b6ca39dc28c52a71041cc4beb943d5d83f63f404572',
+ 'tools/vendor_local_react18/react-runtime-dom.mjs':'d5946acd5543cfaf97f06fdd7669d5c2f82be51027b7f68d8ad8982aa933eb97',
+ 'tools/vendor_local_react18/react-dom.mjs':'563c2e164468b29220ddcbd2908e5373f2e49462acef3dc87916ed834c06e042',
+}
 _STATIC_ASSETS=('backend/cinema/camera.py','backend/cinema/visible.js','backend/cinema/observe.js',
                 'backend/editing/take.frag','backend/editing/space.frag')
 _EDGE=(r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
@@ -171,6 +180,18 @@ def _ffmpeg(root):
     return len(exe)==1 and _exe(root,rel+'/'+exe[0])
 
 
+def _render_assets(root):
+    unavailable=[]; changed=[]
+    for name,digest in _RENDER_LOCKS.items():
+        try:
+            raw=_small(root,name,1024*1024)
+        except (OSError,ValueError):
+            unavailable.append(name)
+        else:
+            if sha256(raw).hexdigest()!=digest:changed.append(name)
+    return unavailable,changed
+
+
 def _edge():
     if os.name!='nt':return None
     for fixed in _EDGE:
@@ -235,6 +256,10 @@ def inspect(root):
     except (OSError,ValueError):
         finding('frontend-and-core-assets','missing','Restore the unlinked frontend and project source assets.',
                 reason='unsafe-or-unreadable')
+    absent,changed=_render_assets(root)
+    finding('film-recipe-locked-assets','missing' if absent or changed else 'ok',
+            'Restore the approved matching copy-local render kit; Git source alone does not include it.' if absent or changed else '',
+            missing=absent,checksumMismatch=changed)
     path_check('ffmpeg',lambda:_ffmpeg(root),
                'Provide exactly one approved Windows FFmpeg executable in .runtime/imageio_ffmpeg/binaries/.')
     path_check('ffprobe',lambda:_exe(root,'node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe'),
