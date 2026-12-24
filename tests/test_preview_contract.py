@@ -95,6 +95,26 @@ class ReadyPreviewTests(unittest.TestCase):
                      "attempts":[{"stage":"verified","reason":"repeatable_visible_result","take":1}]})
                 self.assertIsNone(P.selected(t,HASH,need_action=True))
 
+    def test_opened_document_is_not_action_verification(self):
+        t=trial()
+        t.update(status="failed",evidence=[])
+        del t["chosenEvidence"]
+        observe=t["runs"][0]
+        observe.update(attempts=[],visibleNodes=24,eligiblePlans=0)
+        self.assertIsNone(P.selected(t,HASH,need_action=True))
+        self.assertEqual(P.observed_previews(t,HASH),dict(schema="studio/observed-preview/v1",
+            archiveSha256=HASH,backendVerified=False,entries=[dict(entry=ENTRY,visibleNodes=24,eligiblePlans=0)]))
+        self.assertIsNone(P.observed_previews(t,"a"*64))
+        t["runs"].append(copy.deepcopy(observe))
+        self.assertIsNone(P.observed_previews(t,HASH))
+
+    def test_legacy_scout_does_not_become_an_exact_observation(self):
+        t=trial(legacy=True)
+        self.assertIsNone(P.observed_previews(t,HASH))
+        t=trial()
+        t["runs"][0]["previewHealth"]["backendVerified"]=True
+        self.assertIsNone(P.observed_previews(t,HASH))
+
     def test_legacy_reads_only_unambiguous_existing_evidence(self):
         t=trial(legacy=True)
         self.assertEqual(P.selected(t,HASH,need_action=True)["schema"],P.LEGACY)

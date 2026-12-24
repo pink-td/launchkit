@@ -77,7 +77,7 @@ def outcome(d):
     did=_key(d,"id",TASK)
     if not did:raise CLIError("invalid_workbench_diagnosis_identity")
     result={k:d.get(k) for k in ("id","repo","revision","sourceBranch","pinTransport","status","stage","reason",
-                                "duration","nativeDecodedCount","firstPass","previewHealth")}
+                                "duration","nativeDecodedCount","firstPass","previewHealth","observedPreviews")}
     result.update(receipt="workbench/diagnoses/"+did+".json",createdListeningService=False,
                   commercialApproved=False)
     rid=_key(d,"nativeCandidate",FILM)

@@ -2,7 +2,7 @@
 Network acquisition never receives cookies, credentials, redirects or private hosts.
 Untrusted code is not installed, imported or executed as a host command."""
 from __future__ import annotations
-import json, os, re, secrets, subprocess, sys, time
+import hashlib, json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
 from urllib import error, request
 from urllib.parse import urlsplit
@@ -133,15 +133,45 @@ def module_status(d):
 def record(doc):
     doc['moduleChecks']=module_status(doc)
     save(secure(reports_root(),doc['id']+'.json'),doc)
+def observed_from_saved_trial(doc):
+    """Read-only display projection for older jobs without rewriting their receipts."""
+    did=doc.get('id')
+    archive=doc.get('archiveSha256')
+    expected=doc.get('receiptSha256')
+    if (doc.get('sourceClass')!='public-github' or doc.get('stage') not in ('action','result','capture')
+        or not re.fullmatch(r'diag-[a-f0-9]{18}',str(did or ''))
+        or not re.fullmatch(r'[a-f0-9]{64}',str(archive or ''))
+        or not re.fullmatch(r'[a-f0-9]{64}',str(expected or ''))):
+        return None
+    try:
+        path=secure(job_dir(did),'trial.json')
+        with path.open('rb') as f:raw=f.read(1_000_001)
+        if len(raw)>1_000_000 or hashlib.sha256(raw).hexdigest()!=expected:
+            return None
+        trial=json.loads(raw)
+        if (not isinstance(trial,dict) or trial.get('runId')!=did or trial.get('repo')!=doc.get('repo')
+            or trial.get('revision')!=doc.get('revision')):
+            return None
+        from tools.preview_contract import observed_previews
+        return observed_previews(trial,archive)
+    except (OSError,ValueError,TypeError):
+        return None
+
+
 def history():
-    rows=[]
+    rows=[];projected=0
     for f in sorted(reports_root().glob('diag-*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)[:220]:
         if not re.fullmatch(r'diag-[0-9a-f]{18}\.json',f.name):continue
         try:
             d=read(secure(reports_root(),f.name),100000)
             if d.get('id')==f.stem:
                 overview=d.get('understanding') or {};briefCard={k:overview.get(k) for k in ('title','documentedPosition','documentedFriction','documentedAudience','mainStory','runtimeReadiness','confidence')}
-                rows.append({'projectCard':briefCard,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','pinTransport','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
+                opens=d.get('observedPreviews')
+                if opens is None and projected<12 and d.get('sourceClass')=='public-github' and d.get('stage') in ('action','result','capture'):
+                    projected+=1
+                    opens=observed_from_saved_trial(d)
+                rows.append({'projectCard':briefCard,'briefAvailable':secure(reports_root(),f.stem+'-brief.json').is_file(),
+                             'observedPreviews':opens,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','pinTransport','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
@@ -297,14 +327,14 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         gate=read(path,1000000)
         if gate.get('repo')!=repo or gate.get('revision')!=rev or gate.get('archiveSha256')!=h or gate.get('runId')!=id:raise GateError('result','trial_identity_mismatch')
         if selected_entry and gate.get('selectedEntry')!=selected_entry:raise GateError('input','reviewed_entry_did_not_reach_browser_worker')
-        from tools.preview_contract import selected as select_preview
+        from tools.preview_contract import selected as select_preview, observed_previews
         naturally_verified=proc.returncode==0 and gate.get('status')=='verified' and gate.get('filmPass') is False
         selected_health=select_preview(gate,h,need_action=naturally_verified)
         ok=bool(naturally_verified and selected_health)
         st='result' if ok else 'startup' if naturally_verified else str(gate.get('failureStage') or 'result')
         inputs=dict(runnerSha256=sha(cli),proofCount=len(gate.get('evidence') or []) if ok else 0,receiptSha256=sha(path),filmPass=False,
             attempts=[{k:g.get(k) for k in ('entry','stage','reason','eligiblePlans')} for g in gate.get('runs',[])[:3]],singleActionVerified=ok,
-            previewHealth=selected_health)
+            previewHealth=selected_health,observedPreviews=observed_previews(gate,h))
         if not ok:
             update(st,'failed','ready_preview_contract_missing' if naturally_verified else str(gate.get('reason',''))[:160],**inputs)
             return wrap()
@@ -344,11 +374,11 @@ def recovery(doc):
     options={
       'pin':('无法锁定公开提交。','可换为这个仓库的公开 40 位提交链接，或网络恢复后重试。'),
       'download':('还缺可核验的固定归档。','恢复公开 GitHub 连接或释放副本剩余空间后重试；不会运行外部安装脚本。'),
-      'build':('ZIP 中没有无外部依赖的可运行网页入口。','已尝试最多三个安全入口；可提供预构建的公开版本或补充本地产品录屏。'),
-      'startup':('应用没有在隔离浏览器正常呈现。','保留固定版本与研究资料；可补充可运行版本或本机录屏。'),
-      'action':('没有找到可安全操作的控件。','不会代登录、支付、发信息；可补充显示所需动作的本机录屏。'),
-      'result':('还缺能与点击/输入对应并可复验的业务结果。','已保留现有镜头、阴性对照和尝试记录，可补交缺失结果过程。'),
-      'capture':('缺少同一次操作中连续出现的两个可核验结果或动态中间帧。','保留现有操作与首次取证，只恢复补拍阶段；可补充相关本地录屏。'),
+      'build':('当前条件下未能准备可运行的应用入口。','保留固定提交和预检记录。固定公开归档可用时，系统自动核查发布包和授权素材。'),
+      'startup':('应用没有在隔离浏览器正常呈现。','保留固定版本。固定公开归档可用时，系统自动核查发布包和授权素材。'),
+      'action':('未核验到可安全操作的核心控件。','记录已打开的页面和尝试；自动检查可用的授权素材。'),
+      'result':('还缺能与点击或输入对应并可复验的业务结果。','保留本次已有证据；系统检查可复用镜头和授权素材。'),
+      'capture':('现有录制缺少所需的连续业务状态或真实动作帧。','保留已经核验的步骤，只补还缺的镜头，不从头录制。'),
       'screening':('编码后的原生结果区域未完全通过清晰度/像素复核。','保留已完成的研究和原生镜头；只需重新审片或补妥问题镜头。'),
       'edit':('剪辑或编码未完成。','保留全部验证素材；纠正资源限制后单独恢复后段。'),
       'delivery':('成片已制作，但发布到副本目录未完成。','核对副本磁盘空间后重试；不重新获取源仓库。')}
@@ -362,11 +392,9 @@ def recovery(doc):
     if stage=='download' and not doc.get('archiveSha256') and re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or '')):
         missing='提交已固定，尚未收到完整快照。没有启动或运行应用。'
         action='恢复会重新获取同一提交，不换到最新分支，也不会续用不完整文件。'
-    shape=(doc.get('understanding') or {}).get('runtimeReadiness') or {}
-    if stage in ('build','startup') and shape.get('suggestedWhenBlocked'):action+=' '+shape['suggestedWhenBlocked']
     if stage=='release':
         missing='未找到或无法核验同一提交的作者浏览器发布包。'
-        action='保留原源码记录；可对可运行入口重试，或补充本机真实录屏。不会执行仓库安装脚本。'
+        action='保留原源码记录；系统继续核查可明确授权的同提交素材。不会执行仓库安装脚本。'
     if doc.get('automaticRecovery'):
         action='已保留同一提交和已有证据。查看此任务下的自动兜底结果、素材来源以及未通过阶段。'
     doc['recovery']={'missing':missing,'action':action,'reusePinnedSnapshot':bool(doc.get('archiveSha256')),'retainPriorEvidence':True,'supplementIsUserSource':True}

@@ -105,6 +105,35 @@ def _take_ids(ids):
             and all(type(i) is int and 0 <= i < 2 for i in ids) and len(set(ids)) == len(ids))
 
 
+def observed_previews(trial, archive_sha):
+    """Describe pages actually opened; this cannot promote a page to a capture."""
+    if (not isinstance(trial,dict) or trial.get("previewContract")!=CONTRACT
+        or not isinstance(archive_sha,str) or not _HEX.fullmatch(archive_sha)
+        or trial.get("archiveSha256")!=archive_sha):
+        return None
+    browser=trial.get("browser")
+    groups=trial.get("runs")
+    if (not isinstance(browser,dict) or browser.get("sandboxRequested") is not True
+        or browser.get("offlineRouting") is not True or not isinstance(groups,list)
+        or not 1<=len(groups)<=6 or not all(isinstance(g,dict) for g in groups)):
+        return None
+    rows=[]
+    seen=set()
+    for g in groups:
+        entry=g.get("entry")
+        if not _valid_health(g.get("previewHealth"),entry,CONTRACT):
+            continue
+        if entry in seen:
+            return None
+        seen.add(entry)
+        nodes=g.get("visibleNodes")
+        plans=g.get("eligiblePlans")
+        rows.append(dict(entry=entry,visibleNodes=nodes if type(nodes) is int and 0<=nodes<=5000 else None,
+                         eligiblePlans=plans if type(plans) is int and 0<=plans<=200 else None))
+    return dict(schema="studio/observed-preview/v1",archiveSha256=archive_sha,
+                backendVerified=False,entries=rows) if rows else None
+
+
 def selected(trial, archive_sha, *, need_action=False):
     """Read legacy unambiguous receipts; require a v2 winner for new receipts."""
     if (not isinstance(trial, dict) or not isinstance(archive_sha, str) or not _HEX.fullmatch(archive_sha)

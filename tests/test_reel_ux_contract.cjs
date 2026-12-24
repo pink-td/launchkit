@@ -1,0 +1,95 @@
+/* DOM + poll contract only; no installed DOM, browser, filesystem writes, or network. */
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const test=require('node:test');
+const source=fs.readFileSync(path.resolve(__dirname,'../frontend/reel-ui.js'),'utf8');
+new vm.Script(source,{filename:'reel-ui.js'});
+function section(start,end){
+ const a=source.indexOf(start),b=source.indexOf(end,a+start.length);
+ assert.ok(a>=0&&b>a,start);return source.slice(a,b);
+}
+class Node{
+ constructor(tag){this.tag=tag;this.nodes=[];this.value='';this._text='';}
+ append(...other){this.nodes.push(...other);}
+ replaceChildren(...other){this.nodes=other;}
+ addEventListener(){}
+ setAttribute(k,v){this[k]=v;}
+ get textContent(){return this._text+this.nodes.map(q=>q.textContent).join('');}
+ set textContent(text){this._text=String(text);this.nodes=[];}
+}
+const element=id=>fields[id]||=(new Node(id)),fields={};
+const document={createElement:t=>new Node(t),createTextNode:t=>{const v=new Node('#text');v.textContent=t;return v;}};
+let state;
+const ctx=vm.createContext({document,fetch:async(route)=>{
+ assert.equal(route,'/api/diagnosis/status');return {ok:true,json:async()=>state};
+},clearTimeout(){},setTimeout(){},el:element,token(){return 'fake';},stageCN:{pin:'锁定提交',startup:'启动',build:'源码构建'},
+ isFixtureDiagnosis:()=>false,showFixtureHistory:false,
+ explain:x=>x||'',researchCard:()=>new Node('research'),failureDisclosure:()=>null,
+ recoveryEntries(){},setBranchCapability(){},sourceBranchLabel(){return '';},
+ renderDiagnosisHistory(){},refresh(){},diagSeen:false,lastScreened:'',diagnosisHistory:[],diagTimer:null,
+ link:(text,href)=>{assert.match(href,/^\/(?!\/)/);const n=new Node('a');n.textContent=text;n.href=href;return n;}});
+const body=[
+ section('function addFootageTools(','function exactDiagnosis('),
+ section('function diagnosisLabel(','function attemptSteps('),
+ section('function automaticRecoveryDetails(','function diagnosisSearch('),
+ section('async function pollDiag(){',"el('diagForm').onsubmit"),
+].join('\n');
+vm.runInContext(body,ctx);
+const sha='b'.repeat(64),rev='a'.repeat(40),did='diag-'+'e'.repeat(18);
+const base={id:did,repo:'fixture/project',revision:rev,archiveSha256:sha,sourceClass:'public-github',
+ stage:'build',status:'failed',reason:'missing_manifest'};
+const rec={schema:'studio/automatic-recovery/v1',authorPreview:{status:'not-eligible'},editorial:{status:'not-started'}};
+const h={schema:'studio/ready-preview/v2',entry:'dist/index.html',httpStatus:200,visibleWorkspace:true,
+ backendVerified:false,archiveSha256:sha,adapter:'isolated-static-browser',exactArchiveDocument:true,
+ sameOriginDocument:true,safeDocumentChecks:true,documentStamp:'c'.repeat(24)};
+const seen={schema:'studio/observed-preview/v1',archiveSha256:sha,backendVerified:false,entries:[
+ {entry:'docs/help.html',visibleNodes:3,eligiblePlans:0},{entry:'https://example.invalid/hidden',visibleNodes:2,eligiblePlans:0}
+]};
+function card(item){const host=new Node('host');ctx.renderDiagnosisCard(item,host);return host;}
+function all(node,test){return (test(node)?[node]:[]).concat(node.nodes.flatMap(c=>all(c,test)));}
+
+test('pin/download neither request a recording nor advertise an unavailable brief',()=>{
+ let n=card({...base,stage:'pin',revision:null,archiveSha256:null,briefAvailable:false});
+ assert.match(n.textContent,/未能锁定公开提交.*没有下载.*没有启动应用/);
+ assert.doesNotMatch(n.textContent,/录屏|产品研究/);
+ assert.equal(all(n,x=>x.tag==='input').length,0);
+ n=card({...base,stage:'download',archiveSha256:null,briefAvailable:false});
+ assert.match(n.textContent,/提交已固定.*没有启动应用/);
+ assert.doesNotMatch(n.textContent,/录屏|产品研究/);
+ assert.match(n.textContent,/填写同一提交的链接/);
+});
+
+test('automatic build recovery does not ask for assets or offer the same step twice',()=>{
+ const n=card({...base,briefAvailable:true,recovery:{missing:'旧句',action:'可提供预构建的公开版本或补充本地产品录屏'},
+   automaticRecovery:{...rec,authorPreview:{status:'checking'}}});
+ assert.match(n.textContent,/正在查找同一提交的不可变作者发布包/);
+ assert.equal(all(n,x=>x.tag==='input').length,0);
+ assert.doesNotMatch(n.textContent,/可提供预构建|补充本地产品录屏|试同提交的作者浏览器发布包/);
+ assert.equal(all(n,x=>x.tag==='a'&&x.href.endsWith('/brief.json')).length,1);
+});
+
+test('history distinguishes old navigation, observed-only, and verified v2',()=>{
+ const n=card({...base,stage:'action',previewHealth:{...h,schema:'studio/ready-preview/v1',entry:'data/tos.example.html'},observedPreviews:seen});
+ assert.match(n.textContent,/历史记录曾打开页面：data\/tos.example.html.*未核定/);
+ assert.match(n.textContent,/浏览器探测打开：docs\/help.html.*未验证产品动作或后端/);
+ assert.match(n.textContent,/\u64cd\u4f5c\u8d44\u683c\u68c0\u67e5/);
+ assert.doesNotMatch(n.textContent,/example.invalid|已验证同一归档/);
+ const ready={...base,stage:'capture',singleActionVerified:true,previewHealth:h};
+ assert.match(card(ready).textContent,/已验证同一归档的隔离浏览器入口：dist\/index.html.*未运行后端/);
+ for(const bad of [{...h,archiveSha256:'f'.repeat(64)},{...h,exactArchiveDocument:false},{...h,entry:'../../secret'},{...h,backendVerified:true}]){
+  assert.doesNotMatch(card({...ready,previewHealth:bad}).textContent,/已验证同一归档/);
+ }
+ assert.doesNotMatch(card({...ready,selectedEntry:'other.html'}).textContent,/已验证同一归档/);
+});
+
+test('primary status stays failed while fallback is checked or runs out of material',async()=>{
+ const c={...base,automaticRecovery:{...rec,editorial:{status:'checking'}}};
+ state={features:{},history:[],task:{busy:true,current:c}};await ctx.pollDiag();
+ assert.match(fields.diagLive.textContent,/主流程未通过.*正在.*找授权界面素材/);
+ c.automaticRecovery.editorial.status='no-material';state.task.busy=false;await ctx.pollDiag();
+ assert.match(fields.diagLive.textContent,/主流程未通过.*未找到足够授权素材/);
+ assert.equal(c.status,'failed');
+});

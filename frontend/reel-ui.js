@@ -294,16 +294,20 @@ async function recoveryEntries(zone,item){
 }
 
 function addFootageTools(row,item){
- const id=item.id,wrap=document.createElement('details'),summary=document.createElement('summary');summary.textContent='补充录屏 / 恢复已有进度';wrap.append(summary);
+ if(!FAILURE_DID.test(item.id||''))return;
+ const allowFootage=footageAllowed(item);
+ if(!allowFootage&&!hasArchive(item)&&!(item.stage==='download'&&pinnedDiagnosisLink(item)))return;
+ const id=item.id,wrap=document.createElement('details'),summary=document.createElement('summary');
+ summary.textContent=allowFootage?'恢复已有进度 / 可选补充录屏':'查看同一来源的恢复选项';
+ wrap.append(summary);
  const role=document.createElement('select');for(const [v,t] of [['result','缺失的结果'],['action','缺失的操作'],['context','补充场景']]){const op=document.createElement('option');op.value=v;op.textContent=t;role.append(op)}
  const file=document.createElement('input');file.type='file';file.accept='video/mp4,video/quicktime,video/webm';const msg=document.createElement('p'),save=document.createElement('button');save.type='button';save.textContent='保存本地录屏';
  save.onclick=async()=>{try{save.disabled=true;const b=await sendClip(id,file.files[0],role.value);file.value='';msg.replaceChildren(document.createTextNode('已保存用户来源，未当作自动验证。 '),link('查看补充镜头','/user-footage/'+id+'/'+b.id));recordingActions(existing,id,b)}catch(e){msg.textContent=e.message}finally{save.disabled=false}};
  const existing=document.createElement('div'),entries=document.createElement('div');let loaded=false,checkedEntries=false;
  wrap.ontoggle=async()=>{if(!wrap.open)return;
  if(!checkedEntries){checkedEntries=true;recoveryEntries(entries,item)}
- if(loaded)return;try{const b=await fetch('/api/diagnosis/'+id+'/recordings').then(r=>r.json());if(Array.isArray(b)){for(const x of b)recordingActions(existing,id,x);loaded=true}}catch{}};
- if(item.sourceClass==='public-github'&&item.recoveryMode!=='author-browser-release'&&item.status==='failed'&&
-    ['build','startup'].includes(item.stage)&&item.archiveSha256&&!item.singleActionVerified){
+ if(loaded||!allowFootage)return;try{const b=await fetch('/api/diagnosis/'+id+'/recordings').then(r=>r.json());if(Array.isArray(b)){for(const x of b)recordingActions(existing,id,x);loaded=true}}catch{}};
+ if(manualAuthorAllowed(item)){
    const release=document.createElement('button');release.type='button';release.textContent='试同提交的作者浏览器发布包';
    release.onclick=async()=>{release.disabled=true;msg.textContent='正在核对作者公开发布包。原失败不变，不计自动首跑。';
      try{const res=await fetch('/api/diagnosis/'+id+'/resume-release',{method:'POST',headers:{'x-session':token()}});
@@ -312,7 +316,9 @@ function addFootageTools(row,item){
    };
    wrap.append(release,proofLine('这是独立的备用入口。即使成功出片，也不会记为已从源码构建。'));
  }
- wrap.append(entries,role,file,save,msg,existing);
+ wrap.append(entries);
+ if(allowFootage)wrap.append(proofLine('录屏为可选补充，单独保留来源，不是进入自动流程的条件。'),role,file,save,existing);
+ wrap.append(msg);
 
   if(!['candidate','author_candidate','working'].includes(item.status)&&item.recoveryMode!=='author-browser-release'){
     const b=document.createElement('button');b.type='button';
@@ -348,13 +354,66 @@ function pinnedDiagnosisLink(item){
  return 'https://github.com/'+item.repo+'/tree/'+item.revision;
 }
 function hasArchive(item){return FAILURE_IMAGE.test(item?.archiveSha256||'')&&!!pinnedDiagnosisLink(item);}
+function footageAllowed(item){
+ return hasArchive(item)&&!['pin','download','build','startup','release'].includes(item.stage)&&
+  !['working','awaiting_checkpoint'].includes(item.status);
+}
+function manualAuthorAllowed(item){
+ return item.sourceClass==='public-github'&&item.recoveryMode!=='author-browser-release'&&item.status==='failed'&&
+  ['build','startup'].includes(item.stage)&&hasArchive(item)&&!item.singleActionVerified&&
+  item.automaticRecovery?.schema!=='studio/automatic-recovery/v1';
+}
 function recoverySummary(item){
  const reason=item.reason;
- if(item.stage==='download'&&!hasArchive(item)&&pinnedDiagnosisLink(item))return '提交已固定，还没有完整归档；这次没有运行应用。可填写同一提交的链接另试，原失败保留。';
- if(reason==='narrative_rejected_unsafe_route_attempt')return '打开了应用，后续操作触发隔离规则，未完成后续结果。继续沿用隔离；可补充本机录屏中的缺失过程。';
- if(reason==='candidate_changed_after_clean_launch')return '初次看到候选控件，但从干净会话重新打开时没能定位同一控件。';
- if(item.stage==='result'&&!item.singleActionVerified)return '已经过操作尝试，但没有独立验证出业务结果。若有录屏，请补实际反馈和结果，而不只是输入。';
- if(item.status==='partial')return '原任务和已有证据保留。展开详情看已经保存了什么，再决定恢复或补录。';
+ if(item.stage==='pin'&&!hasArchive(item))return '未能锁定公开提交；没有下载归档，也没有启动应用。可按原地址和分支重试。';
+ if(item.stage==='download'&&!hasArchive(item)&&pinnedDiagnosisLink(item))return '提交已固定，归档未取全。没有启动应用；可按同一提交重新获取。';
+ if(['build','startup'].includes(item.stage)&&item.automaticRecovery?.schema!=='studio/automatic-recovery/v1')
+  return (item.stage==='build'?'源码构建未通过。':'应用启动未通过。')+'原始记录保留；这条记录没有自动兜底结果。';
+ if(reason==='narrative_rejected_unsafe_route_attempt')return '后续动作触发隔离规则，没有完成业务结果。原任务和已核验证据保留。';
+ if(reason==='candidate_changed_after_clean_launch')return '初次看到候选控件，但从干净会话重新打开时未能定位同一控件。';
+ if(item.stage==='result'&&!item.singleActionVerified)return '尝试了操作，但没有独立验证出业务结果。';
+ if(item.status==='partial')return '原任务和已有证据已保留；展开详情查看已保留内容和可复用阶段。';
+ return '';
+}
+function validPreviewEntry(value){
+ return typeof value==='string'&&value.length>0&&value.length<=239&&
+  !/[\\:?#%\u0000-\u001f\u007f]/.test(value)&&
+  value.split('/').every(part=>part.length>0&&part!=='.'&&part!=='..');
+}
+function previewSummary(item){
+ const h=item.previewHealth;
+ if(!hasArchive(item)||!h||h.archiveSha256!==item.archiveSha256||!validPreviewEntry(h.entry)||
+    h.httpStatus!==200||h.visibleWorkspace!==true||h.backendVerified!==false)return '';
+ if(h.schema==='studio/ready-preview/v2'&&h.adapter==='isolated-static-browser'&&
+    h.exactArchiveDocument===true&&h.sameOriginDocument===true&&h.safeDocumentChecks===true&&
+    /^[a-f0-9]{24}$/.test(h.documentStamp||'')&&item.singleActionVerified===true&&
+    (!item.selectedEntry||h.entry===item.selectedEntry))
+   return '已验证同一归档的隔离浏览器入口：'+proofText(h.entry,100)+'。只验证了浏览器页面，未运行后端。';
+ if(h.schema==='studio/ready-preview/v1')
+   return '历史记录曾打开页面：'+proofText(h.entry,100)+'。旧记录未核定该页面是产品入口，未验证后端。';
+ return '';
+}
+function observedPreviewSummaries(item){
+ const p=item.observedPreviews;
+ if(!hasArchive(item)||!p||p.schema!=='studio/observed-preview/v1'||p.archiveSha256!==item.archiveSha256||
+    p.backendVerified!==false||!Array.isArray(p.entries)||p.entries.length>6)return [];
+ return p.entries.filter(e=>e&&validPreviewEntry(e.entry)&&
+    Number.isSafeInteger(e.visibleNodes)&&e.visibleNodes>=0&&e.visibleNodes<=10000&&
+    Number.isSafeInteger(e.eligiblePlans)&&e.eligiblePlans>=0&&e.eligiblePlans<=10000)
+  .slice(0,3).map(e=>'浏览器探测打开：'+proofText(e.entry,100)+'。仅证明该页面打开，未验证产品动作或后端。');
+}
+function automaticProgress(item){
+ const r=item?.automaticRecovery;if(!r||r.schema!=='studio/automatic-recovery/v1')return '';
+ const a=r.authorPreview?.status,p=r.partialAction?.status,m=r.editorial?.status;
+ if(a==='checking')return '主流程未通过，正在自动核对同一提交的作者发布包';
+ if(p==='checking')return '主流程未通过，正在保留可复验的单项动作';
+ if(m==='checking')return '主流程未通过，正在从同一提交查找授权界面素材';
+ if(m==='rendering')return '主流程未通过，正在制作无实机证明的静音资料片';
+ if(a==='candidate')return '源流程未通过，已有独立的作者发布包实拍候选';
+ if(p==='candidate')return '完整流程未验证，已保留单项动作证据';
+ if(m==='candidate')return '主流程未通过，已有备用静音资料片';
+ if(m==='no-material')return '主流程未通过；自动兜底未找到足够授权素材';
+ if(m==='unavailable')return '主流程未通过；自动兜底未产出可核验资料片';
  return '';
 }
 function exactDiagnosis(doc,item,kind){
@@ -436,7 +495,7 @@ function appendDiagnosisContext(body,item,receipt,trial,narrative,index){
   'reuse-verified-stage':'恢复会复用同一归档和已核验入口；从该阶段重新采集，不从断开那一秒续录。',
   'replay-pinned-archive':'恢复会重放同一归档；旧取证和失败记录保留；不会拿不兼容的旧镜头直接拼接。',
   'recheck-saved-film':'恢复会用同一归档和保存的证据重试后段；如旧版本不兼容，保留原记录并报告。',
-  'capture-retries-exhausted':'现有补拍次数已用完。原证据可查，缺失的结果可补本机录屏。',
+  'capture-retries-exhausted':'本次自动补拍次数已用完，原证据仍可查看。',
   'not-available':'当前未能确认同一归档或安全的恢复路径。不要换版本冒充原任务恢复。'
  })[how];
  if(hint)body.append(proofLine(hint));
@@ -457,6 +516,7 @@ function diagnosisLabel(item){
  if(item.status==='verified')return '已验证单项反馈 · 非成片';
  if(item.status==='awaiting_checkpoint')return '上次执行待确认';
  if(item.status==='interrupted')return '上次执行已中断';
+ if(item.status==='failed'&&item.stage==='action')return '\u672a\u901a\u8fc7 \u00b7 \u64cd\u4f5c\u8d44\u683c\u68c0\u67e5';
  if(item.status==='failed')return '未通过 · '+(stageCN[item.stage]||item.stage||'内置流程');
  return item.status==='working'?'处理中':'没有完成记录';
 }
@@ -674,8 +734,9 @@ function renderDiagnosisCard(item,host){
   if(pin||revision)row.append(proofLine([pin,revision&&'固定提交：'+revision].filter(Boolean).join(' · ')));
  if(item.projectCard&&item.projectCard.title)row.append(researchCard(item));
  const text=document.createElement('small');text.textContent=explain(item.reason)+' ';row.append(text);
- row.append(link('查看判定记录','/diagnosis/'+item.id+'/receipt.json'),document.createTextNode(' · '),
-            link('产品研究','/diagnosis/'+item.id+'/brief.json'));
+  row.append(link('查看判定记录','/diagnosis/'+item.id+'/receipt.json'));
+  if(item.briefAvailable===true&&hasArchive(item))row.append(document.createTextNode(' · '),
+             link('产品研究','/diagnosis/'+item.id+'/brief.json'));
  if(item.recoveryMode==='author-browser-release'&&item.parent&&FAILURE_DID.test(item.parent))row.append(document.createTextNode(' · '),link('查看原源码记录','/diagnosis/'+item.parent+'/receipt.json'));
  if(item.capturedSteps)row.append(document.createTextNode(' · '),link('连续动作证据','/diagnosis/'+item.id+'/narrative.json'));
  if(item.stagedCandidate&&!item.nativeCandidate)row.append(document.createTextNode(' · '),
@@ -683,18 +744,18 @@ function renderDiagnosisCard(item,host){
  if(item.nativeCandidate)row.append(document.createTextNode(' · '),
        link(item.status==='author_candidate'?'查看作者发布包实拍候选':'查看本次成片','/review-media/'+item.nativeCandidate+'/film.mp4'),document.createTextNode(' · '),
        link('成片证据','/review-media/'+item.nativeCandidate+'/review.json'));
-  const direct=!item.automaticRecovery&&['failed','partial'].includes(item.status)?recoverySummary(item):'';
-  const health=item.previewHealth;
-  if(health&&health.schema==='studio/ready-preview/v1'&&health.httpStatus===200&&health.visibleWorkspace===true)
-   row.append(proofLine('已打开并检查隔离浏览器预览：'+proofText(health.entry,100)+'。此项不表示后端已经启动。'));
-  const runtime=item.runtimeEvidence;
-  if(!health&&runtime&&runtime.reason==='verified_isolated_runner_unavailable')
-   row.append(proofLine('找到了仓库的构建或启动线索；当前没有经过验证的全栈隔离运行环境，未执行仓库代码。'));
-  automaticRecoveryDetails(row,item);
-  if(direct)row.append(proofLine(direct));
-  else if(item.recovery)row.append(proofLine(item.recovery.missing+' '+item.recovery.action));
+   const direct=['failed','partial'].includes(item.status)?recoverySummary(item):'';
+   const health=previewSummary(item);
+   if(health)row.append(proofLine(health));
+   if(!health||item.previewHealth?.schema!=='studio/ready-preview/v2')
+    for(const line of observedPreviewSummaries(item))row.append(proofLine(line));
+   const runtime=item.runtimeEvidence;
+   if(runtime?.reason==='verified_isolated_runner_unavailable')
+    row.append(proofLine('找到了构建或启动线索；当前没有经验证的全栈隔离运行环境，未执行仓库的安装、构建或后端启动。'));
+   automaticRecoveryDetails(row,item);
+   if(direct)row.append(proofLine(direct));
  if(item.status==='awaiting_checkpoint')row.append(proofLine('本次启动没有检测到这项任务在运行。为避免重复执行，距最近记录未满 13 分钟时不能恢复。'));
- if(item.status==='interrupted')row.append(proofLine('已写入的素材和证据仍可查看。打开下方「补本地录屏 / 恢复当前进度」，系统会尝试复用已核验的阶段；未保存的过程不会从原秒数续跑。'));
+ if(item.status==='interrupted')row.append(proofLine('已写入的素材和证据仍可查看。打开下方的恢复选项，系统会尝试复用已核验的阶段；未保存的过程不会从原秒数续跑。'));
  if(item.singleActionVerified)row.append(document.createTextNode(' · '),link('原始重放记录','/diagnosis/'+item.id+'/trial.json'));
  const details=failureDisclosure(item);if(details)row.append(details);
  if(!['working','awaiting_checkpoint'].includes(item.status)&&!isFixtureDiagnosis(item))addFootageTools(row,item);
@@ -765,7 +826,13 @@ function diagnosisRequest(){
 el('jobHistoryJump').addEventListener('click',()=>{el('jobHistory').open=true});
 async function pollDiag(){try{const ans=await fetch('/api/diagnosis/status',{cache:'no-store'});if(!ans.ok)throw Error('读取失败');const s=await ans.json();
  setBranchCapability(s.features?.githubBranchSelection===true);
- const c=s.task.current;el('diagnose').disabled=!!s.task.busy;el('diagLive').textContent=c&&(!isFixtureDiagnosis(c)||showFixtureHistory)?(s.task.busy?'正在'+(stageCN[c.stage]||c.stage):diagnosisLabel(c))+' · '+c.repo+(sourceBranchLabel(c)?' · '+sourceBranchLabel(c):'')+(c.revision?' · '+c.revision:'')+(c.reason?' · '+explain(c.reason):''):'';
+  const c=s.task.current;el('diagnose').disabled=!!s.task.busy;
+  const recovery=automaticProgress(c);
+  const progressing=['working','queued','running'].includes(c?.status);
+  const outcome=recovery||(s.task.busy&&progressing?'正在'+(stageCN[c.stage]||c.stage):c&&diagnosisLabel(c));
+  el('diagLive').textContent=c&&(!isFixtureDiagnosis(c)||showFixtureHistory)?
+    outcome+' · '+c.repo+(sourceBranchLabel(c)?' · '+sourceBranchLabel(c):'')+
+    (c.revision?' · '+c.revision:'')+(!recovery&&c.reason?' · '+explain(c.reason):''):'';
 diagnosisHistory=Array.isArray(s.history)?s.history.filter(x=>x&&typeof x.repo==='string'&&FAILURE_DID.test(x.id)):[];
 el('jobHistoryJump').hidden=!diagnosisHistory.length;
 if(c&&(c.status==='candidate'||c.status==='staged')&&!s.task.busy){
