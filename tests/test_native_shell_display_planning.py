@@ -11,9 +11,9 @@ def row(i, tag, kind, label, shell=""):
 class ChromePlanning(TestCase):
     def test_explicit_shell_toggles_consume_neither_generic_probe_nor_combinations(self):
         for label in ("Toggle theme","Toggle dark mode","Switch theme"):
-            theme=row(0,"button","button",label,label)
-            name=row(1,"input","text","Sample name")
-            main=row(2,"button","button","Calculate")
+            theme=dict(row(0,"button","button",label,label),scopeKey="region:0")
+            name=dict(row(1,"input","text","Sample name"),scopeKey="region:0")
+            main=dict(row(2,"button","button","Calculate"),scopeKey="region:0")
             old=plans([dict(theme,shellDisplay=""),name,main])
             new=plans([theme,name,main])
             exercised=[s for p in old for s in p if s["row"]["i"]==0]

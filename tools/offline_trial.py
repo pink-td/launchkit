@@ -435,8 +435,13 @@ SECRET_JS = """
   Array.from(document.querySelectorAll('input,textarea,[contenteditable]')).slice(0,200)
     .map(e=>String(e.value || e.innerText || '').slice(0,400)).join(' ')
 """
+from tools.native_action_scope import SCOPE_JS
+
 CONTROLS_JS = """
-(nodes) => nodes.slice(0,140).map((e,i)=>{
+(nodes) => {
+const scopes=(
+""" + SCOPE_JS + """\n)(nodes.slice(0,140));
+return nodes.slice(0,140).map((e,i)=>{
   const r=e.getBoundingClientRect(), s=getComputedStyle(e), b=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
   if(e.disabled || e.readOnly || e.closest('[inert],[aria-hidden=true],[aria-disabled=true],a[href]') ||
       s.visibility!=='visible' || Number(s.opacity)<.75 || !e.contains(b) ||
@@ -446,7 +451,7 @@ CONTROLS_JS = """
   const landmark=e.closest('header,nav,main,aside,footer,article,section,[role=banner],[role=navigation],[role=main],[role=region],[role=dialog],[role=toolbar]');
   const shell=!!landmark&&(landmark.matches('header,[role=banner],nav,[role=navigation]'))&&!landmark.closest('main,article,aside,[role=main]');
   const frm=e.form||e.closest('form');const localForm=!!frm&&!frm.getAttribute('action')&&!frm.getAttribute('target')&&!frm.querySelector('input[type=password],input[type=email],input[type=tel],input[type=file],input[autocomplete*=password]');
-  return {i,role:e.getAttribute('role')||'',localForm, shellDisplay: shell && !e.hasAttribute('aria-controls') && !e.hasAttribute('data-target') ? (e.getAttribute('aria-label')||'').slice(0,65) : '', choiceGroup:opt?groups.indexOf(group):-1, choiceLabel:opt?(group.getAttribute('aria-label')||''):'', choiceActive:opt&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'||Array.from(e.classList).some(n=>/^(?:active|selected|chosen|current)(?:$|[-_])|[-_](?:active|selected)$/.test(n))), tag:e.tagName.toLowerCase(), type:e.type||'', inputmode:e.inputMode||'', pattern:e.getAttribute('pattern')||'', placeholder:e.getAttribute('placeholder')||'', form:!!e.form || !!e.closest('form'),
+  return {i,scopeKey:scopes[i]||'',role:e.getAttribute('role')||'',localForm, shellDisplay: shell && !e.hasAttribute('aria-controls') && !e.hasAttribute('data-target') ? (e.getAttribute('aria-label')||'').slice(0,65) : '', choiceGroup:opt?groups.indexOf(group):-1, choiceLabel:opt?(group.getAttribute('aria-label')||''):'', choiceActive:opt&&(e.getAttribute('aria-selected')==='true'||e.getAttribute('aria-checked')==='true'||Array.from(e.classList).some(n=>/^(?:active|selected|chosen|current)(?:$|[-_])|[-_](?:active|selected)$/.test(n))), tag:e.tagName.toLowerCase(), type:e.type||'', inputmode:e.inputMode||'', pattern:e.getAttribute('pattern')||'', placeholder:e.getAttribute('placeholder')||'', form:!!e.form || !!e.closest('form'),
     id:e.id || '', label:[e.getAttribute('aria-label'),e.labels?.[0]?.innerText,
       e.innerText,e.getAttribute('title'),e.getAttribute('placeholder'),e.type==='button'?e.value:e.type==='file'&&e.accept?'Local file ('+String(e.accept).slice(0,45)+')':'']
         .find(x=>x && x.trim())?.slice(0,90) || '',
@@ -456,6 +461,7 @@ CONTROLS_JS = """
       label:(o.label||'').slice(0,90),value:(o.value||'').slice(0,90)})),
     min:e.min||'', max:e.max||'', box:[r.x,r.y,r.width,r.height]};
 }).filter(Boolean)
+}
 """
 TEXT_JS = """
 () => {
@@ -481,6 +487,37 @@ def option_ok(row,value):
     label=row.get('label','')
     return (type(row.get('choiceGroup')) is int and row['choiceGroup']>=0 and value==label and 0<len(label)<=55 and
             not row.get('form') and not row.get('choiceActive') and not DENY.search(label+' '+row.get('choiceLabel','')) and not SECRET.search(label))
+WORKFLOW_SCOPE=re.compile(r"(?:form|target|region|cluster|choice):[0-9]{1,4}(?:/[0-9]{1,4}){0,15}\Z")
+
+
+def workflow_scope(value):
+    return isinstance(value,str) and bool(WORKFLOW_SCOPE.fullmatch(value))
+
+
+def bound_combination(plan,*,basis=None):
+    if len(plan)<2:return None
+    scopes=[p["row"].get("scopeKey") for p in plan]
+    scope=scopes[0]
+    if (not workflow_scope(scope) or any(q!=scope for q in scopes) or
+        basis is not None and not scope.startswith(basis+":")):return None
+    views=[p["row"].get("i") for p in plan]
+    if any(type(i) is not int for i in views) or len(set(views))!=len(views):return None
+    return [dict(p,workflowScope=scope) for p in plan]
+
+
+def scoped_click_plans(fill,clicks):
+    # A visible safe button is not a commit for every editable field on the page.
+    out=[]
+    for click in clicks[:8]:
+        compatible=[f for f in fill if bound_combination(f+click)]
+        if len(compatible)>=2:
+            paired=bound_combination(compatible[0]+compatible[1]+click)
+            if paired:out.append(paired)
+        out.extend(p for f in compatible[:2] if (p:=bound_combination(f+click)))
+        if len(out)>=6:break
+    return out[:6]
+
+
 def paired_choice(rows,fill):
     # Two declared listboxes with a shared vocabulary frequently describe a source and destination.
     # Do not guess units, categories or formulas. A configured state must still produce a true native result.
@@ -492,15 +529,17 @@ def paired_choice(rows,fill):
     for pos,a in enumerate(groups.values()):
         for b in list(groups.values())[pos+1:]:
             common={r['label'] for r in a}&{r['label'] for r in b}
-            if len(common)<2:continue
+            shared=a[0].get('scopeKey')
+            if len(common)<2 or not workflow_scope(shared) or not shared.startswith('choice:') or any(r.get('scopeKey')!=shared for r in a+b):continue
             used={r['label'] for r in a+b if r.get('choiceActive')}
             # Widgets without aria-selected often default to their first visible option. Do not
             # spend the filming action re-selecting that same idle value on both sides.
             used.update([a[0]['label'],b[0]['label']])
             dest=next((r for r in b if option_ok(r,r['label']) and r['label'] in common-used),None)
             if not dest:continue
-            numeric=next((v for v in fill if len(v)==1 and re.fullmatch(r'-?\d+(?:\.\d+)?',v[0]['value'])),None)
-            if numeric:pairs.append([{'row':dest,'op':'choose','value':dest['label']},numeric[0]])
+            numeric=next((v for v in fill if len(v)==1 and v[0]['row'].get('scopeKey')==shared and re.fullmatch(r'-?\d+(?:\.\d+)?',v[0]['value'])),None)
+            paired=bound_combination([{'row':dest,'op':'choose','value':dest['label']},numeric[0]],basis='choice') if numeric else None
+            if paired:pairs.append(paired)
     return pairs[:1]
 
 def form_facts(page):
@@ -1314,20 +1353,23 @@ def plans(rows):
                     commits.append(f+[{"row":c,"op":"enter","value":"Enter"}])
         elif CLICK.search(text) and not decorative_shell_display(c) and (typ == "button" or not c["form"] and tag != "input"):
             clicks.append([{"row": c, "op": "click", "value": ""}])
-    # Globally identical schedule; up to two inputs form one multi-step hypothesis.
-    combos = [p + q for q in clicks[:2] for p in fill[:2]]
-    if len(fill) > 1:
-        combos = [fill[0] + fill[1] + c for c in clicks[:2]] + combos
+    # The same frozen policy is used for each application; grouping needs a live owner witness.
+    combos=scoped_click_plans(fill,clicks)
     apply_buttons=[c for c in rows if c.get("type")=="button" and not c.get("form") and re.fullmatch(r"(?:parse|render|display|view|show|import|load)(?:\s+(?:data|table|preview|sample|dataset))?|解析|显示表格|预览",c["label"].strip(),re.I) and not DENY.search(c.get("hint","")+" "+c["label"])]
     authored_clean_samples=[plan for plan in samples if plan[0]["value"]=="sample:csv-dedup"]
     samples=[plan for plan in samples if plan[0]["value"]!="sample:csv-dedup"]
-    samples=authored_clean_samples[:1]+samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
+    scoped_samples=[]
+    for plan in samples[:2]:
+        possibilities=[p for b in apply_buttons[:8] if (p:=bound_combination(plan+[{"row":b,"op":"click","value":""}]))]
+        if len(possibilities)==1:scoped_samples.extend(possibilities)
+    samples=authored_clean_samples[:1]+samples[:2]+scoped_samples
     return (keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
+             **({"workflowScope":p["workflowScope"]} if workflow_scope(p.get("workflowScope")) else {}),
              **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
 
 
@@ -2185,6 +2227,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 live = {r["i"]: r for r in available_controls(page)}.get(c["i"], {})
                 if not all(live.get(k) == c[k] for k in ("tag", "type", "id", "label")):
                     raise Rejection("action", "candidate_changed_before_action")
+                if p.get("workflowScope") is not None and (not workflow_scope(p["workflowScope"]) or live.get("scopeKey")!=p["workflowScope"]):
+                    raise Rejection("action","native_workflow_scope_changed_before_action")
                 if live.get("form") or c.get("formKey"):
                     if (not live.get("form") or any(not c.get(k) or c.get(k)!=live.get(k) for k in ("formKey","formDomain"))):
                         raise Rejection("action","local_form_ownership_changed")

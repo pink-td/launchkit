@@ -269,6 +269,9 @@ def restore_step(page, spec):
         row = viable[0]
     else:
         raise Stop("action", "ambiguous_live_control")
+    scope=spec.get("workflowScope")
+    if scope is not None and (not gate.workflow_scope(scope) or row.get("scopeKey")!=scope):
+        raise Stop("action","native_workflow_scope_changed_before_action")
     op, probe = spec["op"], spec["probe"]
     typ, tag = row["type"], row["tag"]
     if spec.get("collectionKey") or spec.get("inventoryQuantity"):
@@ -453,6 +456,9 @@ def checked_specs(group):
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
                 s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate")):
             raise Stop("input", "invalid_seed_native_action")
+    keys=[s.get("workflowScope") for s in group]
+    if any(k is not None for k in keys) and (len(group)<2 or not gate.workflow_scope(keys[0]) or any(k!=keys[0] for k in keys)):
+        raise Stop("input","native_workflow_scope_not_bound_to_all_steps")
     return group
 
 
@@ -631,7 +637,9 @@ def one_group(page, specs, negative=False, need_frames=True):
                             "setupOnly":i!=len(specs)-1,"nativeControlROI":hit})
             if need_frames and i != len(specs) - 1:
                 frames.append(shot(page))
-            live.append({"row": row, "op": s["op"], "value": s["probe"]})
+            action={"row":row,"op":s["op"],"value":s["probe"]}
+            if "workflowScope" in s:action["workflowScope"]=s["workflowScope"]
+            live.append(action)
         if dated:
             try:dated["datedViewportShift"]=gate.position_dated_camera(page,dated_anchor)
             except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
