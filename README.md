@@ -44,7 +44,7 @@ python -m pip install --only-binary=:all: --target .runtime -r requirements-loca
 .\Motion.cmd --doctor --json
 ```
 
-看 `film-recipe-locked-assets` 是否还缺固定资源，另核对 Python、前端、编解码器、Edge 和磁盘空间。预检不安装、不访问网络、不启动工作台，也不读取配置内容。`ready-static` 表示静态资源检查通过，实际出片还取决于目标仓库和可用磁盘。
+先看 `capture-and-render-source-files` 是否缺工作台、取证或剪辑的源码，再看 `film-recipe-locked-assets` 是否还缺固定资源。其余检查包括 Python、前端、编解码器、Edge 和磁盘空间。预检不安装、不访问网络、不启动工作台，也不读取配置内容。`ready-static` 表示静态资源检查通过，实际出片还取决于目标仓库和可用磁盘。
 
 ### 启动工作台
 
