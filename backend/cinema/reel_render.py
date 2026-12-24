@@ -1,5 +1,5 @@
 """Proof-led 1080p edit. Camera moves over decoded application frames, never recreated UI.
-The edit has its own score and evidence ledger; no source clip or source job is modified."""
+The edit preserves its evidence ledger; no source clip or source job is modified."""
 from __future__ import annotations
 import bisect, functools, io, json, math, os, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
@@ -175,16 +175,31 @@ def edit(j,intent,rows):
             s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS)
     return seg, sig, opener, ending, theme
 
-def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None):
+def _encoder_args(ffmpeg,work,duration,*,video_only):
+    cmd=[ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pix_fmt','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','pipe:0']
+    if video_only:
+        cmd+=['-map','0:v:0','-an']
+    else:
+        cmd+=['-i',str(work/'score.wav'),'-map','0:v:0','-map','1:a:0']
+    cmd+=['-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency','-x264-params','rc-lookahead=0:sync-lookahead=0:bframes=0','-crf','18','-pix_fmt','yuv420p']
+    if not video_only:cmd+=['-c:a','aac','-b:a','192k']
+    return cmd+['-movflags','+faststart','-t',f'{duration:.8f}',str(work/'film.mp4')]
+
+
+def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only=False):
+    if video_only and recut_audio is not None:raise ValueError('Video-only output cannot accept an audio source')
     segments,product,opener,ending,theme=edit(j,intent,rows)
     frames=sum(s['frames'] for s in segments);duration=frames/FPS
     primary,secondary=palette(j);ink=(239,240,234);muted=(168,176,177)
     soundtrack=j.get('finalPlan',{}).get('soundtrack')
-    if soundtrack not in SCORES:raise ValueError('Unknown project score')
+    if not video_only and soundtrack not in SCORES:raise ValueError('Unknown project score')
     from backend.cinema.launch_cut import KINDS as LAUNCH_KINDS
     launch=segments[0].get('visibleStoryPacing') in LAUNCH_KINDS
     audio_edit=None
-    if recut_audio is not None:
+    if video_only:
+        soundtrack=None
+        score={'events':[]}
+    elif recut_audio is not None:
         from backend.cinema.authorized_audio_retime import render_existing
         audio_edit=render_existing(tool('ffmpeg'),recut_audio,segments,work/'score.wav')
         soundtrack='approved-local-track-retimed'
@@ -237,7 +252,7 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None):
         # must be released before frames are decoded or the encoder is started.
         (work/'score-plan.json').write_text(json.dumps(dict(plan=score,duration=duration)),encoding='utf8')
         subprocess.run([sys.executable,'-B','-S','-m','backend.reel_audio',str(work)],check=True,timeout=70,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    ff=[tool('ffmpeg'),'-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pix_fmt','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','pipe:0','-i',str(work/'score.wav'),'-map','0:v:0','-map','1:a:0','-c:v','libx264','-threads','2','-preset','veryfast','-tune','zerolatency','-x264-params','rc-lookahead=0:sync-lookahead=0:bframes=0','-crf','18','-pix_fmt','yuv420p','-c:a','aac','-b:a','192k','-movflags','+faststart','-t',f'{duration:.8f}',str(work/'film.mp4')]
+    ff=_encoder_args(tool('ffmpeg'),work,duration,video_only=video_only)
     from backend.cinema.native_lens import Director
     clips=[Clip(folder,r) for r in rows];contact=[];poster=None;frame_count=0
     director=Director(j,intent,clips,rows,primary,secondary)
@@ -565,4 +580,4 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None):
     sheet=Image.new('RGB',(960,270*((len(contact)+1)//2)),(12,13,15))
     for i,f in enumerate(contact):sheet.paste(f,((i%2)*480,(i//2)*270))
     sheet.save(work/'contact.jpg',quality=88)
-    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio=audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='none; video only' if video_only else audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioMode='video-only' if video_only else 'approved-existing-audio' if audio_edit else 'legacy-score',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])

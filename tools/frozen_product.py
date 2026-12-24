@@ -43,7 +43,7 @@ def load_or_create(tag,verify=False):
         if saved['fingerprint']!=digest:raise ValueError('Product changed after freeze; do not count as blind first pass')
         return saved
     doc=dict(schema='studio-product-freeze/1',tag=tag,created=utc(),fingerprint=digest,inventory=data,
-        passRule='Only one unassisted public repository URL/commit, exact source -> local product brief -> causal gate -> continuous native recording and negative control/replay -> encoded H.264/AAC and native ROI matches -> verified output package. A technical candidate is not a commercial release.',
+        passRule='Only one unassisted public repository URL/commit, exact source -> local product brief -> causal gate -> continuous native recording and negative control/replay -> encoded video-only H.264 and native ROI matches -> verified output package. A technical candidate is not a commercial release.',
         noneOf=['user-provided recording','archived product recut','repo-specific adapters','paid model calls','running repository code on the host'])
     with out.open('x',encoding='utf8') as f:json.dump(doc,f,ensure_ascii=False,indent=2)
     return doc

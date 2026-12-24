@@ -121,6 +121,35 @@ def prepare(did):
 def signature():
     files=('backend/product_campaign.py','backend/release_preview.py','tools/pinned_browser_release.py','tools/locked_cdn_assets.py','tools/locked_cdn_fetch.py','tools/locked_cdn_npm.py','tools/locked_cdn_git.py','backend/product_brief.py','backend/cinema/reel_render.py','backend/cinema/native_lens.py','backend/cinema/launch_cut.py','backend/cinema/authorized_audio_retime.py','backend/cinema/shadow_lens.py','backend/cinema/reading_lens.py','backend/cinema/board_lens.py','backend/cinema/timer_lens.py','backend/cinema/raster_lens.py','backend/cinema/quiz_lens.py','backend/cinema/calendar_lens.py','backend/cinema/default_native_hook.py','backend/cinema/palette_lens.py','backend/cinema/readout_lens.py','backend/cinema/readout_question.py','backend/cinema/frame_check.py','backend/reel_audio.py','backend/editing/studio_score.py','tools/offline_trial.py','tools/documented_browser_entry.py','tools/classic_tailwind_projection.py','tools/module_preflight.py','tools/pinned_node_runtime.py','tools/module_preflight_ast.cjs','tools/archive_route.py','tools/narrative_capture.py','tools/business_outcome.py','tools/seed_fallback.py','backend/cinema/surface_proof.py','tools/media_workspace.py','tools/demo_inputs.py','tools/dataset_proof.py','tools/offline_ts.py','backend/capture_versions.py','backend/repo_shape.py','backend/cinema/action_clock.py','backend/cinema/native_value_proof.py','backend/cinema/comparison_lens.py','backend/cinema/sound_check.py','backend/cinema/launch_art.py','tools/local_samples.py','tools/scene_intent.py','tools/job_storage.py','tools/entry_gate.py','tools/visible_workspace.py','tools/workflow_hints.py','tools/local_form_scene.py','tools/local_collection_cluster.py','tools/inventory_native_proof.py','tools/markup_proof.py','tools/native_markdown_drop.py','tools/native_markdown_editor.py','tools/native_numeric_panel.py','tools/native_numeric_result.py','tools/numeric_panel_transport.py','tools/native_local_tabs.py','tools/native_dated_form.py','tools/native_dated_record_proof.py','tools/dated_record_flow.py','tools/native_pixel_grid.py','tools/native_pixel_grid_proof.py','tools/native_interval_widgets.py','tools/native_interval_action.py','tools/native_interval_result.py','tools/native_palette_widgets.py','tools/native_palette_action.py','tools/native_palette_proof.py','tools/native_shadow_action.py','tools/native_shadow_widgets.py','tools/native_shadow_proof.py','tools/native_collection_filter_action.py','tools/native_collection_filter_widgets.py','tools/native_collection_filter_proof.py','tools/data_reduction_action.py','tools/data_reduction_widgets.py','tools/data_reduction_proof.py','tools/live_numeric_widgets.py','tools/live_numeric_action.py','tools/live_numeric_proof.py','tools/live_text_widgets.py','tools/live_text_action.py','tools/live_text_proof.py','tools/text_metrics_widgets.py','tools/text_metrics_action.py','tools/text_metrics_proof.py','tools/optional_telemetry.py','tools/committed_text_sample.py','tools/single_outcome_story.py','backend/cinema/complete_workflow_lens.py','tools/native_board_proof.py','tools/native_timer_proof.py','tools/native_quiz_proof.py','tools/native_calendar_scene.py','tools/native_calendar_proof.py','tools/local_image_sample.py','tools/raster_scene_proof.py','tools/ink_surface.py','backend/cinema/brush_sound.py','tools/react_module_map.cjs','tools/react_export_slice.cjs','tools/react_link_worker.py','tools/browser_export_visibility.cjs','tools/browser_vendor.py','tools/browser_vendor_link.py','tools/browser_cjs.py','tools/browser_cjs_ast.cjs','tools/offline_react.py','tools/yarn_lock_view.py','tools/declared_source_alias.py','tools/offline_tailwind.py','tools/tailwind_theme_facts.py','tools/tailwind_theme_ast.cjs','tools/tailwind_class_facts.py','tools/tailwind_class_ast.cjs','tools/vendor_local_react/PROVENANCE.json','tools/vendor_local_react18/PROVENANCE.json','tools/vendor_local_react18/react-runtime-dom.mjs','tools/vendor_local_react18/react-dom.mjs')
     return hashlib.sha256(''.join(E.sha(E.secure(ROOT,*p.split('/'))) for p in files).encode()).hexdigest()
+def _final_tracks(info,expected_duration,*,video_only):
+    def bad():raise Blocked('screening','unexpected_final_tracks')
+    try:
+        streams=info['streams'];d=float(info['format']['duration'])
+        if not isinstance(streams,list) or not all(isinstance(s,dict) for s in streams):bad()
+        videos=[s for s in streams if s.get('codec_type')=='video']
+        audio=[s for s in streams if s.get('codec_type')=='audio']
+        v=videos[0]
+        if not (15<=d<=30 and abs(d-expected_duration)<=.10 and
+                (v.get('width'),v.get('height'),v.get('codec_name'))==(1920,1080,'h264')):bad()
+        if video_only:
+            if len(streams)!=1 or len(videos)!=1:bad()
+        elif not audio or audio[0].get('codec_name')!='aac':
+            bad()
+    except (KeyError,IndexError,TypeError,OverflowError):bad()
+    except ValueError as exc:
+        if isinstance(exc,Blocked):raise
+        bad()
+    return d
+
+
+def _assert_video_only_receipt(doc):
+    cut=doc.get('cut') or {}
+    if (doc.get('audioMode')!='video-only' or cut.get('audioMode')!='video-only' or
+        cut.get('soundtrack') is not None or cut.get('audioEdit') is not None or cut.get('scoreCues')!=[]):
+        raise Blocked('screening','unexpected_video_only_receipt')
+    _final_tracks(dict(streams=doc.get('streams'),format={'duration':doc.get('duration')}),cut.get('duration'),video_only=True)
+
+
 def build(did,operator_key=None,*,recut_from=None):
     from backend.cinema.reel_render import render
     folder,nar,gate,proof,rows=prepare(did)
@@ -158,13 +187,14 @@ def build(did,operator_key=None,*,recut_from=None):
     final=plain(rows[-1]['label'] if not rows[-1].get('resultIsLiteralText',True) else rows[-1]['after'],64)
     seed=int(rows[-1]['hash'][:12],16);is_tactile=any(x['op'] in ('drag','adjust','toggle','shadow_step') or x['resultKind'] in ('svg','canvas') for x in rows)
     family=(2,5,8) if is_tactile else (0,1,4) if before.replace('.','').isdigit() else (3,6,7)
-    songs=[k for k in SCORES if SCORES[k]['family'] in family];score=songs[seed%len(songs)]
+    songs=[k for k in SCORES if SCORES[k]['family'] in family] if recut_from is not None else []
+    score=songs[seed%len(songs)] if songs else None
     colors=('246276','62c8bb','ffae78') if family==(0,1,4) else ('373e5b','abbadc','eca978') if is_tactile else ('3a4750','b0c1aa','e3a36c')
     # This is an edit specification, not an invented historic "ready" job.
     from backend.product_brief import creative_premise
     brief['editorialPremise']=creative_premise(brief,rows)
     edit_spec=dict(nativeProduction=True,completeWorkflow=single,editorialPremise=brief['editorialPremise'],request=dict(repo=gate['repo']),brief=dict(problem=opening,documentedPosition=documented,documentedFriction=brief.get('documentedFriction'),documentedUseCases=brief.get('documentedUseCases') or []),productTitle=plain(brief.get('title'),60),
-                   finalPlan=dict(soundtrack=score,bpm=SCORES[score]['bpm'],studio=dict(palette=colors,arrangement='breaks' if is_tactile else 'pulse' if family==(0,1,4) else 'chamber')))
+                   finalPlan=dict(soundtrack=score,bpm=SCORES[score]['bpm'] if score else 108,studio=dict(palette=colors,arrangement='breaks' if is_tactile else 'pulse' if family==(0,1,4) else 'chamber')))
     intent=dict(opening=opening,ending=final)
     recipe=signature();input_sha=rows[0]['hash']
     assist_id=(operator_meta['sha256']+operator_key+E.sha(E.secure(ROOT,'backend','assisted_media.py'))+E.sha(E.secure(ROOT,'tools','recording_match.py'))) if match else ''
@@ -189,7 +219,8 @@ def build(did,operator_key=None,*,recut_from=None):
             raise Blocked('input','existing_audio_source_is_missing_or_no_longer_matches_its_local_receipt')
         recut_audio=dict(id=recut_from,sha256=audio_sha,path=med,segments=cuts['segments'],cues=cuts['scoreCues'])
     rid=hashlib.sha256((did+recipe+gate['archiveSha256']+input_sha+assist_id+
-                        ('existing-audio-retime/1:'+recut_audio['sha256'] if recut_audio else '')).encode()).hexdigest()[:16]
+                        ('existing-audio-retime/1:'+recut_audio['sha256'] if recut_audio else 'video-only/1')).encode()).hexdigest()[:16]
+    video_only=recut_audio is None
     from tools.job_storage import writable_media
     from tools.media_workspace import enough_for
     qa_d=(kind=='synthetic-local-regression')
@@ -197,9 +228,13 @@ def build(did,operator_key=None,*,recut_from=None):
     dest=E.secure(folder,'qa-screening') if qa_d else E.secure(DATA,'reels')
     dest.mkdir(exist_ok=True);out=E.secure(dest,rid)
     if out.exists():
-        doc=E.read(E.secure(out,'review.json'));return doc if doc.get('sha256')==E.sha(E.secure(out,'film.mp4')) else _bad()
+        doc=E.read(E.secure(out,'review.json'))
+        if video_only:_assert_video_only_receipt(doc)
+        return doc if doc.get('sha256')==E.sha(E.secure(out,'film.mp4')) else _bad()
     scratch=E.scratch_root();pending=E.secure(scratch,'ready-'+rid)
-    if pending.exists() and not qa_d:return E.promote(pending,out,rid)
+    if pending.exists() and not qa_d:
+        if video_only:_assert_video_only_receipt(E.read(E.secure(pending,'review.json')))
+        return E.promote(pending,out,rid)
     if qa_d:enough_for(dest,48*1024**2)
     if shutil.disk_usage(dest).free<E.MIN_FREE+4*1024*1024 or shutil.disk_usage(scratch).free<E.MIN_FREE+65*1024*1024:raise Blocked('edit','insufficient_space_to_render_safely')
     with tempfile.TemporaryDirectory(prefix='reel-',dir=scratch) as temp:
@@ -210,7 +245,7 @@ def build(did,operator_key=None,*,recut_from=None):
             from backend.assisted_media import render_sources
             try:source_dir,rows,operator_info=render_sources(work,nar,rows,match,operator_meta,operator_path)
             except (ValueError,OSError,subprocess.SubprocessError) as exc:raise Blocked('supplement',str(exc)[:160]) from None
-        try:cut=render(work,source_dir,edit_spec,intent,rows,E.tool,E.MIN_FREE,recut_audio=recut_audio)
+        try:cut=render(work,source_dir,edit_spec,intent,rows,E.tool,E.MIN_FREE,recut_audio=recut_audio,video_only=video_only)
         except (OSError,subprocess.SubprocessError,ValueError) as exc:raise Blocked('screening','render_or_native_frame_gate: '+str(exc)[:146]) from None
         checks=cut.get('nativeDecodedChecks') or []
         action_checks=[c for c in checks if not c.get('verificationRole')]
@@ -355,19 +390,21 @@ def build(did,operator_key=None,*,recut_from=None):
         elif comparison and sorted(c.get('verificationRole') for c in checks if c.get('verificationRole'))!=['comparison-original-1']*2+['comparison-original-2']*2:
             raise Blocked('screening','both_originals_required_in_final_comparison')
         f=work/'film.mp4';info=json.loads(subprocess.check_output([E.tool('ffprobe'),'-v','error','-show_entries','format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate','-of','json',str(f)],timeout=15))
-        v=next((s for s in info['streams'] if s['codec_type']=='video'),{});a=next((s for s in info['streams'] if s['codec_type']=='audio'),{})
-        d=float(info['format']['duration'])
-        if not(15<=d<=30 and abs(d-cut['duration'])<=.10 and v.get('width')==1920 and v.get('height')==1080 and v.get('codec_name')=='h264' and a.get('codec_name')=='aac'):raise Blocked('screening','unexpected_final_tracks')
-        from backend.cinema.sound_check import verify_audio
-        try:audioQC=verify_audio(E.tool('ffmpeg'),f,d)
-        except (ValueError,OSError,subprocess.SubprocessError) as exc:raise Blocked('screening','final_audio: '+str(exc)[:125]) from None
-        doc=dict(audioQC=audioQC,schema='studio/native-campaign/v1',id=rid,source=did,repo=gate['repo'],revision=gate['revision'],archiveSha256=gate['archiveSha256'],
+        d=_final_tracks(info,cut['duration'],video_only=video_only)
+        if video_only:
+            audioQC=dict(status='not-applicable',reason='video-only-no-audio-stream')
+        else:
+            from backend.cinema.sound_check import verify_audio
+            try:audioQC=verify_audio(E.tool('ffmpeg'),f,d)
+            except (ValueError,OSError,subprocess.SubprocessError) as exc:raise Blocked('screening','final_audio: '+str(exc)[:125]) from None
+        doc=dict(audioMode='video-only' if video_only else 'approved-existing-audio',audioQC=audioQC,schema='studio/native-campaign/v1',id=rid,source=did,repo=gate['repo'],revision=gate['revision'],archiveSha256=gate['archiveSha256'],
           trialSha256=E.sha(folder/'trial.json'),narrativeSha256=E.sha(nar/'narrative.json'),sourceClipSha256=input_sha,recipeSha256=recipe,operatorSupplement=operator_info,
           recognizedCaptureVersion=proof['recognizedCaptureVersion'],automaticFirstPass=kind=='native-github-single-session' and not bool(operator_key) and recut_from is None and record.get('firstPass',True) and proof['recognizedCaptureVersion']=='current',continuity='separate operator capture plus automatic source' if operator_key else 'one recorded application session',
           workflowMode='one-complete-result' if edit_spec['completeWorkflow'] else 'two-linked-results',
           created=datetime.now(timezone.utc).isoformat(),provenance=kind,selectedEntry=chosen or None,releaseApproved=False,technicalCandidate=True,
           duration=d,bytes=f.stat().st_size,sha256=E.sha(f),streams=info['streams'],research=brief,cut=cut,
           limitations=['Only observed same-session outcomes are certified.','Commercial quality, brand use and distribution rights require human review.'])
+        if video_only:_assert_video_only_receipt(doc)
         if author:
             doc.update(authorRelease=record["authorRelease"],sourceArchiveSha256=record["sourceArchiveSha256"],
                        sourceBuildReproduced=False,automaticFirstPass=False)
