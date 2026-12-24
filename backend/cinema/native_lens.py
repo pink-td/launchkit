@@ -109,6 +109,11 @@ class Director:
             if len(rows)==1:self.single_ending=completion(rows[0],clips[0])
             if not self.single_ending:
                 raise ValueError('The completed workflow lacks a readable original ending')
+        self.multi_scope={}
+        if self.native and (self.compare or {}).get('kind')=='native-imported-table-order':
+            from backend.cinema.complete_workflow_lens import select as original_scope
+            self.multi_scope={i:original_scope(row,clips[i]) for i,row in enumerate(rows)}
+            if not all(self.multi_scope.values()):raise ValueError('Linked table scene lost full native action context')
         from backend.cinema.palette_lens import select as native_palette
         self.palette_design=native_palette(rows,clips) if self.native else None
         from backend.cinema.readout_lens import select as native_readout
@@ -148,13 +153,14 @@ class Director:
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
-        if self.single_ending and role not in ('hook','end') and s.get('actionClock'):
+        full_plan=self.single_ending or self.multi_scope.get(idx)
+        if full_plan and role not in ('hook','end') and s.get('actionClock'):
             from backend.cinema.action_clock import position
             from backend.cinema.complete_workflow_lens import full_state, scoped_action
             if full_state(r):
                 clock=s['actionClock'];p=position(clock,k)
                 phase=(k-clock['actionFrame'])/max(1,clock['revealFrame']-clock['actionFrame'])
-                visual,lens=scoped_action(clip,r,self.single_ending,p,phase)
+                visual,lens=scoped_action(clip,r,full_plan,p,phase)
                 self.last_map=(p,lens)
                 return visual
         if self.readout_design and role in ('hook','end'):

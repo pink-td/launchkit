@@ -330,6 +330,13 @@ def build(did,operator_key=None,*,recut_from=None):
         comparison=cut['director'].get('comparison') or {}
         if any(r.get('resultKind')=='native-collection-filter' for r in rows) and not operator_key and comparison.get('kind')!='native-filtered-collection':
             raise Blocked('screening','filter_must_show_both_original_checked_subsets')
+        if any(r.get('resultKind')=='native-table-import' for r in rows) and not operator_key:
+            if comparison.get('kind')!='native-imported-table-order':raise Blocked('screening','table_import_must_close_on_both_native_states')
+            for i in (0,1):
+                shown=[c for c in checks if c.get('verificationRole')==f'comparison-original-{i+1}']
+                if (len(shown)!=2 or len({q['frame'] for q in shown})!=2 or any(q.get('sourceIndex')!=rows[i]['sourceFrames'][1] or
+                        q.get('sourceSha256')!=rows[i]['hash'] or q.get('sourceROI')!=rows[i]['resultROI'] for q in shown)):
+                    raise Blocked('screening','same_imported_table_both_native_orders_must_decode')
         if cut['director'].get('openingSource')=='native_verified_result_preview':
             previews=[c for c in checks if c.get('verificationRole')=='default-opening-original-result']
             if (len(previews)!=1 or previews[0].get('sourceIndex')!=rows[0]['sourceFrames'][1]

@@ -19,7 +19,7 @@ SIGNOFF_KIND = 'native-palette-signoff'
 SIZE = (1920, 1080)
 
 
-_FULL_STATE = frozenset(("native-merge-grid","native-table-sort"))
+_FULL_STATE = frozenset(("native-merge-grid","native-table-sort","native-table-import"))
 
 
 def full_state(row):
@@ -66,6 +66,8 @@ def scoped_action(clip,row,plan,pos,phase):
     img,_=clip.get(pos)
     if img.size!=plan.get('sourceSize'):raise ValueError('Native action viewport changed')
     control=_control_roi(row,clip)
+    if control is None and _safe_roi(row.get('control'))==_safe_roi(clip.row.get('control')):
+        control=_safe_roi(row.get('control'))
     required=_union_roi(basis[1],control)
     crop,rect=_placement(img.size,required)
     bx,by,w,h=rect

@@ -187,6 +187,19 @@ def select(rows):
     if all(isinstance(s,(tuple,list)) and len(s)==2 and all(type(i) is int for i in s) for s in starts):
         if not 0<=starts[0][0]<starts[0][1]<=starts[1][0]<starts[1][1]:
             return None
+    left,right=(r.get("surface") or {} for r in rows)
+    if (left.get("kind")=="native-table-import" and right.get("kind")=="native-table-sort" and
+        (a.get("op"),b.get("op"))==("table_import_step","table_sort_step") and
+        b.get("linkage")=="same_imported_original_rows_reordered_in_the_same_native_table"):
+        example=left.get("sourceExample") or {}; bounds=tuple(_roi(r.get("resultROI")) for r in rows)
+        if (not all(bounds) or not _association(*bounds,.76) or not all(starts) or
+            left.get("key")!=right.get("key") or left.get("buttonKey")!=right.get("buttonKey") or
+            not example.get("bindingSha256") or example["bindingSha256"]!=right.get("committedExampleBinding") or
+            example.get("rows")!=right.get("beforeRows") or right.get("sameOriginalRows") is not True):
+            return None
+        return dict(kind="native-imported-table-order",rows=[0,1],sourceSha256=sha,sourceFile=a["file"],
+                    nativeResultROIs=[list(v) for v in bounds],sourceExampleBinding=example["bindingSha256"],
+                    settingsAreNotOutputUnits=True)
     a_action,b_action=map(_action,rows)
     if (not a_action or not b_action or a_action[0] not in ("fill","select","choose","click","enter","adjust","toggle","numeric_panel","filter_step")
         or not a_action[1] or a_action[:3]!=b_action[:3]
@@ -431,7 +444,11 @@ def comparison_frame(clips,rows,plan,u,product,colors):
         proofs=plan.get('layoutProbes')
         if not isinstance(proofs,list) or len(proofs)!=2 or not all(k in names for k in proofs):raise ValueError("Unverified document layout caption")
         settings=[dict(kind="markup",tag="Recorded",value=names[k],source="observed native parsed structure") for k in proofs]
-    stacked=plan.get("kind")=="native-filtered-collection"
+    if plan.get('kind')=='native-imported-table-order':
+        settings=[dict(kind='table-stage',tag='Original',value='As loaded'),
+                  dict(kind='table-stage',tag='Result',value='Sorted')]
+    filter_stack=plan.get("kind")=="native-filtered-collection"
+    stacked=filter_stack or (plan.get("kind")=="native-imported-table-order" and max(r[2] for r in rois)>.62)
     bands=bool(settings and all(s['kind']=='color' and s.get('color') for s in settings))
     visual=_band_ground(settings,.65+.35*_ease(u)) if bands else Image.new("RGB",(W,H),base)
     if u>=.22:
@@ -450,7 +467,7 @@ def comparison_frame(clips,rows,plan,u,product,colors):
     split=_ease((u-.024)/.395)
     for i,(im,fr) in enumerate(raws):
         result=rois[i]
-        unit=_roi(rows[i].get('control')) if stacked else _unit_context(rows[i],result)
+        unit=_roi(rows[i].get('control')) if filter_stack else _unit_context(rows[i],result)
         framing=_union_roi(result,unit)
         sw,sh=im.size;must=_bbox_px(framing,im.size)
         if stacked:
@@ -489,14 +506,14 @@ def comparison_frame(clips,rows,plan,u,product,colors):
             underneath=visual.crop((rect[0],rect[1],rect[0]+rect[2],rect[1]+rect[3]))
             patch=Image.blend(underneath,patch,opacity)
         visual.paste(patch,rect[:2])
-        layer=_record(im,i,rows[i],fr,crop,rect,opacity,result=result,control=unit if stacked else None)
+        layer=_record(im,i,rows[i],fr,crop,rect,opacity,result=result,control=unit if filter_stack else None)
         if unit:
             visible_context=_map(_bbox_px(unit,im.size),crop,rect)
             if visible_context:
                 layer.update(nativeUnitLabelROI=visible_context,sourceNativeUnitLabelROI=list(unit))
         specs.append(layer)
     clear=False
-    if len(specs)==2 and all(s["resultROI"] and s["opacity"]==1 and (not stacked or s["controlROI"]) for s in specs):
+    if len(specs)==2 and all(s["resultROI"] and s["opacity"]==1 and (not filter_stack or s["controlROI"]) for s in specs):
         a,b=(s['targetRect'] for s in specs)
         clear=(a[1]+a[3]<=b[1]) if bands or stacked else (a[0]+a[2]<=b[0])
     if clear:
