@@ -284,10 +284,14 @@ def inspect(root):
                 reason='unsafe-or-unreadable')
     try:
         recipe=_recipe_sources(root)
-        missing=[p for p in recipe if not _kind(root,p,'file')]
+        # The published source and the separately supplied, hash-checked render
+        # assets are different prerequisites. Report each missing item once.
+        sources=[p for p in recipe if p not in _RENDER_LOCKS]
+        missing=[p for p in sources if not _kind(root,p,'file')]
         finding('capture-and-render-source-files','missing' if missing else 'ok',
                 'Restore the matching checkout source files before launching the workspace.' if missing else '',
-                requiredCount=len(recipe),missing=missing,check='static-listed-source-paths-only')
+                requiredCount=len(sources),missing=missing,bundledRenderPaths=len(recipe)-len(sources),
+                check='static-listed-source-paths-only')
     except (OSError,ValueError,SyntaxError):
         finding('capture-and-render-source-files','missing','Restore the matching product campaign source and its safe static inventory.',
                 reason='source-inventory-unavailable-or-unsafe',check='static-listed-source-paths-only')

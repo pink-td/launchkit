@@ -11,6 +11,19 @@ LaunchKit Studio 把公开 GitHub 上的浏览器项目做成展示产品功能�
 
 ## 快速开始
 
+### 首次安装清单
+
+| 组件 | 来源与检查 |
+| --- | --- |
+| 工具源码 | 同一 Git 提交中的启动脚本、后端、前端、检查和测试。Doctor 的 `capture-and-render-source-files` 只查这些源码。 |
+| Windows x64、Python 3.14.2、Microsoft Edge | 使用本机受信任的安装；Doctor 静态检查 Python 版本及常规 Edge 位置。 |
+| Python 运行包 | 将 `requirements-local.txt` 的固定版本放到当前副本的 `.runtime/`，包含 Playwright 的本地驱动。版本和入口文件分开核对。 |
+| Node 和前端依赖 | 使用下方固定前端依赖重建 `frontend/dist/app.js` 和 `frontend/dist/app.css`。前端构建与仓库分析用的便携 Node 是不同用途。 |
+| FFmpeg、FFprobe、固定渲染包 | 从获许可的本地来源还原到当前副本；Git 不包含这些运行资源。下面列出放置位置。 |
+| 本地工作空间 | 预检需要至少 385 MiB 可用空间；真正取证和出片还需给中间帧及成片留足空间。任务、源归档、录制、影片和配置留在各自副本。 |
+
+在同一台 Windows 上，干净源码使用已核验的本机工具可离线重建前端；已保存的候选包也可用干净源码的复核工具重新解码。全新机器仍须先取得匹配的 Python 运行包、编解码器和渲染包。没有渲染包时，先完成源码与前端检查，再停在 Doctor 的 `film-recipe-locked-assets`，向运行资源提供方索取匹配版本。
+
 ### 准备环境
 
 这个仓库提供源码。能直接运行的 Windows 目录还需要本地依赖、前端编译产物和固定渲染资源。把这些放在同一项目副本内，不要覆盖另一套正在运行的安装。
@@ -32,7 +45,7 @@ python -m pip install --only-binary=:all: --target .runtime -r requirements-loca
 
 ### 还原固定本地资源
 
-- **FFmpeg**：`.runtime/` 下 `imageio_ffmpeg/binaries/` 内需有且只有一个已批准的 Windows FFmpeg 可执行文件。
+- **FFmpeg**：`.runtime/imageio_ffmpeg/binaries/` 内需有且只有一个获许可的 Windows FFmpeg 可执行文件。逐像素复核使用与当前发行记录一致的 `ffmpeg-win-x86_64-v9.0.2.exe`，会核对完整摘要。
 - **FFprobe**：使用与依赖版本相符的 Remotion Windows x64 compositor 软件包。保留软件包所需的相邻文件；入口是 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
 - **影片渲染包**：需要同版本获许可的本地固定资源。两套 React 浏览器资源位于 `tools/vendor_local_react/` 和 `tools/vendor_local_react18/`；影片配方校验会检查它们的来源收据，以及 React 18 的两个固定浏览器文件。此包及本机媒体素材不随 Git 仓库分发。拿不到匹配包时，先补资源，不要找不明文件替代。
 - **离线前端分析**：部分仓库需要副本中的受信 Node 工具 `.runtime/studio-tools/node.exe`；运行器会核对精确二进制摘要。这与编译本项目界面的 Node 不同，不必为了编译界面复制系统目录。
@@ -80,7 +93,9 @@ Invoke-RestMethod http://127.0.0.1:44328/api/status |
 在正在验收的项目副本根目录运行，从「项目任务、诊断与恢复」取任务 ID。例子中的值应替换成该任务自己的 ID 与完整提交：
 
 ```powershell
-python -B .\tools\evidence_check.py <task-id> --revision <full-commit>
+$taskId = '换成诊断收据里的完整任务 ID'
+$commit = '换成该任务的完整 40 位提交 SHA'
+python -B .\tools\evidence_check.py $taskId --revision $commit
 ```
 
 默认复核该任务登记的影片。如需对照同任务的重剪版，可加 `--film <candidate-id>`；加 `--json` 可得到文件摘要、原生帧索引、成片结果时间及本机相对链接，不复制画面或输出磁盘绝对路径。

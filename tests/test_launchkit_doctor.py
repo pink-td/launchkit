@@ -80,7 +80,9 @@ class Doctor(TestCase):
             self.assertEqual(files.call_count,3)
 
     def test_recipe_inventory_checks_real_runtime_entry_without_imports(self):
-        main=b"def signature():\n files=('tools/capture.py','backend/render.py')\n return unknown_runtime()\n"
+        vendor='tools/vendor_local_react/PROVENANCE.json'
+        main=(f"def signature():\n files=('tools/capture.py','backend/render.py',{vendor!r})\n"
+              " return unknown_runtime()\n").encode()
         reads=[]
         def bounded(root,rel,budget,**kw):
             reads.append((rel,budget))
@@ -89,8 +91,8 @@ class Doctor(TestCase):
             return b'Name: fastapi\nVersion: 0.2.1\n'
         with (mock.patch.object(d,'_root',return_value=Path('copy')),
               mock.patch.object(d,'_small',side_effect=bounded),
-              mock.patch.object(d,'_kind',side_effect=lambda _,p,t:p!='tools/capture.py'),
-              mock.patch.object(d,'_render_assets',return_value=([],[])),
+              mock.patch.object(d,'_kind',side_effect=lambda _,p,t:p not in ('tools/capture.py',vendor)),
+              mock.patch.object(d,'_render_assets',return_value=([vendor],[])),
               mock.patch.object(d,'_ffmpeg',return_value=True),
               mock.patch.object(d,'_exe',return_value=True),
               mock.patch.object(d,'_edge',return_value=True),
@@ -100,6 +102,8 @@ class Doctor(TestCase):
             result=d.inspect('copy')
         check=next(x for x in result['checks'] if x['id']=='capture-and-render-source-files')
         self.assertEqual(check['missing'],['tools/capture.py'])
+        self.assertEqual(check['bundledRenderPaths'],1)
+        self.assertEqual(next(x['missing'] for x in result['checks'] if x['id']=='film-recipe-locked-assets'),[vendor])
         self.assertIn((d._RECIPE_SOURCE,d._RECIPE_LIMIT),reads)
         self.assertEqual(result['status'],'missing')
         self.assertFalse(result['runtimeVerified'])
