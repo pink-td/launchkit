@@ -44,6 +44,15 @@ class RasterLensTest(unittest.TestCase):
                                  _view(clip.image, layer["sourceCrop"], layer["targetRect"]).tobytes())
         _, opening = raster_lens.opening({}, clips, rows, plan, .5)
         self.assertEqual(opening["layers"][0]["sourceFrame"], 6)
+        light=deepcopy(rows)
+        light[1]["surface"].update(phase="raster:brightness",brightnessControl="native-range-100-to-80")
+        light[1]["actions"][-1]["probe"]="raster:brightness"
+        light_plan=raster_lens.select(light)
+        self.assertEqual(light_plan["kind"],"native-raster-brightness")
+        _, bright_view=raster_lens.closing({}, [clips[0],Clip((190,85,55),13)], light, light_plan,1)
+        self.assertEqual([k["sourceFrame"] for k in bright_view["layers"]],[6,13])
+        light[1]["surface"]["brightnessControl"]="unverified"
+        self.assertIsNone(raster_lens.select(light))
         invalid = deepcopy(rows)
         invalid[1]["surface"]["documentStamp"] = 4
         self.assertIsNone(raster_lens.select(invalid))

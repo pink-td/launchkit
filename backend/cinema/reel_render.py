@@ -256,7 +256,7 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                     if rows[s['row']].get('resultKind')=='native-raster':
                         if i==len(reveals)-1:
                             score['events'].append(dict(time=s['actionClock']['resultSec'],action='ping',gain=.165,
-                                                        basis='native grayscale result, after recorded adjustment'))
+                                                        basis='native image result after the recorded adjustment'))
                         continue
                     # A restrained editorial accent, not a success/win claim about the application.
                     score['events'].append(dict(time=s['actionClock']['resultSec'],action='drop' if i==len(reveals)-1 else 'ping',gain=.235 if i==len(reveals)-1 else .145,basis='first stable original result in encoded timeline'))

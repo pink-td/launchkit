@@ -696,15 +696,23 @@ def available_controls(page):
         rows=[r for r in rows if not any(
             r.get('label','').casefold()==t['label'].casefold()
             and max(abs(a-b) for a,b in zip(r['box'],t['box']))<=2 for t in timers)]
-    raster=[x for x in surfaces if x.get("kind")=="native-raster"]
+    raster=[x for x in surfaces if x.get("kind") in ("native-raster","native-raster-empty")]
     rasters=[]
     if len(raster)==1:
         from tools.local_image_sample import candidate_rows as image_pickers
         key=raster[0]["key"]
         rasters=[dict(t,rasterKey=key,rasterRole="import") for t in image_pickers(page)]
-        gray=[r for r in rows if r.get("tag")=="input" and r.get("type")=="checkbox" and
-              not r.get("form") and not r.get("checked") and re.fullmatch(r"gr[ae]yscale",r["label"].strip(),re.I)]
-        if len(gray)==1:gray[0].update(rasterKey=key,rasterRole="grayscale")
+        if raster[0]["kind"]=="native-raster":
+            from tools.native_raster_range import candidate_rows as raster_ranges
+            gray=[r for r in rows if r.get("tag")=="input" and r.get("type")=="checkbox" and
+                  not r.get("form") and not r.get("checked") and re.fullmatch(r"gr[ae]yscale",r["label"].strip(),re.I)]
+            ranges=raster_ranges(page)
+            if len(gray)+len(ranges)==1:
+                if gray:gray[0].update(rasterKey=key,rasterRole="grayscale")
+                else:rasters.append(dict(ranges[0],rasterKey=key,rasterRole="grayscale",hint=""))
+            levels=raster_ranges(page,mode="brightness")
+            if len(levels)==1:
+                rasters.append(dict(levels[0],rasterKey=key,rasterRole="brightness",hint=""))
     from tools.native_quiz_proof import candidate_rows as quiz_rows
     quizzes=quiz_rows(page)
     if quizzes:
@@ -774,7 +782,7 @@ def available_controls(page):
     return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs
 
 def actual_locator(page,row):
-    if row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
+    if row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -956,6 +964,13 @@ def typing_completion_action(page,row,value,*,control,checkpoint):
         raise Rejection('action',code) from None
 
 
+def raster_range_action(page,row,*,control):
+    from tools.native_raster_range import perform,Rejected
+    try:
+        return perform(page,row,control=control,mode="brightness") if row.get("rasterRole")=="brightness" else perform(page,row,control=control)
+    except Rejected as exc:raise Rejection("action",str(exc)) from None
+
+
 def hover_action(page,row,el,op,value):
     if op=="table_import_step":return table_import_action(page,row,value,control=True)
     if op=="table_sort_step":return table_sort_action(page,row,value,control=True)
@@ -995,6 +1010,8 @@ def hover_action(page,row,el,op,value):
         try:return R.hover_sample(page,row,R.KEY)
         except R.Rejected as exc:raise Rejection("action",str(exc)) from None
     if op=="raster_scene":
+        if value in ("raster:grayscale","raster:brightness") and value=="raster:"+str(row.get("rasterRole")) and row.get("rasterRangeKey"):
+            return raster_range_action(page,row,control=True)
         if value!="raster:grayscale" or row.get("rasterRole")!="grayscale" or not el or el.is_checked():
             raise Rejection("action","native_grayscale_control_not_available")
         return el.hover(timeout=1500)
@@ -1054,6 +1071,8 @@ def apply_action(page,row,el,op,probe):
             raise Rejection("action","native_raster_file_association_not_verified")
         return dict(nativeChooser=True,sha256=receipt["sha256"],sample=R.KEY,delivery=receipt["delivery"])
     if op=="raster_scene":
+        if probe in ("raster:grayscale","raster:brightness") and probe=="raster:"+str(row.get("rasterRole")) and row.get("rasterRangeKey"):
+            return raster_range_action(page,row,control=False)
         if (probe!="raster:grayscale" or not row.get("rasterKey") or row.get("rasterRole")!="grayscale"
                 or row.get("form") or row.get("tag")!="input" or row.get("type")!="checkbox" or not el or
                 not re.fullmatch(r"gr[ae]yscale",row["label"].strip(),re.I) or el.is_checked()):
@@ -1185,7 +1204,7 @@ def plans(rows):
             from tools.markup_proof import SAMPLES
             markups.extend([[{"row":c,"op":"fill_native_markup","value":v}] for v in SAMPLES])
             continue
-        if c.get("rasterKey") and c.get("rasterRole") in ("import","grayscale"):
+        if c.get("rasterKey") and c.get("rasterRole") in ("import","grayscale","brightness"):
             rasters.append([{"row":c,"op":"raster_scene","value":"raster:"+c["rasterRole"]}])
             continue
         if c.get("timerKey"):
@@ -1261,7 +1280,7 @@ def plans(rows):
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -2042,7 +2061,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None
+        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
         end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
@@ -2092,7 +2111,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 if p["op"]=="fill_markup" and (not c.get("markupId") or any(
                         c.get(k)!=live.get(k) for k in ("markupId","markupBasis","markupPreviewId"))):
                     raise Rejection("action","markup_editor_identity_changed")
-                if p["op"]=="raster_scene" and any(live.get(k)!=c.get(k) for k in ("rasterKey","rasterRole","pickerKey")):
+                if p["op"]=="raster_scene" and any(live.get(k)!=c.get(k) for k in ("rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey")):
                     raise Rejection("action","native_raster_surface_or_control_changed")
                 if p["op"]=="calendar_step":
                     keys=("calendarKey","calendarSlot","calendarPhase") if p["value"]=="calendar:open" else ("calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate")
@@ -2165,6 +2184,7 @@ def observe(browser, snapshot, entry, plan, mode):
                     if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
+                if p["op"]=="raster_scene" and live.get("rasterRangeKey"):raster_range_receipt=native
                 if p["op"]=="table_import_step":table_import_receipt=native
                 if p["op"]=="table_sort_step":table_sort_receipt=native
                 if p["op"]=="merge_grid_step":merge_grid_receipt=native
@@ -2203,7 +2223,7 @@ def observe(browser, snapshot, entry, plan, mode):
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
+                "errors": dict(errors), "target": target,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
@@ -2377,7 +2397,7 @@ def handle_browser(args, out, snapshot, report):
                 # Pause is only a meaningful experiment after independently
                 # establishing a running clock; never seed it from an idle page.
                 schedule=[p for p in schedule if not any(s['op']=='timer_transport' and s['value']=='timer:pause' for s in p)]
-                schedule=[p for p in schedule if not any(s["op"]=="raster_scene" and s["value"]=="raster:grayscale" or
+                schedule=[p for p in schedule if not any(s["op"]=="raster_scene" and s["value"] in ("raster:grayscale","raster:brightness") or
                           s["op"]=="quiz_step" and s["value"]!="quiz:start" or
                           s["op"]=="calendar_step" and s["value"]=="calendar:day" or
                           s["op"]=="pixel_grid" and s["value"]!="grid:outline" or

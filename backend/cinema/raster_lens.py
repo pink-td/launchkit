@@ -9,11 +9,13 @@ from backend.cinema.launch_art import _font
 from tools.local_image_sample import SHA256
 
 KIND = "native-raster-grayscale"
+BRIGHTNESS = "native-raster-brightness"
+KINDS = (KIND, BRIGHTNESS)
 _HASH = re.compile(r"[a-f0-9]{64}")
 _INK = (47, 44, 45)
 _QUIET = (115, 104, 103)
 _PAPER = (244, 237, 224)
-_PHASES = ("raster:import", "raster:grayscale")
+_EFFECTS = {"raster:grayscale": KIND, "raster:brightness": BRIGHTNESS}
 
 
 def _visible_roi(surface):
@@ -43,7 +45,10 @@ def select(rows):
                 for span in spans) or not 0 <= spans[0][0] < spans[0][1] <= spans[1][0] < spans[1][1]):
         return None
     surfaces = [r.get("surface") for r in rows]
-    for row, surface, phase in zip(rows, surfaces, _PHASES):
+    effect=(surfaces[1] or {}).get("phase") if isinstance(surfaces[1],dict) else None
+    if effect not in _EFFECTS or (effect=="raster:brightness" and
+       surfaces[1].get("brightnessControl")!="native-range-100-to-80"):return None
+    for row, surface, phase in zip(rows, surfaces, ("raster:import",effect)):
         acts = row.get("actions")
         if (not isinstance(surface, dict) or surface.get("kind") != "native-raster"
                 or surface.get("scope") != "synthetic-raster-affine-v1" or surface.get("phase") != phase
@@ -64,7 +69,7 @@ def select(rows):
     rois = [_roi(r.get("resultROI")) for r in rows]
     if not all(rois) or any(_visible_roi(s) != roi for s, roi in zip(surfaces, rois)):
         return None
-    return dict(kind=KIND, rows=[0, 1], sourceFile=name, sourceSha256=sha,
+    return dict(kind=_EFFECTS[effect], effect=effect, rows=[0, 1], sourceFile=name, sourceSha256=sha,
                 nativeResultROIs=[list(roi) for roi in rois], assetSha256=SHA256, rasterKey=key)
 
 
@@ -97,7 +102,7 @@ def _pane(base, clip, row, index, slot, roi):
 
 
 def opening(art, clips, rows, plan, u):
-    if not plan or plan.get("kind") != KIND:
+    if not plan or plan.get("kind") not in KINDS:
         raise ValueError("Expected a verified raster pair")
     base = _paper()
     z = _ease(u)
@@ -112,7 +117,7 @@ def opening(art, clips, rows, plan, u):
 
 
 def closing(art, clips, rows, plan, u):
-    if not plan or plan.get("kind") != KIND:
+    if not plan or plan.get("kind") not in KINDS:
         raise ValueError("Expected a verified raster pair")
     base = _paper()
     right = 1008 + round(24 * (1 - _ease(u * 3.4)))
@@ -124,10 +129,10 @@ def closing(art, clips, rows, plan, u):
     d = ImageDraw.Draw(base)
     d.text((90, 102), "COLOR STUDY   /   02", font=_font(24), fill=_QUIET, anchor="lt")
     for side, x, title, sub in (("01", 91, "Original", "Built-in artwork"),
-                                 ("02", right, "Grayscale", "Recorded in the app")):
+                                 ("02", right, "Lower brightness" if plan.get("kind")==BRIGHTNESS else "Grayscale", "Recorded in the app")):
         d.text((x, 860), side, font=_font(23), fill=_QUIET, anchor="lt")
         d.text((x + 48, 846), title, font=_font(49), fill=_INK, anchor="lt")
         d.text((x + 48, 913), sub, font=_font(25), fill=_QUIET, anchor="lt")
     l, r = (x["targetRect"] for x in layers)
     return base, dict(kind="native-raster-proof-comparison", qualifiedForDecode=l[0] + l[2] < r[0],
-                      layers=layers, playOrder="recorded color beside the later recorded grayscale")
+                      layers=layers, playOrder="original recorded artwork beside the same image with the verified adjustment")

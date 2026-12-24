@@ -232,7 +232,12 @@ def creative_premise(research,rows):
                     f"The original workspace moves from {va['count']} to {vb['count']} native swatches.",
                     ref(r'palette|color generator|colour generator'),[a['after'],b['after']])
     from backend.cinema.raster_lens import select as verified_raster
-    if verified_raster(rows):
+    raster=verified_raster(rows)
+    if raster:
+        if raster.get("effect")=="raster:brightness":
+            return pack('native-artwork-brightness','See the same artwork in less light.',
+                        'Lower brightness on the original image without replacing its shapes.',
+                        ref(r'brightness|image editor|color adjustments'),[a['after'],b['after']])
         return pack('native-color-to-grayscale','Color is one way to see it.',
                     'The same visible artwork, rendered in grayscale in the editor.',
                     ref(r'gr[ae]yscale|image editor|color adjustments'),[a['after'],b['after']])
