@@ -62,6 +62,15 @@ def brief(archive,repo,revision,entry=None):
                 documentedFriction=(why[0] if why else None),documentedUseCases=uses[:3],documentedAudience=(audience[0] if audience else None),
                 confidence='documented-not-yet-observed' if claims else 'repository-identity-only',customerSegment=None,
                 unverified=['customer demand','commercial rights','production deployment','narrative quality'])
+def table_sort_roles(roles,surface):
+    if (surface.get('kind')!='native-table-sort' or len(roles)!=3 or 'table-sort-column' not in roles or
+        surface.get('sameOriginalRows') is not True or surface.get('negativeFocusKeptOrder') is not True):
+        return False
+    expected={f"table-sort-value-{v['slot']+1}" for v in surface.get('nativeSortWitnesses') or ()
+              if isinstance(v,dict) and type(v.get('slot')) is int and 0<=v['slot']<18}
+    return (roles-{'table-sort-column'}) <= expected
+
+
 def grid_witness_roles(roles,surface):
     if (surface.get('kind')!='native-merge-grid' or not 1<=len(roles)<=3 or
         surface.get('focusOnlyBoardKept') is not True or
@@ -101,6 +110,9 @@ def relate(b,steps,*,complete_one=False,single_contract=None):
               roles=={'words-label','characters-value','characters-label'}):
             structured[0]['observedNativeMetrics']=dict(surface['metricValues'])
             single_action=True
+        elif operation=='table_sort_step' and table_sort_roles(roles,surface):
+            structured[0]['observedTableSort']={k:surface[k] for k in ('probe','columnLabel','rowCount','changedRows')}
+            single_action=True
         elif operation=='merge_grid_step' and grid_witness_roles(roles,surface):
             structured[0]['observedBoard']={k:surface[k] for k in ('probe','beforeGrid','afterGrid','newTile','mergeCount')}
             single_action=True
@@ -127,8 +139,10 @@ def creative_premise(research,rows):
         single_palette=actions==1 and kind=='native-palette' and roles=={'palette-native-colors','palette-labels'}
         single_metrics=actions==1 and kind=='native-text-metrics' and roles=={'words-label','characters-value','characters-label'}
         single_grid=actions==1 and grid_witness_roles(roles,s)
-        if actions<2 and not (single_palette or single_metrics or single_grid):return None
+        if actions<2 and not (single_palette or single_metrics or single_grid or (actions==1 and table_sort_roles(roles,s))):return None
         stories={
+            'native-table-sort':('sort-real-table','Find the order in this table.',
+                'The same original rows fall into place by the selected numeric column.',r'table|sort|data|list'),
             'native-merge-grid':('move-native-grid','One move changes the board.',
                 'The original tiles slide and a new tile appears on the real board.',r'game|board|tile|puzzl'),
             'native-palette':('generate-native-color-set','Give the next idea a palette.',

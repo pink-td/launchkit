@@ -750,10 +750,12 @@ def available_controls(page):
     jobs += [dict(r,hint="") for r in native_filter_rows(page)]
     from tools.native_merge_grid_proof import candidate_rows as merge_grid_rows
     jobs += merge_grid_rows(page)
+    from tools.native_table_sort_proof import candidate_rows as table_sort_rows
+    jobs += table_sort_rows(page)
     return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs
 
 def actual_locator(page,row):
-    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey"):return None
+    if row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -866,6 +868,12 @@ def native_filter_action(page,row,value,*,control):
     except Rejected as why:raise Rejection("action",str(why)) from None
 
 
+def table_sort_action(page,row,value,*,control):
+    from tools.native_table_sort_widgets import Rejected, perform
+    try:return perform(page,row,value,control=control)
+    except Rejected as why:raise Rejection("action",str(why)) from None
+
+
 def merge_grid_action(page,row,value,*,control):
     from tools.native_merge_grid_proof import GridRejected, perform
     try:return perform(page,row,value,control=control)
@@ -873,6 +881,7 @@ def merge_grid_action(page,row,value,*,control):
 
 
 def hover_action(page,row,el,op,value):
+    if op=="table_sort_step":return table_sort_action(page,row,value,control=True)
     if op=="merge_grid_step":return merge_grid_action(page,row,value,control=True)
     if op=="filter_step":return native_filter_action(page,row,value,control=True)
     if op=="shadow_step":return native_shadow_action(page,row,value,control=True)
@@ -933,6 +942,7 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="table_sort_step":return table_sort_action(page,row,probe,control=False)
     if op=="merge_grid_step":return merge_grid_action(page,row,probe,control=False)
     if op=="filter_step":return native_filter_action(page,row,probe,control=False)
     if op=="shadow_step":return native_shadow_action(page,row,probe,control=False)
@@ -1013,13 +1023,18 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[]
+    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("tableSortKey"):
+            from tools.native_table_sort_rules import DIRECTIONS
+            if c.get("sortDirection") in DIRECTIONS:
+                table_sort.append([{"row":c,"op":"table_sort_step","value":c["sortDirection"]}])
+            continue
         if c.get("mergeGridKey"):
             from tools.native_merge_grid_proof import DIRECTIONS
             merge_grid.extend([{"row":c,"op":"merge_grid_step","value":probe}] for probe in DIRECTIONS)
@@ -1141,13 +1156,13 @@ def plans(rows):
     authored_clean_samples=[plan for plan in samples if plan[0]["value"]=="sample:csv-dedup"]
     samples=[plan for plan in samples if plan[0]["value"]!="sample:csv-dedup"]
     samples=authored_clean_samples[:1]+samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (merge_grid[:4]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (merge_grid[:4]+table_sort[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1264,6 +1279,9 @@ def surface_samples(page):
         from tools.native_merge_grid_view import observe as merge_grid
         grid=merge_grid(page)
         if isinstance(grid,dict):items.append(grid)
+        from tools.native_table_sort_widgets import observe as native_sort
+        sorted_table=native_sort(page)
+        if isinstance(sorted_table,dict):items.append(sorted_table)
         items+=fields+numeric+rows
         wire=json.dumps(items,ensure_ascii=False)
         if len(wire)>52000 or SECRET.search(wire):return []
@@ -1308,6 +1326,9 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    if any(s.get("op")=="table_sort_step" for s in plan):
+        from tools.native_table_sort_proof import verify as verify_table_sort
+        return verify_table_sort(negative,one,two,plan)
     if any(s.get("op")=="merge_grid_step" for s in plan):
         from tools.native_merge_grid_proof import verify as verify_merge_grid
         return verify_merge_grid(negative,one,two,plan)
@@ -1561,7 +1582,9 @@ def retention_if_needed(page,states,plan):
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
 def state_for(records,proof):
-    if (proof or {}).get('kind')=='native-merge-grid':
+    if (proof or {}).get('kind')=='native-table-sort':
+        from tools.native_table_sort_proof import state_at
+    elif (proof or {}).get('kind')=='native-merge-grid':
         from tools.native_merge_grid_proof import state_at
     elif (proof or {}).get('kind')=='native-collection-filter':
         from tools.native_collection_filter_proof import state_at
@@ -1865,8 +1888,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step") for p in plan))
+        native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -1960,6 +1983,7 @@ def observe(browser, snapshot, entry, plan, mode):
                     if p["op"]=="dated_record":dated=dated_receipt(native,dated_anchor)
                     if p["op"]=="drop_markup":native_drop=native
                     if p["op"]=="raster_scene" and p["value"]=="raster:import":native_raster=native
+                if p["op"]=="table_sort_step":table_sort_receipt=native
                 if p["op"]=="merge_grid_step":merge_grid_receipt=native
                 if p["op"]=="filter_step":filter_receipt=native
                 if p["op"]=="shadow_step":shadow_receipt=native
@@ -1997,7 +2021,7 @@ def observe(browser, snapshot, entry, plan, mode):
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,"nativeDrop":native_drop,"sceneReceipt":native_raster,"numericReceipt":numeric_receipt,
-                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"textPreparation":declared_text_sample,
+                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"textPreparation":declared_text_sample,
                 **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else
                    {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
     finally:
@@ -2186,7 +2210,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:
@@ -2231,7 +2255,7 @@ def handle_browser(args, out, snapshot, report):
                     takes.append(row)
                     report["evidence"].append(proof)
                     attempt.update(stage="verified", reason="repeatable_visible_result", take=row["id"])
-                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind")=="native-merge-grid":
+                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in ("native-merge-grid","native-table-sort"):
                         break
                 if takes:
                     break

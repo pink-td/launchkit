@@ -11,7 +11,7 @@ SCHEMA = "launchkit.single_outcome_story/v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _NUM = re.compile(r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?\Z")
 _TIME_EPS = 0.000003
-_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid"))
+_ONE_ACTION = frozenset(("native-palette", "native-text-metrics", "native-merge-grid", "native-table-sort"))
 _HEX = re.compile(r"#[0-9a-f]{6}\Z")
 _METRIC_LABELS = {
     "words": re.compile(r"(?:words?|word count|total words|number of words):?\Z",re.I),
@@ -91,6 +91,39 @@ def _terminal(surface, action):
             dict(role="palette-native-colors",roi=list(color),literalText=False,value="",verifiedValues=list(native)),
             dict(role="palette-labels",roi=list(label),literalText=False,value="",verifiedValues=list(native)),
         ]
+    if surface["kind"]=="native-table-sort":
+        from tools.native_table_sort_rules import BASIS,DIRECTIONS,verify as ordered
+        from tools.native_table_sort_proof import OP,SCOPE
+        column=surface.get("column"); rows=surface.get("beforeRows"); after=surface.get("afterRows")
+        values=surface.get("nativeSortWitnesses"); head=surface.get("nativeColumnTitleROI")
+        label=surface.get("columnLabel")
+        if (surface.get("scope")!=SCOPE or op!=OP or probe not in DIRECTIONS or
+            surface.get("probe")!=probe or surface.get("basis")!=BASIS or
+            not _native_id(surface.get("key")) or not _native_id(surface.get("buttonKey")) or
+            surface.get("key")==surface.get("buttonKey") or not _inside(box,head) or
+            not isinstance(label,str) or re.fullmatch(r"[A-Za-z][A-Za-z -]{0,25}",label) is None or
+            surface.get("literalText") is not False or surface.get("persistenceProved") is not False or
+            surface.get("sameOriginalRows") is not True or surface.get("negativeFocusKeptOrder") is not True or
+            type(surface.get("independentTableSessions")) is not int or surface["independentTableSessions"]!=2 or
+            not isinstance(values,list) or not 2<=len(values)<=18):
+            return None
+        complete=ordered(rows,after,col=column,direction=probe)
+        if (not complete or type(surface.get("rowCount")) is not int or surface["rowCount"]!=len(rows) or
+            type(surface.get("changedRows")) is not int or surface["changedRows"]!=len(complete["movedSlots"])):
+            return None
+        move={v["after"]:v["before"] for v in complete["moves"]}; slots=set(); rois=[head]; proof=[]
+        for v in values:
+            if (not isinstance(v,dict) or type(j:=v.get("slot")) is not int or j not in move or j in slots or
+                type(v.get("sourceSlot")) is not int or v["sourceSlot"]!=move[j] or
+                not _inside(box,roi:=v.get("roi")) or not all(_disjoint(roi,x) for x in rois) or
+                type(v.get("pixels")) is not int or v["pixels"]<10 or v.get("before")!=rows[j][column] or
+                v.get("value")!=after[j][column] or v["before"]==v["value"] or
+                re.fullmatch(r"[+-]?[0-9]{1,24}(?:\.[0-9]{1,16})?",v["value"]) is None):return None
+            slots.add(j);rois.append(roi);proof.append(v)
+        proof.sort(key=lambda v:v["slot"])
+        grabs=(proof[0],proof[-1])
+        return [dict(role="table-sort-column",roi=list(head),literalText=False,value=""), *(
+                dict(role=f"table-sort-value-{q['slot']+1}",roi=list(q["roi"]),literalText=True,value=q["value"]) for q in grabs)]
     if surface["kind"]=="native-merge-grid":
         from tools import native_merge_grid_rules as rules
         from tools.native_merge_grid_proof import DIRECTIONS, OP, SCOPE
