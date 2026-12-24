@@ -100,3 +100,40 @@ class NativeEditorProofTest(unittest.TestCase):
         self.assertEqual(M.verify(negative,one,one,plan),(None,0))
         self.assertEqual(M.verify(negative,one,dict(two,frames=negative['frames']),plan),(None,0))
         self.assertEqual(M.verify(run(1,True),one,two,plan),(None,0))
+
+        def workspace_run(stamp, active):
+            verified=run(stamp,active)
+            converted=[]
+            for source,readout in verified["surfaces"]:
+                converted.append([dict(kind="markup-editor",id=key,box=eb,
+                                       value=source["matchedSample"]),readout])
+            return dict(verified,surfaces=converted,
+                        workspaceMarkup={"sourceKey":key,"previewKey":preview,"stamp":stamp})
+        anchor="workspace:id:workspace-root"
+        row=dict(tag="native-markup-workspace",type="native-markup-workspace",id=anchor,workspaceKey=anchor)
+        plan=[dict(op="workspace_markup",row=row,value=sample)]
+        control,a,b=workspace_run(10,False),workspace_run(11,True),workspace_run(12,True)
+        verified,n=M.verify(control,a,b,plan)
+        self.assertGreater(n,0)
+        self.assertEqual(verified["surface"]["inputKind"],"native-local-markdown-workspace")
+        def substitute(**changes):
+            return dict(b, workspaceMarkup=dict(b["workspaceMarkup"], **changes))
+        for invalid in (a,substitute(sourceKey=preview),substitute(previewKey="id:other"),
+                        substitute(stamp=10),dict(b,workspaceMarkup=None),dict(b,frames=control["frames"])):
+            self.assertEqual(M.verify(control,a,invalid,plan),(None,0))
+        self.assertEqual(M.verify(workspace_run(10,True),a,b,plan),(None,0))
+
+    def test_native_plan_is_not_displaced_by_generic_editor(self):
+        from tools import narrative_capture as N,offline_trial as G
+        anchor="workspace:id:main"
+        row=dict(i=71000,tag="native-markup-workspace",type="native-markup-workspace",
+                 id=anchor,workspaceKey=anchor,label="Local Markdown workspace")
+        generic=dict(i=0,tag="textarea",type="textarea",hint="",label="Markdown source",
+                     id="source",markupId="id:source",form=False,box=[4,4,100,80])
+        plans=G.plans([generic,row])
+        self.assertEqual([p[0]["op"] for p in plans[:2]],["workspace_markup","workspace_markup"])
+        prefix=[{"specs":G.label_rows(plans[0]),"surface":{"kind":"markup-preview"}}]
+        choices=N.next_plans([generic,row],prefix,[])
+        self.assertEqual(choices[0][0]["op"],"workspace_markup")
+        self.assertEqual(choices[0][0]["probe"],"markup:list")
+        self.assertEqual(choices[0][0]["workspaceKey"],anchor)

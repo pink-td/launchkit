@@ -723,6 +723,12 @@ def available_controls(page):
     calendars=calendar_rows(page)
     from tools.native_markdown_editor import candidate_rows as native_editor_rows
     native_editors=native_editor_rows(page)
+    from tools.native_markup_workspace import candidate_rows as workspace_rows
+    workspaces=workspace_rows(page)
+    if workspaces:
+        # We have a native local draft route; do not guess unrelated file
+        # formats for generic picker labels on that same welcome screen.
+        pickers=[]
     from tools import native_numeric_panel as NP
     numeric_facts=page.evaluate(NP.OBSERVE_JS)
     recipes=NP.plans(numeric_facts)
@@ -779,12 +785,35 @@ def available_controls(page):
     if sample:
         from tools.committed_sort_import_action import candidate_rows as sort_import_rows
         jobs += sort_import_rows(page,sample)
-    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs
+    return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs+workspaces
 
 def actual_locator(page,row):
-    if row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
+    if row.get("workspaceKey") or row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
+
+def prepare_markup_workspace(page,row):
+    from tools import native_markup_workspace as M
+    verify_document(page)
+    watch=monitor_form_requests(page,True)
+    try:
+        prepared=M.prepare(page,row)
+    except M.Rejected as why:
+        raise Rejection("action",str(why)) from None
+    finally:
+        remote=watch()
+    if remote:
+        raise Rejection("action","local_markup_workspace_attempted_service_or_navigation")
+    verify_document(page)
+    observed(page)
+    return prepared
+
+
+def workspace_markup_action(page,row,value,*,control):
+    from tools import native_markup_workspace as M
+    try:return (M.hover if control else M.apply)(page,row,value)
+    except M.Rejected as why:raise Rejection("action",str(why)) from None
+
 
 def numeric_panel_action(page,row,value,*,control):
     from tools.numeric_panel_transport import perform, Rejected
@@ -972,6 +1001,7 @@ def raster_range_action(page,row,*,control):
 
 
 def hover_action(page,row,el,op,value):
+    if op=="workspace_markup":return workspace_markup_action(page,row,value,control=True)
     if op=="table_import_step":return table_import_action(page,row,value,control=True)
     if op=="table_sort_step":return table_sort_action(page,row,value,control=True)
     if op=="merge_grid_step":return merge_grid_action(page,row,value,control=True)
@@ -1036,6 +1066,7 @@ def hover_action(page,row,el,op,value):
 
 
 def apply_action(page,row,el,op,probe):
+    if op=="workspace_markup":return workspace_markup_action(page,row,probe,control=False)
     if op=="table_import_step":return table_import_action(page,row,probe,control=False)
     if op=="table_sort_step":return table_sort_action(page,row,probe,control=False)
     if op=="merge_grid_step":return merge_grid_action(page,row,probe,control=False)
@@ -1120,7 +1151,7 @@ def apply_action(page,row,el,op,probe):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    ink=[];markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[]
+    ink=[];markups=[];workspace_markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     from tools.native_calendar_scene import plans as calendar_plans
@@ -1200,6 +1231,10 @@ def plans(rows):
             from tools.native_numeric_panel import PROBES
             numbers.extend([[{"row":c,"op":"numeric_panel","value":v}] for v in PROBES])
             continue
+        if c.get("workspaceKey"):
+            from tools.markup_proof import SAMPLES
+            workspace_markups.extend([[{"row":c,"op":"workspace_markup","value":v}] for v in SAMPLES])
+            continue
         if c.get("markupKey"):
             from tools.markup_proof import SAMPLES
             markups.extend([[{"row":c,"op":"fill_native_markup","value":v}] for v in SAMPLES])
@@ -1274,13 +1309,13 @@ def plans(rows):
     authored_clean_samples=[plan for plan in samples if plan[0]["value"]=="sample:csv-dedup"]
     samples=[plan for plan in samples if plan[0]["value"]!="sample:csv-dedup"]
     samples=authored_clean_samples[:1]+samples[:2]+[plan+[{"row":apply_buttons[0],"op":"click","value":""}] for plan in samples[:2] if apply_buttons]
-    return (keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + markups[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
-             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey") if k in p["row"]}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1416,11 +1451,13 @@ def surface_samples(page):
         except ImportError:reader=None
         else:reader=anchor_key(page)
         from tools.native_markdown_editor import observe as observe_native_editor
-        native=observe_native_editor(page) if not reader else None
+        from tools.native_markup_workspace import binding as workspace_binding
+        workspace=workspace_binding(page)
+        native=observe_native_editor(page) if not reader and not workspace else None
         if isinstance(native,dict) and not SECRET.search(json.dumps(native,ensure_ascii=False)):
             items.append(native)
         else:native=None
-        items.extend(markup_observe(page,reader or (native or {}).get("previewKey")))
+        items.extend(markup_observe(page,reader or (workspace or {}).get("previewKey") or (native or {}).get("previewKey")))
         try:
             from tools.native_board_proof import observe as board_observe
         except ImportError:board=None
@@ -1662,7 +1699,7 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
     if any(s.get("op")=="board_play" for s in plan):
         from tools.native_board_proof import verify as board_verify
         return board_verify(negative,one,two,plan)
-    if any(s.get("op") in ("fill_markup","drop_markup","fill_native_markup") for s in plan):
+    if any(s.get("op") in ("fill_markup","drop_markup","fill_native_markup","workspace_markup") for s in plan):
         from tools.markup_proof import verify as markup_verify
         return markup_verify(negative,one,two,plan)
     if any(s.get("op")=="ink" for s in plan):
@@ -2077,6 +2114,12 @@ def observe(browser, snapshot, entry, plan, mode):
             actual = controls.get(c["i"], {})
             if any(actual.get(k) != c[k] for k in ("tag", "type", "label", "id")):
                 raise Rejection("action", "candidate_changed_after_clean_launch")
+        workspace=None
+        if any(p["op"]=="workspace_markup" for p in plan):
+            if len(plan)!=1:
+                raise Rejection("action","local_markup_workspace_requires_one_native_write")
+            workspace=prepare_markup_workspace(page,controls[plan[0]["row"]["i"]])
+            baseline=observed(page)
         target = plan[-1]["row"]["i"]
         frames = []
         stream = []
@@ -2119,7 +2162,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None;native_raster=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
-        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        end_form_watch=monitor_form_requests(page,inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2163,6 +2206,8 @@ def observe(browser, snapshot, entry, plan, mode):
                 if p["op"]=="numeric_panel" and (not c.get("numericPanelKey") or any(
                         c.get(k)!=live.get(k) for k in ("numericPanelKey","numericSlot"))):
                     raise Rejection("action","numeric_panel_identity_changed")
+                if p["op"]=="workspace_markup" and (not c.get("workspaceKey") or c["workspaceKey"]!=live.get("workspaceKey")):
+                    raise Rejection("action","local_markup_workspace_identity_changed")
                 if p["op"]=="fill_native_markup" and (not c.get("markupKey") or any(
                         c.get(k)!=live.get(k) for k in ("markupKey","markupPreviewKey"))):
                     raise Rejection("action","native_markdown_editor_or_preview_identity_changed")
@@ -2283,7 +2328,7 @@ def observe(browser, snapshot, entry, plan, mode):
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) else None
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
-                "errors": dict(errors), "target": target,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
+                "errors": dict(errors), "target": target,"workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
@@ -2491,7 +2536,7 @@ def handle_browser(args, out, snapshot, report):
                     priority.append((plan,guidance))
                 def priority_key(row):
                     plan,hint=row
-                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
+                    specific=bool(inventory_intent(plan) or any(s["row"].get("formKey") or s["op"] in ("fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                     return (-int(specific),-hint["score"],not bool(hint.get("testHint")))
                 priority.sort(key=priority_key)
                 for plan,guidance in priority:

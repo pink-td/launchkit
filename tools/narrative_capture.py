@@ -236,6 +236,8 @@ def controls(page):
 def matches(row, spec):
     marked_drop=spec.get("op")=="drop_markup" and spec.get("dropKey") and row.get("dropKey")==spec["dropKey"]
     hint=row.get("hint")
+    if hint is None and spec.get("op")=="workspace_markup" and spec.get("workspaceKey")==row.get("workspaceKey"):
+        hint=""
     if hint is None and spec.get("op")=="raster_scene" and row.get("imagePicker") is True:
         # The trusted visible image picker separately verified native
         # association and purpose and does not carry generic input hints.
@@ -247,7 +249,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "workspaceKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey"):
         if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
@@ -390,6 +392,10 @@ def restore_step(page, spec):
     elif op=="drop_markup":
         from tools.markup_proof import SAMPLES
         allowed=bool(spec.get("dropKey")) and row.get("dropKey")==spec["dropKey"] and probe in SAMPLES
+    elif op=="workspace_markup":
+        from tools.markup_proof import SAMPLES
+        allowed=(tag==typ=="native-markup-workspace" and row["i"]==spec["index"]==71000 and
+                 bool(spec.get("workspaceKey")) and spec["workspaceKey"]==row.get("workspaceKey") and probe in SAMPLES)
     elif op=="fill_native_markup":
         from tools.markup_proof import SAMPLES
         allowed=(tag==typ=="native-markup-surface" and bool(spec.get("markupKey"))
@@ -442,10 +448,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and (50000<=s["index"]<50180 or s["index"] in (70000,70001)) or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000 or s.get("op")=="rich_heading_preview" and s["index"]==68001 or s.get("op")=="keypad_calculate" and s["index"]==69000) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and (50000<=s["index"]<50180 or s["index"] in (70000,70001)) or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="workspace_markup" and s["index"]==71000 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000 or s.get("op")=="rich_heading_preview" and s["index"]==68001 or s.get("op")=="keypad_calculate" and s["index"]==69000) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate")):
+                s.get("op") not in ("click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate")):
             raise Stop("input", "invalid_seed_native_action")
     return group
 
@@ -457,6 +463,13 @@ def shot(page):
 
 def one_group(page, specs, negative=False, need_frames=True):
     from playwright.sync_api import Error
+    workspace=None
+    if any(s["op"]=="workspace_markup" for s in specs):
+        if len(specs)!=1:raise Stop("action","local_markup_workspace_requires_one_native_write")
+        try:
+            row,_=restore_step(page,specs[0])
+            workspace=gate.prepare_markup_workspace(page,row)
+        except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
     old = gate.observed(page)
     surfaces = [gate.surface_samples(page)]
     frames = [shot(page)] if need_frames else []
@@ -477,7 +490,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
-    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -646,7 +659,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
     from tools.committed_sort_import_proof import identity as sort_example_identity
     return {"frames": frames, "surfaces": surfaces, "visible": [old, now, final], "actions": actions, "plan": live,
-            "begin": began, "end": time.monotonic(),"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,
+            "begin": began, "end": time.monotonic(),"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"workspaceMarkup":workspace,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,
             "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
             "committedSortSample":sort_example_identity(getattr(page,"_studio_committed_sort_example",None)),
             "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":getattr(page,"_studio_text_preparation",None),
@@ -1009,7 +1022,7 @@ def next_plans(available, prefix, seed_before, avoid=(), forms=()):
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-quiz" and 2<=len(plan)<=3
                 and last["op"]=="quiz_step" and last["probe"]=="quiz:next"):return -10
         if ((prefix[-1].get("surface") or {}).get("kind")=="native-board" and len(plan)==1 and last["op"]=="board_play" and last["probe"]=="board:turn"):return -8
-        if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup","fill_native_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
+        if ((prefix[-1].get("surface") or {}).get("kind")=="markup-preview" and len(plan)==1 and last["op"] in ("fill_markup","drop_markup","fill_native_markup","workspace_markup") and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -5
         if ((prefix[-1].get("surface") or {}).get("kind")=="ink-canvas" and len(plan)==1
                 and last["op"]=="ink" and last["probe"]!=prefix[-1]["specs"][-1]["probe"]):return -6
         if (prefix[-1].get("surface") or {}).get("evidence")=="known_synthetic_rows_with_native_cell_pixels" and re.search(r"filter|search|sort|筛选|过滤|搜索|排序",last["label"],re.I) and last["op"] in ("fill","select","click"):return -4

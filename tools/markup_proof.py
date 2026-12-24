@@ -282,14 +282,30 @@ def verify(negative,one,two,plan):
     """Require genuine native source-to-rendered structure, never source echo."""
     if not isinstance(plan,list) or len(plan)!=1:return None,0
     op=plan[0]
-    if not isinstance(op,dict) or op.get("op") not in ("fill_markup","drop_markup","fill_native_markup"):return None,0
+    if not isinstance(op,dict) or op.get("op") not in ("fill_markup","drop_markup","fill_native_markup","workspace_markup"):return None,0
     row=op.get("row")
     probe=op.get("value")
     if not isinstance(row,dict) or probe not in SAMPLES:return None,0
     drop=op["op"]=="drop_markup"
     codemirror=op["op"]=="fill_native_markup"
+    workspace=op["op"]=="workspace_markup"
     reader=row.get("dropKey") if drop else None
-    if drop:
+    pins=None
+    if workspace:
+        if (row.get("tag")!=row.get("type") or row.get("tag")!="native-markup-workspace" or
+                row.get("id")!=row.get("workspaceKey") or
+                not isinstance(row.get("workspaceKey"),str) or
+                not KEY.fullmatch(row["workspaceKey"].removeprefix("workspace:")) or
+                not row["workspaceKey"].startswith("workspace:")):return None,0
+        facts=[n.get("workspaceMarkup") for n in (negative,one,two)]
+        if any(not isinstance(x,dict) or set(x)!={"sourceKey","previewKey","stamp"} or
+               any(not isinstance(x[k],str) or not KEY.fullmatch(x[k]) for k in ("sourceKey","previewKey")) or
+               x["sourceKey"]==x["previewKey"] or type(x["stamp"]) not in (int,float) or
+               not math.isfinite(x["stamp"]) or x["stamp"]<=0 for x in facts):return None,0
+        pins={(x["sourceKey"],x["previewKey"]) for x in facts}
+        if len(pins)!=1 or len({x["stamp"] for x in facts})!=3:return None,0
+        pins=next(iter(pins))
+    elif drop:
         if not isinstance(reader,str) or not KEY.fullmatch(reader) or negative.get("nativeDrop"):return None,0
         probe_sha=hashlib.sha256(SAMPLES[probe].encode("utf8")).hexdigest()
         facts={"dropKey":reader,"sample":probe,"delivery":"chromium-trusted-local-file-drop","sha256":probe_sha}
@@ -299,8 +315,8 @@ def verify(negative,one,two,plan):
         if not all(isinstance(k,str) and KEY.fullmatch(k) for k in (e,p)) or e==p or (
             row.get("tag")!="native-markup-surface" or row.get("type")!="native-markup-surface"):return None,0
     elif probe not in samples_for(row):return None,0
-    paired=not drop and not codemirror and row.get("markupBasis")=="paired-live-preview"
-    pinned_preview=row.get("markupPreviewKey") if codemirror else row.get("markupPreviewId") if paired else reader
+    paired=not drop and not codemirror and not workspace and row.get("markupBasis")=="paired-live-preview"
+    pinned_preview=pins[1] if workspace else row.get("markupPreviewKey") if codemirror else row.get("markupPreviewId") if paired else reader
     rs=[n.get("surfaces") for n in (negative,one,two)]
     if any(not isinstance(r,list) or len(r)!=3 for r in rs):return None,0
     phases=rs[1][1]
@@ -312,7 +328,7 @@ def verify(negative,one,two,plan):
             candidates.append(p.get("id"))
     if len(candidates)!=1 or not isinstance(candidates[0],str) or not KEY.fullmatch(candidates[0]):return None,0
     key=candidates[0]
-    editor=reader if drop else row.get("markupKey") if codemirror else row.get("markupId")
+    editor=pins[0] if workspace else reader if drop else row.get("markupKey") if codemirror else row.get("markupId")
     if not isinstance(editor,str) or not KEY.fullmatch(editor):
         raw=row.get("id")
         editor="id:"+raw if isinstance(raw,str) else ""
@@ -385,7 +401,8 @@ def verify(negative,one,two,plan):
     before_sig=_sig(key,proof[0][0]);after_sig=_sig(key,proof[2][-1])
     s={"kind":"markup-preview","key":key,"editorKey":editor if not drop else None,"probe":probe,
        "beforeSig":before_sig,"afterSig":after_sig,"scope":"native-semantic-heading-and-emphasis-or-list",
-       "inputKind":"trusted-local-markdown-drop" if drop else "native-codemirror-markdown-editor" if codemirror else "native-markdown-editor"}
+       "inputKind":"trusted-local-markdown-drop" if drop else "native-codemirror-markdown-editor" if codemirror else
+                   "native-local-markdown-workspace" if workspace else "native-markdown-editor"}
     if drop:s["builtInProbeSha256"]=facts["sha256"]
     return {"matched":[x[1] for x in _MARKS[probe]],"visibleResult":LABELS[probe],"resultIsLiteralText":False,
             "surface":s,"region":roi,"effect":roi,"resultROI":roi,"targetROI":roi,
