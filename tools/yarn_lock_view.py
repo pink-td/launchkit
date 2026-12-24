@@ -1,4 +1,5 @@
 """Restricted Yarn Classic v1 lock view for the offline browser npm graph."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 import re
@@ -146,32 +147,41 @@ def parse_yarn_classic(root_manifest, yarn_lock_bytes):
 _REACT18_STOCK = {"react":"18.3.1","react-dom":"18.3.1","scheduler":"0.23.2"}
 
 
-def verify_stock_react18(view, provenance):
-    """Compare the three Yarn runtime tarball pins to independently locked provenance.
-
-    The caller bears responsibility for pinning the local provenance document
-    itself before it is parsed. No package is downloaded or loaded by this check.
-    """
-    _check(isinstance(view,YarnLockView) and isinstance(provenance,dict) and
-           provenance.get('versions')==_REACT18_STOCK,'react18_provenance')
+def verify_runtime_package_pins(packages, provenance, versions, *, yarn=False):
+    """Bind lock rows to a separately checked official runtime profile, not just version numbers."""
+    prefix='yarn_classic_react18_' if yarn else 'react_npm_'
+    def require(value,part):V._check(value,prefix+part)
+    require(isinstance(packages,dict) and isinstance(provenance,dict) and isinstance(versions,dict) and
+            set(versions)=={'react','react-dom','scheduler'} and provenance.get('versions')==versions,
+            'runtime_provenance_unverified')
     dependencies=provenance.get('dependencies')
-    _check(isinstance(dependencies,list) and len(dependencies)==3,'react18_provenance')
+    require(isinstance(dependencies,list) and len(dependencies)==3,'runtime_provenance_unverified')
     for row in dependencies:
-        _check(isinstance(row,dict) and isinstance(row.get('name'),str),'react18_provenance')
+        require(isinstance(row,dict) and isinstance(row.get('name'),str),'runtime_provenance_unverified')
     proofs={row['name']:row for row in dependencies}
-    _check(set(proofs)==set(_REACT18_STOCK),'react18_provenance')
-    lock=json.loads(view.npm_lock_bytes)
-    packages=lock['packages']
-    for name,version in _REACT18_STOCK.items():
+    require(set(proofs)==set(versions),'runtime_provenance_unverified')
+    for name,version in versions.items():
         row=proofs[name]
         got=packages.get('node_modules/'+name)
         url=V._url(name,version)
-        _check(row.get('version')==version and row.get('tarball')==url,'react18_provenance')
+        require(row.get('version')==version and row.get('tarball')==url,'runtime_provenance_unverified')
         sri=row.get('npmDistIntegrity');V._sri(sri)
-        _check(isinstance(got,dict) and got.get('version')==version and
-               got.get('resolved')==url and got.get('integrity')==sri,
-               'react18_official_runtime_pin_mismatch')
-    declared=view.package_dependencies.get('react-dom',{}).get('scheduler')
-    _check(isinstance(declared,str) and V._matches(declared,_REACT18_STOCK['scheduler']),
-           'react18_scheduler_edge_required')
+        require(isinstance(got,dict) and got.get('name',name)==name and got.get('link',False) is False and
+                got.get('version')==version and got.get('resolved')==url and got.get('integrity')==sri,
+                'official_runtime_pin_mismatch')
+    return True
+
+
+def require_runtime_scheduler_edge(deps,version,*,yarn=False):
+    scheduler=deps.get('scheduler') if isinstance(deps,Mapping) else None
+    V._check(isinstance(scheduler,str) and V._matches(scheduler,version),
+             ('yarn_classic_react18_' if yarn else 'react_npm_')+'scheduler_edge_required')
+
+
+def verify_stock_react18(view, provenance):
+    """Verify the exact three official pins in the authoritative Yarn projection."""
+    _check(isinstance(view,YarnLockView),'react18_provenance')
+    lock=json.loads(view.npm_lock_bytes)
+    verify_runtime_package_pins(lock['packages'],provenance,_REACT18_STOCK,yarn=True)
+    require_runtime_scheduler_edge(view.package_dependencies.get('react-dom'),_REACT18_STOCK['scheduler'],yarn=True)
     return lock

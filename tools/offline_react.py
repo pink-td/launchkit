@@ -238,6 +238,22 @@ def _compatible(decl,current):
     return want>=lower and (want[:1]==lower[:1] if decl[0]=='^' and lower[0]>=1 else want[:2]==lower[:2])
 
 
+def _pinned_runtime_provenance(profile):
+    _,home,locks=profile
+    prov=home/'PROVENANCE.json'
+    try:
+        if (not prov.is_file() or prov.resolve(strict=True)!=prov or not prov.is_relative_to(ts.ROOT) or
+                any(x.is_symlink() or getattr(x,'is_junction',lambda:False)()
+                    for x in (prov,home,home.parent,ts.ROOT)) or not 1<=prov.stat().st_size<=MAX_VENDOR_BYTES):
+            raise Unsupported('react_runtime_provenance_unavailable')
+        ancestry=prov.read_bytes()
+    except OSError:
+        raise Unsupported('react_runtime_provenance_unavailable') from None
+    if _sha(ancestry)!=locks.get('PROVENANCE.json'):
+        raise Unsupported('react_runtime_provenance_mismatch')
+    return _mapping_json(ancestry,'react_runtime_provenance_invalid')
+
+
 def _package(base,files,has):
     names=('react','react-dom')
     manifest=posixpath.join(base,'package.json')
@@ -249,7 +265,7 @@ def _package(base,files,has):
         raise Unsupported('explicit_react_dom_client_dependencies_required')
     if any(k in deps for k in ("next","react-server-dom-webpack","react-native","gatsby","@remix-run/node","@react-router/node")):
         raise Unsupported("react_server_or_native_project_not_client_static")
-    locksha=None;basis='exact package.json declarations';profile=None;lock=None;yarn_receipt={}
+    locksha=None;basis='exact package.json declarations';profile=None;lock=None;yarn_receipt={};binding='manifest-version-only'
     if has(lockpath):
         lockraw=ts._bytes(files,lockpath,350*1024);lock=_mapping_json(lockraw,'invalid_react_npm_lock')
         if lock.get('lockfileVersion') not in (2,3):
@@ -268,7 +284,14 @@ def _package(base,files,has):
         if not profile:raise Unsupported('react_npm_lock_has_no_qualified_runtime_profile')
         if any(has(posixpath.join(base,n)) for n in ('pnpm-lock.yaml','yarn.lock','bun.lock','bun.lockb','npm-shrinkwrap.json')):
             raise Unsupported('multiple_react_lock_formats')
-        locksha=_sha(lockraw);basis='npm package-lock and compatible declared versions'
+        locksha=_sha(lockraw);basis='npm package-lock and compatible declared versions';binding='npm-version-only'
+        versions,home,_=profile
+        if home.name=='vendor_local_react18':
+            from tools.yarn_lock_view import verify_runtime_package_pins,require_runtime_scheduler_edge
+            verify_runtime_package_pins(packages,_pinned_runtime_provenance(profile),versions)
+            require_runtime_scheduler_edge(packages['node_modules/react-dom'].get('dependencies'),versions['scheduler'])
+            basis='npm package-lock and exact official React runtime tarball pins'
+            binding='exact-official-npm-runtime'
     elif has(yarnpath):
         if any(has(posixpath.join(base,n)) for n in ('pnpm-lock.yaml','bun.lock','bun.lockb','npm-shrinkwrap.json')):
             raise Unsupported('multiple_react_lock_formats')
@@ -277,17 +300,8 @@ def _package(base,files,has):
         profile=next((x for x in runtime_profiles() if x[1].name=='vendor_local_react18'),None)
         if profile is None:raise Unsupported('yarn_classic_react18_local_runtime_unavailable')
         versions,home,locks=profile
-        prov=home/'PROVENANCE.json'
-        try:
-            if (not prov.is_file() or prov.resolve(strict=True)!=prov or not prov.is_relative_to(ts.ROOT) or
-                    any(x.is_symlink() or getattr(x,'is_junction',lambda:False)()
-                        for x in (prov,home,home.parent,ts.ROOT)) or not 1<=prov.stat().st_size<=MAX_VENDOR_BYTES):
-                raise Unsupported('yarn_classic_react18_provenance_unavailable')
-            ancestry=prov.read_bytes()
-        except OSError:
-            raise Unsupported('yarn_classic_react18_provenance_unavailable') from None
-        if _sha(ancestry)!=locks['PROVENANCE.json']:raise Unsupported('yarn_classic_react18_provenance_mismatch')
-        lock=verify_stock_react18(view,_mapping_json(ancestry,'yarn_classic_react18_provenance_invalid'))
+        lock=verify_stock_react18(view,_pinned_runtime_provenance(profile))
+        binding='exact-official-yarn-runtime'
         if any(not _compatible(deps.get(n),versions[n]) for n in names):
             raise Unsupported('yarn_classic_react18_manifest_mismatch')
         locksha=view.original_sha256;basis='Yarn Classic exact official React 18 runtime pins; cache only'
@@ -303,7 +317,7 @@ def _package(base,files,has):
     assert profile
     return dict(manifest=manifest,manifestSha256=_sha(raw),lockSha256=locksha,basis=basis,
                 declared={n:deps[n] for n in names},additionalDeclaredButNotLoaded=len(set(deps)-set(names)),
-                resolved=dict(profile[0]),**yarn_receipt),profile,lock,obj
+                resolved=dict(profile[0]),runtimePackageBinding=binding,**yarn_receipt),profile,lock,obj
 
 
 TAILWIND_DIRECTIVE=re.compile(rb"@(?:tailwind|apply|screen|config|theme|utility|source|plugin)\b",re.I)

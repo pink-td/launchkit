@@ -174,7 +174,7 @@ python -B .\tools\evidence_check.py $taskId --revision $commit
 
 对从只读态打开的部分幻灯编辑页，工作台还可通过明确的原生按钮进出编辑态，只修改样例标题第一行，保留原换行和后一行样式，并在只读预览分别检查两行。
 
-Yarn Classic 项目仅支持官方完整性摘要匹配的固定 React 与 ReactDOM 18.3.1、Scheduler 0.23.2 组合。应用使用已准备的本地运行时，不调用 Yarn 下载依赖。
+React 18 浏览器配置使用已准备的 React 与 ReactDOM 18.3.1、Scheduler 0.23.2。带 npm 锁或 Yarn Classic 锁的项目，三项必须与官方发布地址和完整性摘要逐一匹配。React 19 浏览器配置保留固定版本匹配；其 npm 锁不会标为已逐包核对来源。
 
 自动录制采集的是应用画面，不采集网页原声。已有候选片保留其归档时的音轨。
 
