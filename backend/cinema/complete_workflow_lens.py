@@ -1,4 +1,4 @@
-"""A static native terminal outcome, not a title-card or fabricated product UI."""
+"""A camera on the verified native terminal frame, never a fabricated UI."""
 from __future__ import annotations
 
 from functools import lru_cache
@@ -13,6 +13,7 @@ from backend.cinema.launch_art import _font
 
 KIND = 'native-complete-workflow-ending'
 HOLD_SEC = 3.3
+ENTRANCE_SETTLE = .52
 SIGNOFF_SEC = 1.4
 OPENING_KIND = 'native-complete-workflow-opening'
 SIGNOFF_KIND = 'native-palette-signoff'
@@ -273,6 +274,68 @@ def _witness_layers(image,row,fr,crop,rect,witnesses):
     return out
 
 
+def _strictly_mapped(source,crop,rect):
+    if any(crop[i]>source[i]+1e-6 for i in (0,1)) or any(crop[i]<source[i]-1e-6 for i in (2,3)):
+        return None
+    return _map(source,crop,rect)
+
+
+def _entrance_protection(size,result,identity,witnesses,canonical,rect,row):
+    probes=((result,row.get('resultIsLiteralText',True)),)
+    if identity:probes+=((identity,False),)
+    probes+=tuple((roi,literal) for _,roi,literal,_ in witnesses or ())
+    limits=[]
+    for roi,literal in probes:
+        src=_bbox_px(roi,size)
+        old=_strictly_mapped(src,canonical,rect)
+        if not old:return None
+        # Do not shrink a legible witness down to a token outline.
+        width,height=(38.,24.) if literal else (42.,28.)
+        floor=(max(width,.79*old[2]),max(height,.79*old[3]))
+        if old[2]<floor[0] or old[3]<floor[1]:return None
+        limits.append((src,floor))
+    return tuple(limits)
+
+
+def _safe_entrance(crop,rect,limits):
+    if not limits:return False
+    for source,(w,h) in limits:
+        px=_strictly_mapped(source,crop,rect)
+        if not px or px[2]+1e-6<w or px[3]+1e-6<h:return False
+    return True
+
+
+def _ease_carve(start,end,u):
+    t=max(0.,min(1.,u/ENTRANCE_SETTLE))
+    # C2 ease: the exact close and existing comparison are at rest.
+    f=t*t*t*(10.+t*(-15.+6.*t))
+    return tuple(a+(b-a)*f for a,b in zip(start,end))
+
+
+def _entrance(size,result,identity,witnesses,canonical,rect,row):
+    kind=row.get('resultKind')
+    scope=(row.get('surface') or {}).get('kind')
+    if not (identity or isinstance(kind,str) and kind.startswith('native-') and kind==scope):
+        return None
+    limits=_entrance_protection(size,result,identity,witnesses,canonical,rect,row)
+    if not limits:return None
+    l,t,r,b=canonical
+    sw,sh=size
+    needed=_bbox_px(_union_roi(result,identity),size)
+    width=r-l
+    base_center=((l+r)/2,(t+b)/2)
+    subject=((needed[0]+needed[2])/2,(needed[1]+needed[3])/2)
+    center=(base_center[0]+max(-.09*width,min(.09*width,(sw/2-subject[0])*.12)),
+            base_center[1]+max(-.07*(b-t),min(.07*(b-t),(sh*.49-subject[1])*.09)))
+    for wider in (1.37,1.30,1.24,1.18,1.12):
+        start=_crop(size,width/(b-t),center,width*wider,needed)
+        if start[2]-start[0]<1.105*width:continue
+        if all(_safe_entrance(_ease_carve(start,canonical,u),rect,limits)
+               for u in (0.,.1,.2,.34,.47,ENTRANCE_SETTLE)):
+            return start
+    return None
+
+
 def _compatible(row,clip):
     source=_binding(row)
     origin=getattr(clip,'row',None)
@@ -317,6 +380,8 @@ def select(row, clip):
                   identityROI=identity,crop=crop,rect=rect,palette=_palette(after,result),holdSec=HOLD_SEC,
                   openingControlROI=control,openingPalette=_palette(before,control),openingKind=OPENING_KIND)
         if witnesses:plan['witnesses']=witnesses
+        wide=_entrance(after.size,result,identity,witnesses,crop,rect,row)
+        if wide:plan['entranceCrop']=wide
         if full_state(row):
             pair=_contrast(after.size,result,identity,witnesses)
             if pair:plan['originalContrast']=pair
@@ -348,7 +413,7 @@ def _typing_demo_label(base,row,rect):
 
 
 def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progress=0.):
-    """Return the same legible native terminal frame at any point in the hold."""
+    """Use only the terminal native frame; ease from workspace into an exact close."""
     basis=_compatible(row,clip)
     if (not basis or not isinstance(plan,dict) or plan.get('kind')!=KIND
             or plan.get('sourceBinding')!=basis[0] or plan.get('sourceResultROI')!=basis[1]):
@@ -367,6 +432,14 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progres
         raise ValueError('native terminal crop was altered')
     crop,rect=expected
     earlier=None
+    intro=plan.get('entranceCrop')
+    if intro is not None:
+        if intro!=_entrance(image.size,basis[1],identity,witnesses,crop,rect,row):
+            raise ValueError('native terminal entrance crop was altered')
+        if type(u) in (float,int) and math.isfinite(u) and 0.<=u<ENTRANCE_SETTLE:
+            limits=_entrance_protection(image.size,basis[1],identity,witnesses,crop,rect,row)
+            view=_ease_carve(intro,crop,u)
+            if _safe_entrance(view,rect,limits):crop=view
     if full_state(row) and plan.get('originalContrast') and u>=.59:
         pair=_contrast(image.size,basis[1],identity,witnesses)
         if pair!=plan['originalContrast']:raise ValueError('Native comparison layout changed')

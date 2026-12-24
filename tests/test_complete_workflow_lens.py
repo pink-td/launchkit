@@ -176,3 +176,90 @@ class Outcome(unittest.TestCase):
             if k==149:
                 self.assertIsNotNone(diff.getbbox())
                 self.assertGreaterEqual(diff.getbbox()[1],y+h)
+
+class EntranceCamera(unittest.TestCase):
+    def test_wider_start_eases_to_the_original_bound_close_without_losing_pixels(self):
+        source=[.76,.46,.12,.08]
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='a'*64,
+                 sourceFrames=[2,7],resultROI=[.95,.5,.1,.14],identityVerified=True,
+                 verifiedIdentityROI=source,resultIsLiteralText=True,
+                 singleNativeWitnesses=[dict(role='source-label',roi=source,literalText=True,value='47')])
+        clip=Clip(deepcopy(row))
+        font=lens._font(15)
+        for native in (clip.before,clip.after):
+            d=ImageDraw.Draw(native)
+            d.text((231,82),'47',font=font,fill=(28,54,59))
+            d.rectangle((175,56,197,76),fill=(131,105,76))
+        plan=lens.select(row,clip)
+        self.assertIsNotNone(plan)
+        self.assertIn('entranceCrop',plan)
+        positions=(0.,.13,.31,lens.ENTRANCE_SETTLE,.57,1.)
+        widths=[]
+        prior=None
+        for progress in positions:
+            image,record=lens.frame(clip,row,plan,progress,signoff_alpha=0)
+            layer,=record['layers']
+            witness=record['witnessLayers']['source-label']
+            self.assertTrue(record['qualifiedForDecode'])
+            self.assertEqual(layer['sourceFrame'],7)
+            self.assertEqual((witness['sourceSha256'],witness['sourceFrame']),(row['hash'],7))
+            self.assertEqual(witness['value'],'47')
+            self.assertGreaterEqual(witness['resultROI'][3],24)
+            crop=layer['sourceCrop'];widths.append(crop[2]-crop[0])
+            self.assertLessEqual(crop[2],clip.after.width)
+            self.assertLessEqual(crop[3],clip.after.height)
+            x,y,w,h=layer['targetRect']
+            self.assertIsNone(ImageChops.difference(image.crop((x,y,x+w,y+h)),
+                                 _view(clip.after,crop,layer['targetRect'])).getbbox())
+            if progress>=lens.ENTRANCE_SETTLE:
+                self.assertEqual(crop,list(plan['crop']))
+            if prior:
+                self.assertLessEqual(widths[-1],prior+1e-9)
+            prior=widths[-1]
+        self.assertGreater(widths[0],widths[1])
+        self.assertGreater(widths[1],widths[2])
+        self.assertGreater(widths[0]/widths[-1],1.1)
+        with self.assertRaisesRegex(ValueError,'entrance crop'):
+            lens.frame(clip,row,dict(plan,entranceCrop=(0.,0.,10.,20.)),.13)
+
+    def test_marginal_numeric_witness_keeps_old_static_mapping(self):
+        native=[.76,.47,.026,.024]
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='take.clip',hash='c'*64,
+                 sourceFrames=[2,7],resultROI=[.95,.5,.1,.14],identityVerified=True,
+                 verifiedIdentityROI=native,resultIsLiteralText=True,
+                 singleNativeWitnesses=[dict(role='tiny-number',roi=native,literalText=True,value='1')])
+        clip=Clip(deepcopy(row))
+        p=lens.select(row,clip)
+        self.assertIsNotNone(p)
+        self.assertNotIn('entranceCrop',p)
+        a,earlier=lens.frame(clip,row,p,.13)
+        b,last=lens.frame(clip,row,p,1)
+        self.assertEqual(earlier,last)
+        self.assertIsNone(ImageChops.difference(a,b).getbbox())
+
+    def test_comparison_keeps_its_previous_two_exact_maps(self):
+        kind='native-table-sort'
+        row=dict(proved=True,mediaSource=next(iter(NATIVE)),file='native-sort.clip',hash='b'*64,
+                 sourceFrames=[2,7],resultROI=[.53,.52,.55,.54],resultIsLiteralText=False,
+                 resultKind=kind,surface={'kind':kind})
+        clip=Clip(deepcopy(row))
+        for ix in range(5):
+            start=64+ix*20
+            ImageDraw.Draw(clip.after).rectangle((124,start,222,start+8),fill=(44,64+ix*20,107))
+            ImageDraw.Draw(clip.before).rectangle((124,start,181,start+8),fill=(112,67+ix*20,32))
+        plan=lens.select(row,clip)
+        self.assertIsNotNone(plan)
+        self.assertIn('originalContrast',plan)
+        self.assertIsNotNone(plan.get('entranceCrop'))
+        _,early=lens.frame(clip,row,plan,.13)
+        self.assertNotIn('originalContrastBefore',early)
+        self.assertNotEqual(early['layers'][0]['sourceCrop'],list(plan['crop']))
+        pair=plan['originalContrast']
+        for u in (.59,.75,1.):
+            _,later=lens.frame(clip,row,plan,u)
+            first,after=later['originalContrastBefore'],later['layers'][0]
+            self.assertEqual((first['sourceFrame'],after['sourceFrame']),(2,7))
+            self.assertEqual((first['sourceCrop'],first['targetRect']),
+                             (list(pair[0][0]),list(pair[0][1])))
+            self.assertEqual((after['sourceCrop'],after['targetRect']),
+                             (list(pair[1][0]),list(pair[1][1])))
