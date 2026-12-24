@@ -109,6 +109,23 @@ class CaptureVersionTests(unittest.TestCase):
                 self.assertIsNone(V.recognized(g,n,**changed))
             self.assertIsNone(V.recognized(g,"8"*64,**d))
 
+    def test_recent_public_pair_cannot_promote_an_incomplete_or_moved_capture(self):
+        _,_,d=facts()
+        g,n=V._RELEASED_V2_VERIFIED_SEED_DELIVERY
+        t,p,parent=(d[k] for k in ("trial","proof","parent"))
+        t["runnerSha256"]=g
+        p.update(trialRunnerSha256=g,narrativeRunnerSha256=n,clip={"sha256":"6"*64})
+        parent.update(runnerSha256=g,sourceClass="public-github",filmPass=True,status="candidate",
+                      stage="delivery",nativeCandidate="7"*16,archiveName=parent["archiveSha256"]+".zip",
+                      officialSource=f"https://codeload.github.com/{t['repo']}/zip/{t['revision']}")
+        with patch.object(V.E,"sha",return_value="0"*64):
+            self.assertEqual(V.recognized(g,n,**d),V.DELIVERED_V2)
+            self.assertIsNone(V.recognized(g,V._RELEASED_V2_ENTRY_LOCKED_DELIVERY[1],**d))
+            for k,v in (("stage","capture"),("nativeCandidate",None),("officialSource","https://elsewhere.invalid")):
+                forged=copy.deepcopy(d)
+                forged["parent"][k]=v
+                self.assertIsNone(V.recognized(g,n,**forged))
+
     def test_current_and_existing_frozen_compatibility_unchanged(self):
         g="8"*64;n="9"*64
         with patch.object(V.E,"sha",side_effect=[g,n]):

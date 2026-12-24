@@ -140,7 +140,7 @@ def native_story_durations(rows,bpm,fps):
     return family,frames
 
 
-def edit(j,intent,rows):
+def edit(j,intent,rows,*,video_only=False):
     n=len(rows);first='setup';last='result'
     theme=j.get('finalPlan',{}).get('studio',{});sig=clean(j['request']['repo'].split('/')[-1],40)
     opener=clean(intent.get('opening') or j['finalPlan'].get('hook') or sig)
@@ -180,12 +180,19 @@ def edit(j,intent,rows):
     if chosen_timing:
         rhythm,counts=chosen_timing
         for s,count in zip(seg,counts):s.update(frames=count,visibleStoryPacing=rhythm)
+    from backend.cinema.linked_native_lens import select as linked_select,tighten as linked_tighten,verified_frame
+    if video_only and j.get("nativeProduction") and (family:=linked_select(rows)):
+        linked_tighten(seg,family,FPS)
     pos=0
     for s in seg:
         s.update(start=pos/FPS,end=(pos+s['frames'])/FPS);pos+=s['frames']
         if j.get('nativeProduction') and s['role'] not in ('hook','end'):
             from backend.cinema.action_clock import markers
             s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS)
+            if s.get("linkedNativeReveal"):
+                first=verified_frame(rows[s["row"]],s)
+                if first is None:raise ValueError("Linked original result has no readable first-frame and hold coverage")
+                s["firstVerifiedEncodedFrame"]=first
     return seg, sig, opener, ending, theme
 
 def _encoder_args(ffmpeg,work,duration,*,video_only):
@@ -201,7 +208,7 @@ def _encoder_args(ffmpeg,work,duration,*,video_only):
 
 def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only=False):
     if video_only and recut_audio is not None:raise ValueError('Video-only output cannot accept an audio source')
-    segments,product,opener,ending,theme=edit(j,intent,rows)
+    segments,product,opener,ending,theme=edit(j,intent,rows,video_only=video_only)
     frames=sum(s['frames'] for s in segments);duration=frames/FPS
     primary,secondary=palette(j);ink=(239,240,234);muted=(168,176,177)
     soundtrack=j.get('finalPlan',{}).get('soundtrack')
@@ -282,6 +289,8 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     elif (director.compare or {}).get('kind')=='native-shadow-translation':
         segments[0].update(row=0,text='Original shadow workspace and native control')
         segments[-1].update(text='Two original shadow directions with both original CSS outputs')
+    elif segments[0].get("linkedNativeReveal"):
+        segments[0].update(row=0,text="Original workspace before the verified linked operations")
     elif director.default_hook:
         segments[0].update(row=0,text='Verified result preview, then original operation')
     elif director.native and not director.compare and not director.art.get('journey') and not director.art.get('ink'):
@@ -322,6 +331,30 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                              after="",resultIsLiteralText=False)
                     q=capture_reference(work,clips[s["row"]],director.last_map,ref,frame_count,num,require_intact=True)
                     q["verificationRole"]="rich-heading-complete-action-view-"+key
+                    native_checks.append(q)
+        if (s["role"]=="hook" and s.get("linkedNativeReveal")=="native-interval-chart" and k==round(s["frames"]*.67)):
+            from backend.cinema.frame_check import capture_layer
+            from types import SimpleNamespace
+            m=director.map_overlay or {};layers=m.get("layers",[])
+            if (m.get("kind")!="original-before-action-on-light-field" or len(layers)!=1 or
+                layers[0].get("sourceFrame")!=rows[0]["sourceFrames"][0] or not layers[0].get("sourceControlROI")):
+                raise ValueError("The linked opening must use the original starting workspace")
+            row=dict(rows[0],resultROI=layers[0]["sourceControlROI"],after="",resultKind="native-opening-control",resultIsLiteralText=False)
+            q=capture_layer(work,SimpleNamespace(get=lambda _:clips[0].get(0)),layers[0],row,frame_count,num,0)
+            q["verificationRole"]="linked-opening-baseline"
+            native_checks.append(q)
+        if (first:=s.get("firstVerifiedEncodedFrame")) is not None:
+            from backend.cinema.linked_native_lens import HOLD_FRAMES,details
+            if k in (first,first+HOLD_FRAMES):
+                from backend.cinema.frame_check import capture_reference
+                role="reveal" if k==first else "held"
+                witnesses={"linked-main":current["resultROI"],**details(current)}
+                for slot,roi in witnesses.items():
+                    row=current if slot=="linked-main" else dict(current,resultROI=roi,after="",resultKind=slot,resultIsLiteralText=False)
+                    q=capture_reference(work,clips[s["row"]],director.last_map,row,frame_count,num,referenceSlot=slot,require_intact=True)
+                    if q["sourceIndex"]<current["firstVerifiedSourceFrame"]:
+                        raise ValueError("The edited reveal shows an earlier than verified original frame")
+                    q["verificationRole"]=slot+"-"+role
                     native_checks.append(q)
         if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in (round(s['frames']*.78),round(s['frames']*.94)):
             from backend.cinema.frame_check import capture_reference
@@ -633,4 +666,6 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     sheet=Image.new('RGB',(960,270*((len(contact)+1)//2)),(12,13,15))
     for i,f in enumerate(contact):sheet.paste(f,((i%2)*480,(i//2)*270))
     sheet.save(work/'contact.jpg',quality=88)
-    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='none; video only' if video_only else audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioMode='video-only' if video_only else 'approved-existing-audio' if audio_edit else 'legacy-score',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
+    linked=[dict(row=s["row"],firstFrame=round(s["start"]*FPS)+s["firstVerifiedEncodedFrame"])
+            for s in segments if "firstVerifiedEncodedFrame" in s]
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,linkedNativeEvidence=linked,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='none; video only' if video_only else audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioMode='video-only' if video_only else 'approved-existing-audio' if audio_edit else 'legacy-score',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])

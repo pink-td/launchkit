@@ -250,6 +250,15 @@ class Director:
             method=board_lens.opening if role=='hook' else board_lens.closing
             visual,self.map_overlay=method(self.art,self.clips,self.rows,self.compare,u)
             return visual
+        if self.native and role=="hook" and s.get("linkedNativeReveal")=="native-interval-chart" and self.art:
+            from backend.cinema.launch_art import opening
+            self.art["openingStyle"]="linked-native-before-action"
+            self.default_hook=None
+            original=self.rows[0]
+            setup=(original["sourceClock"].get("setup") or [])
+            control=setup[0]["roi"] if setup and setup[0]["op"]=="click" else original["control"]
+            visual,self.map_overlay=opening(self.art,self.clips[0],dict(original,control=control),u)
+            return visual
         if self.native and role=='hook' and (self.compare or {}).get('kind')=='native-markdown-layouts':
             from backend.cinema.reading_lens import opening as document_teaser
             visual,self.map_overlay=document_teaser(self.art,self.clips[0],self.rows[0],u)
@@ -335,6 +344,11 @@ class Director:
         switch=(ease((k-shift_after)/max(6,clock['revealFrame']+3-shift_after)) if launch else
                 ease((u-.38)/(.25 if idx else .37)))
         light=ease((k-clock['revealFrame'])/(.60*FPS)) if launch else None
+        visible_first=s.get("firstVerifiedEncodedFrame")
+        if visible_first is not None:
+            move_at=min(visible_first-1,clock["actionFrame"]+3)
+            switch=ease((k-move_at)/max(1,visible_first-move_at))
+            light=switch
         first_setup=next((v for v in (clock or {}).get("nativeSetupCues",[]) if v.get("op")=="fill"),None)
         lead_span=0.
         if first_setup:
@@ -371,7 +385,8 @@ class Director:
                 h0=h;h=mix(h*.68,h*.58,ease(u));y+=(h0-h)*.39
             if identity and not counter and u>=.45:
                 h0=h;h=mix(h,h*.61,ease((u-.45)/.24));y+=(h0-h)*.43
-            bounds=bound_extent(im,(x,y,x+w,y+h),protected,u)
+            required_phase=1. if visible_first is not None and k>=visible_first else u
+            bounds=bound_extent(im,(x,y,x+w,y+h),protected,required_phase)
             visual,dest=compose_action(self.art,im,bounds,r,idx,u,role,light_progress=light)
             x,y,x1,y1=bounds;dx,dy,dw,dh=dest;px=(x1-x)/dw;py=(y1-y)/dh
             vbox=(x-dx*px,y-dy*py,W*px,H*py)

@@ -44,6 +44,13 @@ _RELEASED_V2_ENTRY_LOCKED_DELIVERY=(
     "b01ae43c67c28b52dca76fc8ee671bc64922b850b0c27776241191bd64d08a05",
     "1f2d74a67503ea8e79c428ad6630a17531907899d6c48fe3ebc49e6a7a6bae50",
 )
+# SHA-256 of both capture workers in audited source commit 9cb950f58484c544bffbcd1d05f01d1ddbc8cb50.
+# This pair has the same delivered/negative-control archive contract. No earlier
+# or newer worker pair becomes eligible by matching a project name or a recipe alias.
+_RELEASED_V2_VERIFIED_SEED_DELIVERY=(
+    "6ba5b6abd5b3abf611ec87ff73795c0421d7bcacb5b054a4d76805a92b83eed9",
+    "591051b7e850c1888efb688210bccdca39dc292ff7d33913bddbefda705cfc76",
+)
 DELIVERED_V2="released-v2-entry-locked-delivery"
 _HEX64=re.compile(r"[a-f0-9]{64}")
 _HEX40=re.compile(r"[a-f0-9]{40}")
@@ -111,7 +118,7 @@ def recognized(gate,narrative,*,trial=None,proof=None,parent=None,trial_sha=None
         if _released_v2(gate,narrative,trial,proof,parent,trial_sha):
             return "released-v2-before-entry-link"
         return None
-    if (gate,narrative)==_RELEASED_V2_ENTRY_LOCKED_DELIVERY:
+    if (gate,narrative) in (_RELEASED_V2_ENTRY_LOCKED_DELIVERY,_RELEASED_V2_VERIFIED_SEED_DELIVERY):
         return DELIVERED_V2 if _released_v2(gate,narrative,trial,proof,parent,trial_sha,delivered=True) else None
     for tag,(finger,g,n,z) in FROZEN.items():
         if (gate,narrative)!=(g,n):continue
