@@ -223,6 +223,10 @@ Object.assign(reasonCN,{
  ready_preview_replays_not_bound_to_entry:'三次独立验证没有落在同一个固定入口；已保留失败记录。',
  source_preview_evidence_is_not_bound_to_entry:'不能把准备续拍的证据核对到唯一的已验证入口。',
  ready_preview_contract_missing:'已有动作记录，但缺少同一入口的完整复验，未进入成片。',
+ unexpected_or_unpinned_narrative_runner_version:'这份录像的采集版本或凭据无法完整复验；原录像保留，不继续用它生成影片。',
+ historical_fixed_archive_not_available:'旧录像对应的固定源码归档缺失或字节不符，原任务记录仍在。',
+ historical_seed_capture_not_available:'任务的原始取证录像缺失或校验不符，未替换成其他画面。',
+ historical_independent_frames_not_available:'旧任务的空操作或独立复验截图缺失或校验不符，未重用这段录像。',
  no_supported_safe_native_action:'应用打开了，但没有找到受支持且可安全验证的动作。'
 });
 const explain=x=>reasonCN[x]||x||'';

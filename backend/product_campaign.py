@@ -20,12 +20,45 @@ def ident(did):
 def prepare(did):
     from backend.capture_versions import recognized
     from backend.github_trial import narrative_name
-    folder=ident(did);gate=E.read(E.secure(folder,'trial.json'));parent=E.read(E.secure(DATA,'diagnoses',did+'.json'))
+    folder=ident(did);trial_file=E.secure(folder,'trial.json');gate=E.read(trial_file);parent=E.read(E.secure(DATA,'diagnoses',did+'.json'))
     if gate.get('status')!='verified' or gate.get('filmPass') is not False or not gate.get('offline') or gate.get('runId')!=did:raise Blocked('builder','trusted_gate_not_confirmed')
     nar=E.secure(folder,narrative_name(parent));proof=E.read(E.secure(nar,'narrative.json'));bundle=E.read(E.secure(nar,'takes.json'))
     if proof.get('schema')!='launchkit.narrative_capture/v1' or proof.get('status')!='verified' or proof.get('sameSession') is not True:raise Blocked('capture','missing_one_continuous_verified_workflow')
-    ver=recognized(gate.get('runnerSha256'),proof.get('narrativeRunnerSha256'))
-    if not ver or proof.get('trialRunnerSha256')!=gate.get('runnerSha256') or proof.get('trialSha256')!=E.sha(E.secure(folder,'trial.json')):raise Blocked('capture','unexpected_or_unpinned_narrative_runner_version')
+    trial_sha=E.sha(trial_file)
+    ver=recognized(gate.get('runnerSha256'),proof.get('narrativeRunnerSha256'),
+                   trial=gate,proof=proof,parent=parent,trial_sha=trial_sha)
+    if not ver or proof.get('trialRunnerSha256')!=gate.get('runnerSha256') or proof.get('trialSha256')!=trial_sha:raise Blocked('capture','unexpected_or_unpinned_narrative_runner_version')
+    if ver.startswith("released-v2-"):
+        from tools.job_storage import archive_path, allowed_archive
+        digest=gate.get("archiveSha256")
+        name=parent.get("archiveName") or (digest+".zip")
+        if not isinstance(name,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,90}\.zip",name):
+            raise Blocked("capture","historical_fixed_archive_not_available")
+        try:
+            a=archive_path(name)
+            if not allowed_archive(a) or not a.is_file() or not 0<a.stat().st_size<=96_000_000 or E.sha(a)!=digest:
+                raise Blocked("capture","historical_fixed_archive_not_available")
+        except (OSError,ValueError) as exc:
+            if isinstance(exc,Blocked):raise
+            raise Blocked("capture","historical_fixed_archive_not_available") from None
+        seed=proof["seedTakeIndex"]; seed_name=f"take{seed:02d}"
+        evidence=next(e for e in gate["evidence"] if e["id"]==seed)
+        witnesses=evidence.get("negativeAndReplay")
+        if not isinstance(witnesses,dict):raise Blocked("capture","historical_independent_frames_not_available")
+        def checked_original(name,h,limit):
+            try:
+                p=E.secure(folder,name)
+                return (isinstance(h,str) and re.fullmatch(r"[a-f0-9]{64}",h) and p.is_file()
+                        and 0<p.stat().st_size<=limit and E.sha(p)==h)
+            except (OSError,ValueError):
+                return False
+        if not checked_original(seed_name+".clip",proof["seedTakeSha256"],64*1024**2):
+            raise Blocked("capture","historical_seed_capture_not_available")
+        for role in ("control","replay"):
+            w=witnesses.get(role)
+            file=seed_name+"-"+role+".jpg"
+            if not (isinstance(w,dict) and w.get("file")==file and checked_original(file,w.get("sha256"),3500*1024)):
+                raise Blocked("capture","historical_independent_frames_not_available")
     proof['recognizedCaptureVersion']=ver
     if proof.get('repo')!=gate['repo'] or proof.get('revision')!=gate['revision'] or proof.get('archiveSha256')!=gate['archiveSha256']:raise Blocked('capture','narrative_provenance_mismatch')
     flags=proof.get('validation') or {}

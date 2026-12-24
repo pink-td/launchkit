@@ -1,4 +1,6 @@
 """Known recording recipes. Historic evidence is never confused with a new first pass."""
+import re
+
 from backend import evidence_reel as E
 from backend.core import ROOT,DATA
 FROZEN={
@@ -27,8 +29,68 @@ FROZEN={
  'af3':('e9e66acc25a21673629f7424a1f343bfe78694ff045a92260c6848123df86cd5', '295369dd343688777845cd1a2e712ac783865df9bfbe482670e5f8466f2d78ac', 'e9ee90a1647bd33a743df6faaa6070353f1e703f055f8a39095f21852371175a', 'a7e1fae998d4ccbb2fa1c1c4632de0e9ccba211105aab13f3c55025ded215a70'),
  'af1':('969d9b8f844c595f4e8452beea57e8275c1ee514f362b127ef6803bc25b71d8e','34b9d7a35e10b426821cc5bb7cf618e897c0de60c1d04625150737d5e6fa1a82','5fb0dc35ebb531a5b50bb2cc2aed27c69d5b6afc602a06f542a18df435cfb5dc','8d68eb4c08d727708781342b1a3abb691d53d30de18ed3a1b888b51d9821cb3b'),
  'af2':('8ef060eef593d438b1e96de1779dfc7f10862b0f61c8b7e9b4f0d4ee85ac80f5','de63b7ac79662f1c08574879e63a67b38384d5fc6a8711ace1bc2f7382face67','e4fae8725fca322ce547a96633be36c869f47077db1a8fa5b82635ca8617770c','5cfcf8e75220ddaddeab2281129c8ccb2986f087e8f16fdde24bcfa5c6a628da')}
-def recognized(gate,narrative):
+
+# Independently checked SHA-256 of the two released source blobs at public
+# commit dfb2440b948acded928d66bf0f7700929deed64c. This is a saved-proof reader,
+# not permission to start old workers or a wildcard for unregistered versions.
+_RELEASED_V2_BEFORE_ENTRY_LINK=(
+    "f24da8db13bd938dd006a421cb2653c30261c6b0ece37f77cdfab5d123c7b5c5",
+    "a90c02c68651c0d13e9c2e9d40dd750642ce1cac5c1d18900cdae04217918065",
+)
+_HEX64=re.compile(r"[a-f0-9]{64}")
+_HEX40=re.compile(r"[a-f0-9]{40}")
+_DID=re.compile(r"(?:diag|offline-fixture)-[a-f0-9]{9,28}")
+_REPO=re.compile(r"[A-Za-z0-9_-]{1,60}/[A-Za-z0-9_.-]{1,100}")
+
+
+def _match(pattern,value):
+    return isinstance(value,str) and pattern.fullmatch(value) is not None
+
+
+def _released_v2(gate,narrative,trial,proof,parent,trial_sha):
+    # The caller supplies the digest of the actual trial.json, not a value
+    # read from that document. Its original archive and artifact file digests
+    # are checked independently by the ordinary capture/encoder boundary.
+    if not all(isinstance(x,dict) for x in (trial,proof,parent)) or not _match(_HEX64,trial_sha):
+        return False
+    from tools.preview_contract import CONTRACT,selected
+    did,repo,revision,archive=(trial.get(k) for k in ("runId","repo","revision","archiveSha256"))
+    if (not _match(_DID,did) or not _match(_REPO,repo) or ".." in repo or
+        not _match(_HEX40,revision) or not _match(_HEX64,archive)):
+        return False
+    if (trial.get("schema")!="launchkit.offline_trial/v1" or trial.get("status")!="verified" or
+        trial.get("offline") is not True or trial.get("previewContract")!=CONTRACT or
+        trial.get("runnerSha256")!=gate or trial.get("filmPass") is not False or
+        proof.get("schema")!="launchkit.narrative_capture/v1" or proof.get("status")!="verified" or
+        proof.get("sameSession") is not True or proof.get("filmPass") is not False or
+        proof.get("previewContract")!=CONTRACT or proof.get("trialRunnerSha256")!=gate or
+        proof.get("narrativeRunnerSha256")!=narrative or proof.get("trialSha256")!=trial_sha or
+        parent.get("schema")!="studio/public-github-diagnosis/v1" or
+        parent.get("sourceClass") not in ("public-github","synthetic-local-fixture") or
+        parent.get("filmPass") is not False or parent.get("singleActionVerified") is not True or
+        parent.get("runnerSha256")!=gate or parent.get("receiptSha256")!=trial_sha):
+        return False
+    if any(x.get("id")!=did or x.get("repo")!=repo or x.get("revision")!=revision or
+           x.get("archiveSha256")!=archive for x in (parent,proof)):
+        return False
+    preview=selected(trial,archive,need_action=True)
+    if not preview or parent.get("previewHealth")!=preview or proof.get("seedEntry")!=preview["entry"]:
+        return False
+    winner=trial["chosenEvidence"]
+    seed,seed_sha=proof.get("seedTakeIndex"),proof.get("seedTakeSha256")
+    if type(seed) is not int or seed not in winner["takeIds"] or not _match(_HEX64,seed_sha):
+        return False
+    matches=[e for e in trial["evidence"] if e.get("id")==seed]
+    return bool(len(matches)==1 and matches[0].get("file")==f"take{seed:02d}.clip" and
+                matches[0].get("entry")==preview["entry"] and matches[0].get("sha256")==seed_sha)
+
+
+def recognized(gate,narrative,*,trial=None,proof=None,parent=None,trial_sha=None):
     if gate==E.sha(E.secure(ROOT,'tools','offline_trial.py')) and narrative==E.sha(E.secure(ROOT,'tools','narrative_capture.py')):return 'current'
+    if (gate,narrative)==_RELEASED_V2_BEFORE_ENTRY_LINK:
+        if _released_v2(gate,narrative,trial,proof,parent,trial_sha):
+            return "released-v2-before-entry-link"
+        return None
     for tag,(finger,g,n,z) in FROZEN.items():
         if (gate,narrative)!=(g,n):continue
         manifest=E.read(E.secure(DATA,'acceptance','freeze-'+tag+'.json'))
