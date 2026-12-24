@@ -252,6 +252,20 @@ def _complete(surface, actions):
             return date.fromisoformat(used[-2]).isoformat() == used[-2]
         except ValueError:
             return False
+    if kind == "native-document-title-preview":
+        from tools.native_document_title_proof import OP,PROBE,SCOPE,SAMPLE
+        area=surface.get("contextROI")
+        return (len(setup)==1 and setup[0]["op"]=="fill" and setup[0]["probe"]==SAMPLE and
+                op==OP and probe==surface.get("probe")==PROBE and surface.get("scope")==SCOPE and
+                surface.get("value")==surface.get("heading")==SAMPLE and
+                isinstance(surface.get("originalHeading"),str) and 0<len(surface["originalHeading"])<=80 and
+                surface["originalHeading"]!=SAMPLE and surface.get("literalText") is True and
+                _native_id(surface.get("key")) and _native_id(surface.get("toggleKey")) and
+                surface["key"]!=surface["toggleKey"] and _sha(surface.get("contextSha256")) and
+                surface.get("viewerModeConfirmed") is True and surface.get("modeOnlyControlKeptTitle") is True and
+                surface.get("originalHeadingIdentityKept") is True and surface.get("savesClaimed") is False and
+                surface.get("persistenceProved") is False and type(surface.get("independentPreviewSessions")) is int and
+                surface["independentPreviewSessions"]==2 and _roi(area) and _disjoint(area,surface.get("resultROI")))
     if kind == "native-interval-chart":
         return (len(setup) == 1 and setup[0]["op"] == "click" and setup[0]["probe"] == "" and
                 op == "interval_task" and probe == surface.get("probe") == "interval:create" and
@@ -352,6 +366,10 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-document-title-preview":
+        contract.update(viewKind="edit-to-read-only-preview",terminalWitnesses=[
+            dict(role="native-document-neighbor",roi=list(surface["contextROI"]),literalText=False,value="")
+        ])
     data = [
         contract, clip["sha256"], times, sources, clocks, step["surface"], step["resultROI"], visible,
         [(a["op"], a["probe"], a["atSec"], a["nativeControlROI"]) for a in actions],

@@ -147,7 +147,9 @@ def creative_premise(research,rows):
         single_typing=actions==1 and kind=='native-typing-completion' and s.get('syntheticPerformance') is True and roles=={'typing-native-completed','typing-native-zero-mistakes'}
         if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or (actions==1 and table_sort_roles(roles,s))):return None
         stories={
-            'native-typing-completion':('original-practice-result','From prompt to result.',
+            'native-document-title-preview':('document-title-in-preview','How will this page read?',
+                'The edited title appears in the original read-only preview beside the unchanged document.',r'document|edit|presentation|preview'),
+            'native-typing-completion':('original-practice-result' ,'From prompt to result.',
                 'An automated practice run reaches the original completion screen.',r'typing|practice|wpm|keyboard'),
             'native-table-sort':('sort-real-table','Find the order in this table.',
                 'The same original rows fall into place by the selected numeric column.',r'table|sort|data|list'),

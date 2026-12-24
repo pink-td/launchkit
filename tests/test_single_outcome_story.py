@@ -86,6 +86,36 @@ class SingleOutcome(unittest.TestCase):
         s["actions"][-1]["probe"] = "31"
         self.assertIsNone(qualify(s,c))
 
+
+    def test_readonly_preview_requires_edit_and_two_native_clocks(self):
+        from tools.native_document_title_proof import KIND,OP,PROBE,SAMPLE,SCOPE
+        s,c=example()
+        s.update(resultKind=KIND,visibleResult=SAMPLE)
+        s["surface"]=dict(kind=KIND,scope=SCOPE,probe=PROBE,key="semantic:main-h1",
+            toggleKey="semantic:edit-preview-toggle", beforeSig="1"*64,afterSig="2"*64,
+            contextSha256="3"*64,heading=SAMPLE,value=SAMPLE,originalHeading="Untitled document",
+            resultROI=s["resultROI"],contextROI=[.70,.69,.13,.024],literalText=True,
+            viewerModeConfirmed=True,modeOnlyControlKeptTitle=True,originalHeadingIdentityKept=True,
+            savesClaimed=False,persistenceProved=False,independentPreviewSessions=2)
+        del s["actions"][1]
+        s["actions"][0]["probe"]=SAMPLE
+        s["actions"][-1].update(op=OP,probe=PROBE)
+        contract=qualify(s,c)
+        self.assertEqual(contract["viewKind"],"edit-to-read-only-preview")
+        self.assertEqual(contract["actionIndices"],[0,1])
+        self.assertEqual(contract["terminalWitnesses"][0]["roi"],s["surface"]["contextROI"])
+        for change in (
+            lambda a,b: a["surface"].pop("contextROI"),
+            lambda a,b: a["surface"].update(contextROI=a["surface"]["resultROI"]),
+            lambda a,b: a["surface"].update(savesClaimed=True),
+            lambda a,b: a["surface"].update(viewerModeConfirmed=False),
+            lambda a,b: a["actions"][0].update(probe="not the bounded test content"),
+            lambda a,b: b.update(seconds=[0.,.95,1.,1.15,1.61,2.]),
+        ):
+            a,b=copy.deepcopy(s),copy.deepcopy(c);change(a,b)
+            self.assertIsNone(qualify(a,b))
+
+
     def test_typed_dated_and_interval_contracts(self):
         s,c=example()
         s.update(resultKind="native-dated-record", resultIsLiteralText=False, visibleResult="Dated reading")
