@@ -13,49 +13,63 @@ LaunchKit Studio 把公开 GitHub 上的浏览器项目做成展示产品功能�
 
 ### 准备环境
 
-已验证环境：Windows、Python 3.14.2、Node.js 24.20.0、Microsoft Edge。开始前请准备：
+这个仓库提供源码。能直接运行的 Windows 目录还需要本地依赖、前端编译产物和固定渲染资源。把这些放在同一项目副本内，不要覆盖另一套正在运行的安装。
 
-1. 本地 Python 依赖，版本见 `requirements-local.txt`。可用同版本 Python 执行 `python -m pip install --target .runtime -r requirements-local.txt`，将依赖装到项目的 `.runtime/` 目录。
-2. 本机可信 Node 工具和对应的固定依赖、FFmpeg、ffprobe 与 Edge。启动脚本使用 `.runtime/imageio_ffmpeg/binaries/` 的 FFmpeg 和 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
-3. 完整影片流程所需的本地媒体资源、固定编译工具和生成的前端产物。请另外准备这些组件，再运行下面的启动命令。
+已实测：Windows x64、Python 3.14.2、Microsoft Edge。前端曾用 Node.js 24.22.1 和下列确切依赖，从同一提交重新生成两份一致的产物：
 
-### 检查本机环境
+```powershell
+npm install --no-save --ignore-scripts --no-audit --no-fund esbuild@0.28.1 react@19.2.4 react-dom@19.2.4 scheduler@0.27.0 lucide-react@0.577.0 @remotion/compositor-win32-x64-msvc@4.0.550
+node .\frontend\build.cjs
+```
 
-获取源码后，可以先运行以下命令。它只检查本地文件、固定 Edge 安装位置和磁盘空间，不启动工作台，也不读取配置内容。
+在项目根目录只为 **LaunchKit Studio 本身** 执行以上命令，不在用户提交的 GitHub 仓库里运行。 如果已设置 LK_NODE_ROOT，请确认它指向正在构建的副本，不要指向另一套安装。构建会写入 `frontend/dist/app.js` 和 `frontend/dist/app.css`。安装命令列出与已实测环境对应的版本；全新机器的联网安装还需要本机网络和组件许可。
+
+Python 依赖的确切版本见 `requirements-local.txt`。可使用准备好的权限合规本地 wheel 包，或从可信包源恢复到 `.runtime/`：
+
+```powershell
+python -m pip install --only-binary=:all: --target .runtime -r requirements-local.txt
+```
+
+### 还原固定本地资源
+
+- **FFmpeg**：`.runtime/` 下 `imageio_ffmpeg/binaries/` 内需有且只有一个已批准的 Windows FFmpeg 可执行文件。
+- **FFprobe**：使用与依赖版本相符的 Remotion Windows x64 compositor 软件包。保留软件包所需的相邻文件；入口是 `node_modules/@remotion/compositor-win32-x64-msvc/ffprobe.exe`。
+- **影片渲染包**：需要同版本获许可的本地固定资源。两套 React 浏览器资源位于 `tools/vendor_local_react/` 和 `tools/vendor_local_react18/`；影片配方校验会检查它们的来源收据，以及 React 18 的两个固定浏览器文件。此包及本机媒体素材不随 Git 仓库分发。拿不到匹配包时，先补资源，不要找不明文件替代。
+- **离线前端分析**：部分仓库需要副本中的受信 Node 工具 `.runtime/studio-tools/node.exe`；运行器会核对精确二进制摘要。这与编译本项目界面的 Node 不同，不必为了编译界面复制系统目录。
+
+### 先做只读预检
 
 ```powershell
 .\Motion.cmd --doctor
-# 需要机器可读结果时：
 .\Motion.cmd --doctor --json
 ```
 
-预检会区分已找到的依赖、需要补齐的资源和没有实启验证的项目。按报告补齐本地运行资源后，再进入下一步。
-
-离线依赖分析可选用副本内的 `.runtime/studio-tools/node.exe`。使用已核准且与项目固定 SHA256 一致的二进制；运行时会验证其位置和哈希。源码不包含这个可执行文件，预检也不会安装它。
+看 `film-recipe-locked-assets` 是否还缺固定资源，另核对 Python、前端、编解码器、Edge 和磁盘空间。预检不安装、不访问网络、不启动工作台，也不读取配置内容。`ready-static` 表示静态资源检查通过，实际出片还取决于目标仓库和可用磁盘。
 
 ### 启动工作台
 
-在已经准备好环境的项目根目录执行：
+在预检通过且默认端口空闲时：
 
 ```powershell
 .\Motion.cmd --paths
 .\Motion.cmd --server
 ```
 
-打开 [http://127.0.0.1:44328](http://127.0.0.1:44328)。要在另一个 PowerShell 检查服务：
+工作台默认只在 [127.0.0.1:44328](http://127.0.0.1:44328) 可访问。同一台电脑已有工作台在运行时，直接打开该地址，不在另一副本重复启动。
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:44328/api/status |
   Select-Object version
 ```
 
-停止服务用 `.\Motion.cmd --stop`。如有任务进行，先在工作台处理当前任务。
+如需停止当前副本运行的服务，先在工作台处理当前任务，再运行 `.\Motion.cmd --stop`。
 
 ## 使用流程
 
 1. 粘贴公开 GitHub 仓库链接，也可以用指向完整提交 SHA 的链接锁定版本。
 2. 提交后查看依赖、启动、操作和结果状态。通过取证的任务进入影片生成。
-3. 在工作台播放候选片，对照原生操作检查结果和镜头。未生成影片时，查看任务列出的具体阻塞。
+3. 在工作台播放候选片，对照原生操作检查结果和镜头。没有影片时，先查看任务列出的失败阶段和首条原因。诊断会保留固定提交和当前证据，方便定位依赖、启动、动作或结果问题。
+4. 本地任务摘要位于 `workbench/diagnoses/`，固定任务的取证在 `workbench/holdouts/`，可播放的已归档影片和审片记录在 `workbench/reels/`。不要把这些目录当作交付源码上传。
 
 ## 本地配置与数据
 
