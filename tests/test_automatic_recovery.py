@@ -74,6 +74,25 @@ class RecoveryTest(unittest.TestCase):
         m["author"].assert_not_called()
         m["renderer"].assert_not_called()
 
+    def test_partial_verified_action_has_precedence_and_does_not_mark_full_film(self):
+        doc={**SRC,"stage":"capture","singleActionVerified":True,"receiptSha256":"5"*64}
+        clip=dict(schema="launchkit.partial-native-preview.v1",status="partial_action_stills",did=DID,
+                  repo=SRC["repo"],revision=REV,archiveSha256=SHA,receiptSha256="5"*64,filmSha256="6"*64,
+                  duration=10.0,nativeActionExcerptVerified=True,motionVerified=False,fullWorkflowVerified=False,
+                  filmPass=False,releaseApproved=False)
+        p=Mock(return_value=clip)
+        result,m=self.raw(doc,partial_renderer=p)
+        self.assertEqual(result["partialAction"]["status"],"candidate")
+        self.assertEqual(result["partialAction"]["format"],"before_after_stills")
+        self.assertFalse(result["partialAction"]["fullWorkflowVerified"])
+        m["author"].assert_not_called()
+        m["discover"].assert_not_called()
+        p.assert_called_once_with(DID)
+        clip["motionVerified"]=True
+        result,m=self.raw(doc,partial_renderer=p)
+        self.assertEqual(result["partialAction"]["status"],"unavailable")
+        m["discover"].assert_called_once()
+
     def test_forged_editorial_identity_cannot_gain_candidate(self):
         result,m=self.raw(renderer=Mock(return_value={"did":CHILD,"filmPass":True}))
         self.assertEqual(result["editorial"]["status"],"unavailable")

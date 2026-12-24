@@ -195,6 +195,7 @@ Object.assign(reasonCN,{
  project_requires_isolated_service:'项目声明了服务部署；当前副本没有可验证的离线正式入口，不会把服务端模板当成可运行应用。',
  only_reference_pages_not_product:'只找到原型、模板或参考页面，没有可自动确认的应用入口。',
  prototype_not_product_entry:'该路径是原型或设计稿，没进入浏览器拍摄。',
+ legal_reference_is_not_product_entry:'这是政策或使用条款的参考文档，不是可以操作的产品入口。',
  unrendered_template_not_product_entry:'页面源码包含未渲染的服务端模板，没进入拍摄。',
  visible_unrendered_template_after_load:'页面打开后仍显示模板指令，未尝试操作。',
  server_rendering_required_for_html_fragment:'这是服务端 HTML 片段，不是独立产品页。',
@@ -620,7 +621,16 @@ function failureDisclosure(item){
 function automaticRecoveryDetails(row,item){
  const rec=item.automaticRecovery;
  if(!rec||rec.schema!=='studio/automatic-recovery/v1')return;
- const release=rec.authorPreview||{}, media=rec.editorial||{};
+ const release=rec.authorPreview||{}, media=rec.editorial||{}, partial=rec.partialAction||{};
+ if(partial.status==='candidate'&&partial.diagnosis===item.id&&/^[a-f0-9]{64}$/.test(partial.filmSha256||'')){
+  const base='/diagnosis/'+item.id+'/partial-action/';
+  const p=proofLine('单动作证据片：两张真实前后图，原生结果已独立复验；完整流程未验证。');
+  p.append(document.createTextNode(' '),link('看已保留的结果',base+'film.mp4'),
+           document.createTextNode(' · '),link('复核来源',base+'review.json'));
+  row.append(p);
+ }else if(partial.status==='checking'){
+  row.append(proofLine('正在从已复验的单次动作中保留可核验结果。'));
+ }
  if(release.status==='candidate'&&FAILURE_DID.test(release.diagnosis||'')&&/^[a-f0-9]{16}$/.test(release.nativeCandidate||'')){
   const p=proofLine('自动兜底：同一提交的作者发布包拍到了真实应用。源代码构建仍未通过。');
   p.append(document.createTextNode(' '),link('看作者发布包候选','/review-media/'+release.nativeCandidate+'/film.mp4'),

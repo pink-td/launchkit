@@ -43,7 +43,7 @@ def _identity(child, original):
         child.get("filmPass") is False)
 
 
-def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None):
+def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None, partial_renderer=None):
     """Receive an unchanged terminal diagnosis; publish bounded progress snapshots.
 
     Adapters are trusted components, not language/model plans from ZIP data.
@@ -54,10 +54,11 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
     src={k:doc[k] for k in ("id","repo","revision","archiveSha256")}
     result=dict(schema="studio/automatic-recovery/v1", primaryStage=doc["stage"],
                 primaryReason=_reason(doc.get("reason"),"see_original_receipt"),
-                authorPreview={"status":"not-eligible"}, editorial={"status":"not-started"},
+                authorPreview={"status":"not-eligible"}, partialAction={"status":"not-eligible"},
+                editorial={"status":"not-started"},
                 sameSnapshotRequired=True, substitutesNativeEvidence=False, releaseApproved=False)
     # Reporters serialize synchronously and may put a snapshot into HTTP status.
-    def tell(): report({**result, "authorPreview":dict(result["authorPreview"]), "editorial":dict(result["editorial"])})
+    def tell(): report({**result, **{k:dict(result[k]) for k in ('authorPreview','partialAction','editorial')}})
     if author and doc["stage"] in ("build","startup") and not doc.get("singleActionVerified"):
         result["authorPreview"]={"status":"checking","reason":"looking_for_immutable_same_commit_author_release"}
         tell()
@@ -76,6 +77,27 @@ def run(doc, archive: Path, *, report, author=None, discover=None, renderer=None
         result["authorPreview"]=preview
         if preview["status"]=="candidate":
             result["editorial"]={"status":"not-needed"};tell();return result
+    if doc.get("singleActionVerified") is True and doc["stage"] in ("result","capture","director","edit","screening"):
+        result["partialAction"]={"status":"checking","reason":"checking_saved_independently_verified_native_action"}
+        tell()
+        try:
+            if partial_renderer is None:
+                from backend.partial_native_preview import render as partial_renderer
+            clip=partial_renderer(src["id"])
+            if (not isinstance(clip,dict) or clip.get("schema")!="launchkit.partial-native-preview.v1" or
+                clip.get("status")!="partial_action_stills" or clip.get("did")!=src["id"] or
+                any(clip.get(k)!=src[k] for k in ("repo","revision","archiveSha256")) or
+                clip.get("receiptSha256")!=doc.get("receiptSha256") or clip.get("nativeActionExcerptVerified") is not True or
+                any(clip.get(k) is not False for k in ("motionVerified","fullWorkflowVerified","filmPass","releaseApproved")) or
+                not HEX64.fullmatch(str(clip.get("filmSha256","")))):
+                raise ValueError("partial_action_receipt_invalid")
+            result["partialAction"]={"status":"candidate","diagnosis":src["id"],"filmSha256":clip["filmSha256"],
+                                      "duration":clip["duration"],"format":"before_after_stills",
+                                      "fullWorkflowVerified":False}
+            result["editorial"]={"status":"not-needed"}
+            tell();return result
+        except (AttributeError,ImportError,KeyError,OSError,ValueError,SubprocessError,TypeError) as exc:
+            result["partialAction"]={"status":"unavailable","reason":_reason(getattr(exc,"code",None),"partial_action_unavailable")}
     result["editorial"]={"status":"checking","reason":"checking_fixed_snapshot_for_licensed_project_images"}
     tell()
     try:

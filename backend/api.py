@@ -260,6 +260,25 @@ def documentary_fallback_media(did:str,name:str):
                         headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
 
 
+@app.get('/diagnosis/{did}/partial-action/{name}')
+def partial_action_media(did:str,name:str):
+    from backend.partial_native_preview import PartialBlocked, media_path
+    try:
+        p=media_path(did,name)
+        summary=github_diagnosis.read(github_diagnosis.secure(DATA,'diagnoses',did+'.json'),250000)
+        child=(summary.get('automaticRecovery') or {}).get('partialAction') or {}
+        manifest=github_diagnosis.read(media_path(did,'review.json'),160000)
+        if (summary.get('id')!=did or summary.get('sourceClass')!='public-github' or
+                summary.get('status') not in ('failed','partial') or summary.get('filmPass') is not False or
+                child.get('status')!='candidate' or child.get('diagnosis')!=did or
+                child.get('filmSha256')!=manifest.get('filmSha256') or
+                any(summary.get(k)!=manifest.get(k) for k in ('repo','revision','archiveSha256','receiptSha256'))):
+            return error('Not found',404)
+    except (PartialBlocked,OSError,ValueError,TypeError,KeyError):return error('Not found',404)
+    return FileResponse(p,media_type='video/mp4' if name=='film.mp4' else 'application/json',
+                        headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
+
 @app.get('/diagnosis/{did}/attempt-frame/{slot}/{role}.jpg')
 def diagnosis_attempt_frame(did:str,slot:str,role:str):
     """Serve only bounded, receipt-listed, immutable native failure evidence."""
