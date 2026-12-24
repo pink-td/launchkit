@@ -2019,6 +2019,17 @@ def observe(browser, snapshot, entry, plan, mode):
         available = available_controls(page)
         check_preview_location(page,"startup")
         if mode == "inspect":
+            # Merely discover a unique native link between two archive
+            # documents; the current preview never follows it or changes.
+            if not (intercepted["blocked_document"] or intercepted["blocked_script"]):
+                from tools.visible_product_link import candidate as visible_product_link
+                try:
+                    hinted=visible_product_link(page,snapshot,entry)
+                except Error:
+                    hinted=None
+                if hinted:
+                    settled_preview(page)
+                    details["visibleProductLink"]=hinted
             if not available and not baseline:
                 raise Rejection("startup", "no_visible_document")
             native_calendars=[r for r in available if r.get("calendarPhase")=="calendar:open"]
@@ -2410,6 +2421,9 @@ def handle_browser(args, out, snapshot, report):
         raise Rejection("build",why)
     takes = []
     seen = set()
+    pending = list(candidates)
+    visited = set()
+    author_handoff = None
     deepest, why = "startup", "no_eligible_entry_started"
     def update(stage, reason):
         nonlocal deepest, why
@@ -2431,19 +2445,30 @@ def handle_browser(args, out, snapshot, report):
         try:
             report["browser"] = {"engine": "Edge Chromium", "version": browser.version,
                                  "sandboxRequested": True, "offlineRouting": True}
-            for entry in candidates:
+            while pending:
                 if time.monotonic() > deadline:
                     break
+                entry=pending.pop(0)
+                if entry in visited:
+                    continue
+                visited.add(entry)
                 group = {"entry": entry, "entrySource":snapshot.entry_record(entry)["kind"], "stage": "startup", "attempts": [], "staticBuild": snapshot.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False}}
                 group["staticModulePreflight"]=snapshot.module_preflights.get(entry)
+                if author_handoff and author_handoff["to"]==entry:
+                    group["entryHandoffFrom"]=author_handoff["from"]
+                    author_handoff["status"]="trying_independently"
                 report["runs"].append(group)
                 save_progress(out, report)
                 try:
                     found = observe(browser, snapshot, entry, [], "inspect")
                 except Rejection as e:
                     group.update(stage=e.stage, reason=e.reason)
+                    if author_handoff and author_handoff["to"]==entry:
+                        author_handoff.update(status="attempt_refused",reason=e.reason)
                     update(e.stage, e.reason)
                     continue
+                if author_handoff and author_handoff["to"]==entry:
+                    author_handoff["status"]="opened_verified_document"
                 discovered=found.pop('discoveredRoutes',[]); visible=found.pop('available'); schedule=discovered+plans(visible);group['guidedLocalRoutes']=len(discovered)
                 # Pause is only a meaningful experiment after independently
                 # establishing a running clock; never seed it from an idle page.
@@ -2520,6 +2545,33 @@ def handle_browser(args, out, snapshot, report):
                         break
                 if takes:
                     break
+                # An inspection suggestion cannot become an action or proof.
+                # Only after this entry gave no independently verified result,
+                # try up to one distinct, canonical, automatic archive entry
+                # in a fresh context under the same deadline and route rules.
+                hint=group.get("visibleProductLink")
+                dest=hint.get("entry") if isinstance(hint,dict) else None
+                if (selected or author_handoff or not isinstance(dest,str) or dest in visited or not path_ok(dest)
+                    or hint.get("intent") not in ("open-product","launch-product","start-product","try-product")
+                    or not 4<=len(dest)<=180 or not dest.casefold().endswith(".html")):
+                    continue
+                rec=snapshot.entry_record(dest)
+                if not rec or rec.get("allow")!="automatic":
+                    continue
+                author_handoff={"from":entry,"to":dest,"intent":hint["intent"],"status":"preflight"}
+                report["entryHandoff"] = author_handoff
+                previous_build=next((r for r in report["runs"] if r.get("entry")==dest and r.get("stage")=="build"),None)
+                issue=previous_build["reason"] if previous_build else None if dest in pending else snapshot.references(dest)
+                if issue:
+                    author_handoff.update(status="blocked",reason=issue)
+                    if not any(r.get("entry")==dest for r in report["runs"]):
+                        report["runs"].append({"entry":dest,"stage":"build","reason":issue,
+                            "entryHandoffFrom":entry,"staticModulePreflight":snapshot.module_preflights.get(dest)})
+                    continue
+                if dest in pending:
+                    pending.remove(dest)
+                pending.insert(0,dest)
+                author_handoff["status"]="queued_independent_attempt"
         finally:
             browser.close()
     if not takes:
