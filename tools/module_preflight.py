@@ -206,7 +206,7 @@ def _document_base(entry):
     return entry.split("/")[:-1] if canonical==entry else None
 
 
-def preflight(html_bytes,read_asset,*,entry=None):
+def preflight(html_bytes,read_asset,*,entry=None,cloudflare_scripts=None):
     """Inspect effective bytes. read_asset(rel) must use the existing archive policy."""
     counts={'documentModuleScripts':0,'parsedModuleSources':0,'resolvedStaticEdges':0,
             'lazyImportsNotFollowed':0,'importMetaObserved':0,'localImportMappings':0}
@@ -228,6 +228,15 @@ def preflight(html_bytes,read_asset,*,entry=None):
         flags.add('document_parse');return result()
     flags.update(h.flags)
     if h.current is not None:flags.add('incomplete_script')
+    if cloudflare_scripts is not None:
+        from tools import cloudflare_optional_beacon as optional
+        # Recheck the original bytes and all available executable members.
+        # Remove the one disabled declaration from the *required module
+        # graph*, never from the served document or the offline route.
+        proof=optional.qualify(entry,html_bytes,cloudflare_scripts,read_asset)
+        if proof is not None and h.entries.count((optional.URL,None))==1:
+            h.entries.remove((optional.URL,None))
+            counts["originalAnalyticsModuleNotFetched"]=1
     counts['documentModuleScripts']=len(h.entries)
     aliases={}
     if h.mapping is not None and 'unsupported_import_map' not in flags:

@@ -75,6 +75,27 @@ def raw_steps(nar, proof):
          "recorded_clip_timeline_or_frames_invalid")
     steps = proof["steps"]
     need(isinstance(steps, list) and 1 <= len(steps) <= 3, "no_recorded_step")
+    csv=proof.get("nativeCsvWorkflow")
+    if csv is not None:
+        from tools import local_samples, native_csv_empty_baseline, seeded_csv_narrative
+        sample=local_samples.dataset(native_csv_empty_baseline.KEY)["identity"]
+        need(isinstance(csv,dict) and csv.get("scope")==seeded_csv_narrative.SCOPE and csv.get("sameDocument") is True
+             and csv.get("syntheticInput")==sample and len(steps)==2,
+             "csv_workflow_must_be_one_original_table_and_one_known_input")
+        first,second=steps
+        a,b=first["surface"],second["surface"]
+        empty=csv["originalEmptyPrompt"]
+        need(csv.get("csvSurfaceKey")==a.get("key")==b.get("key") and
+             a.get("beforeBaselineKind")==native_csv_empty_baseline.SCOPE and a.get("originalWorkspaceTransition") is True
+             and a.get("beforeSig")==empty.get("signature")==csv.get("initialSignature")
+             and a.get("afterSig")==b.get("beforeSig")==csv.get("importSignature")
+             and b.get("afterSig")==csv.get("filteredSignature") and
+             all(_validated(SHA,csv.get(k)) for k in ("initialSignature","importSignature","filteredSignature")) and
+             a.get("before")=={"matchingRows":0} and a.get("after")==b.get("before")=={"matchingRows":4}
+             and b.get("after")=={"matchingRows":1} and
+             first.get("demoInputs")==[sample] and not second.get("demoInputs") and
+             second.get("linkage")=="same_unchanged_native_csv_table_filtered_after_import",
+             "csv_workflow_cannot_substitute_another_table_or_input_after_import")
     baselines, actions, results, end_prior = [], [], [], -1
     with zipfile.ZipFile(take) as bundle:
         for i, step in enumerate(steps):
@@ -111,6 +132,25 @@ def raw_steps(nar, proof):
 
             l, r = frame(start), frame(end)
             need(l != r, "before_and_after_frames_identical")
+            lead=step.get("nativeClockPauseLeadin")
+            if lead is not None:
+                j=lead.get("immediatelyBeforeClickIndex")
+                before=lead.get("beforeSeconds"); pre=lead.get("immediatelyBeforeClickSeconds")
+                direction=surface.get("direction")
+                need(surface.get("kind")=="native-timer" and surface.get("phase")=="timer:pause" and
+                     ops[-1]["op"]=="timer_transport" and ops[-1].get("probe")=="timer:pause" and
+                     type(j) is int and start<j<end and sources[j]=="screenshot" and
+                     _numeric(lead.get("immediatelyBeforeClickSec")) and
+                     abs(sec[j]-lead["immediatelyBeforeClickSec"])<=.001 and
+                     0<sec[j]-sec[start]<=1.8 and sec[j]<action and
+                     type(before) is int and type(pre) is int and type(direction) is int and direction in (-1,1) and
+                     0<=before and 0<=pre and direction*(pre-before)==1 and
+                     pre==surface.get("baselineSeconds") and
+                     _validated(SHA,lead.get("immediatelyBeforeClickSha256")),
+                     "timer_leadin_not_bound_to_the_moving_original_clock_before_click")
+                pre_sha=frame(j)
+                need(pre_sha==lead["immediatelyBeforeClickSha256"] and pre_sha!=l,
+                     "timer_leadin_missing_distinct_original_pre_click_frame")
             action_view = min(middle, key=lambda j: (abs(sec[j] - action), j))
             baselines.append({"step": i + 1, "index": start, "seconds": sec[start], "sha256": l})
             actions.append({"step": i + 1, "operations": [op["op"] for op in ops],

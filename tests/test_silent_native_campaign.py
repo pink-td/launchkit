@@ -48,13 +48,16 @@ class SilentNativeCampaignTest(unittest.TestCase):
             readout_question = readout_design = palette_design = single_ending = None
             compare = default_hook = map_overlay = None
             native = False
-            def __init__(self, *_):
-                pass
+            def __init__(self, *_, video_only):
+                if video_only is not True:raise AssertionError("silent renderer did not use its video-only director")
             def frame(self, segment, index):
                 return Image.new('RGB', size, (30 + index, 62, 90))
+            def compact_opening_frames(self, segment):
+                return None
             def evidence(self):
                 return {}
-        def tiny_edit(*_):
+        def tiny_edit(*_, video_only):
+            self.assertIs(video_only, True)
             parts = [dict(role=name, row=0, frames=count, start=start / 30, end=(start + count) / 30, text='fixture') for name, count, start in (('hook', 1, 0), ('result', 30, 1), ('end', 1, 31))]
             return parts, 'product', 'hook', 'ending', {}
         with tempfile.TemporaryDirectory(prefix='video-only-test-', dir=media.scratch_root()) as raw:

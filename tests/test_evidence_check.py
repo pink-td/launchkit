@@ -211,6 +211,48 @@ class EvidenceReview(unittest.TestCase):
         self.assertEqual(r["status"], "incomplete")
         self.assertIn("checksum", r["phases"]["finalPicture"]["reason"])
 
+    def test_encoder_gate_rejects_identical_original_frames_before_the_final_movie(self):
+        from backend.product_campaign import Blocked, require_verified_original_take
+        require_verified_original_take(self.nar, self.narrative)
+        with zipfile.ZipFile(self.clip) as z:
+            members={n:z.read(n) for n in z.namelist()}
+        members["5.jpg"]=members["0.jpg"]
+        with zipfile.ZipFile(self.clip, "w") as z:
+            for name, jpeg in members.items():
+                z.writestr(name, jpeg)
+        self.narrative["clip"]["sha256"]=digest(self.clip.read_bytes())
+        self.narrative["resultFrame"].update(self.shot("native-result.jpg",members["0.jpg"]))
+        self.review["sourceClipSha256"]=self.narrative["clip"]["sha256"]
+        self.seal()
+        with self.assertRaises(Blocked) as bad:
+            require_verified_original_take(self.nar,self.narrative)
+        self.assertEqual((bad.exception.stage,bad.exception.reason),("capture","before_and_after_frames_identical"))
+        self.assertEqual(self.verify()["phases"]["action"]["reason"],"before_and_after_frames_identical")
+        self.assertFalse(self.calls)
+
+    def test_pause_leadin_must_show_the_original_clock_moving_before_click(self):
+        from backend.product_campaign import Blocked, require_verified_original_take
+        phase=self.narrative["steps"][0]
+        phase["actionSec"]=.50
+        phase["actions"]=[{"op":"timer_transport","probe":"timer:pause","atSec":.50}]
+        phase["surface"].update(kind="native-timer",scope="native-clock-transport-v1",
+                                phase="timer:pause",direction=-1,baselineSeconds=1497,observedSeconds=1497)
+        with zipfile.ZipFile(self.clip) as z:
+            pre=digest(z.read("2.jpg"))
+        lead=dict(beforeSeconds=1498,immediatelyBeforeClickSeconds=1497,
+                  immediatelyBeforeClickIndex=2,immediatelyBeforeClickSec=.38,
+                  immediatelyBeforeClickSha256=pre)
+        phase["nativeClockPauseLeadin"]=lead
+        require_verified_original_take(self.nar,self.narrative)
+        for key,value in [("immediatelyBeforeClickIndex",3),("beforeSeconds",1496),
+                          ("immediatelyBeforeClickSha256","1"*64)]:
+            original=lead[key]
+            lead[key]=value
+            with self.subTest(key=key),self.assertRaises(Blocked) as err:
+                require_verified_original_take(self.nar,self.narrative)
+            self.assertTrue(err.exception.reason.startswith("timer_leadin_"))
+            lead[key]=original
+
     def test_source_filename_escape_cannot_replace_witness(self):
         bad = copy.deepcopy(self.narrative["steps"][0]["proof"]["controlFrame"])
         bad["file"] = "../../private.jpg"

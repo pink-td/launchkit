@@ -152,6 +152,11 @@ def bind(did, stream):
     if trial_display!=current_display:
         snap.z.close()
         raise Stop("build","seed_optional_display_scope_changed")
+    trial_analytics=trial_build.get("optionalCloudflareBlocked") if isinstance(trial_build,dict) else None
+    current_analytics=(snap.build_receipts.get(entry) or {}).get("optionalCloudflareBlocked")
+    if trial_analytics!=current_analytics:
+        snap.z.close()
+        raise Stop("build","seed_optional_analytics_scope_changed")
     if issue==VUE_PENDING and isinstance(trial_vue,dict) and trial_vue.get("entry")==entry:
         snap.vue_seed_projection=trial_vue
     elif issue or trial_vue is not None:
@@ -570,7 +575,7 @@ def shot(page):
     return time.monotonic(), page.screenshot(type="jpeg", quality=94, caret="hide", timeout=3500)
 
 
-def one_group(page, specs, negative=False, need_frames=True):
+def one_group(page, specs, negative=False, need_frames=True, camera_timer_pause=None):
     from playwright.sync_api import Error
     workspace=None
     if any(s["op"]=="workspace_markup" for s in specs):
@@ -593,6 +598,7 @@ def one_group(page, specs, negative=False, need_frames=True):
             raise Stop("action","native_calendar_before_state_missing")
         calendar_before={"record":cal,"image":frames[0][1]} if frames else None
     began = time.monotonic()
+    pause_leadin = None
     actions = []
     live = []
     native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;fragment_palette_receipt=None;gradient_position_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;fixed_task_receipt=None;categorized_note_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
@@ -614,6 +620,23 @@ def one_group(page, specs, negative=False, need_frames=True):
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
+            if camera_timer_pause is not None:
+                from tools.native_timer_proof import capture_visible_pause_leadin, TimerRejected
+                def guard_pause_camera():
+                    gate.observed(page)
+                    if end_form_watch.pending():
+                        raise Stop("action","timer_pause_leadin_attempted_service_or_navigation")
+                if negative or not need_frames or s["op"]!="timer_transport" or len(specs)!=1:
+                    raise Stop("capture","timer_pause_leadin_not_one_positive_camera_step")
+                try:
+                    pause_leadin=capture_visible_pause_leadin(page,row,camera_timer_pause,lambda:shot(page),guard_pause_camera)
+                except TimerRejected as err:
+                    raise Stop("capture",str(err)) from None
+                frames=[pause_leadin["before"],pause_leadin["beforeClickFrame"]]
+                # The movement is pre-click, not an effect attributed to Pause.
+                # Keep the immediate pre-click frame for the original temporal
+                # proof; the timeline also shows the earlier real running tick.
+                surfaces[0]=[pause_leadin["beforeClick"]]
             if s["op"]=="calendar_step" and s["probe"]=="calendar:commit":
                 surfaces[0]=gate.surface_samples(page)
             if s["op"]=="pixel_grid":
@@ -1047,7 +1070,9 @@ def one_group(page, specs, negative=False, need_frames=True):
             "committedSortSample":sort_example_identity(getattr(page,"_studio_committed_sort_example",None)),
             "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
-               {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
+               {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else
+               {"surfaceFrames":[pause_leadin["beforeClickFrame"],frames[-2],frames[-1]],"pauseLeadin":pause_leadin}
+               if pause_leadin else {})}
 
 
 def outcome_text(run, when=-1):
@@ -1568,7 +1593,10 @@ def final_capture(browser, snapshot, entry, prefix, deadline=None):
                 try:
                     if deadline is not None and time.monotonic()>deadline-5:
                         raise Stop("capture","bounded_final_capture_time_exhausted")
-                    actual = one_group(p, m["specs"])
+                    expected=m.get("surface") or {}
+                    pause_camera=(expected if expected.get("kind")=="native-timer" and
+                                  expected.get("phase")=="timer:pause" and expected.get("transport") is None else None)
+                    actual = one_group(p, m["specs"], camera_timer_pause=pause_camera)
                     if actual.get("nestedArticle"):article_reopen(p,actual)
                     if saved and (saved[-1].get("surface") or {}).get("kind")=="native-raster":
                         from tools.raster_scene_proof import present
@@ -1724,6 +1752,15 @@ def emit(out, steps, native, report):
                                           "inventoryRetainedPair" if (m.get("surface") or {}).get("kind")=="inventory" else "retainedPair",[])),
                         "separateLiveReplayMatchedContinuousTake":True, "separateCounterfactualProbes":sum(bool(v) for v in m.get("alternatePair",[])) if (m.get("surface") or {}).get("kind")=="native-field" else 0},
         })
+        if a.get("pauseLeadin"):
+            lead=a["pauseLeadin"];pre_t,pre_frame=lead["beforeClickFrame"]
+            if not begin<pre_t<primary_action or not begin in explicit or explicit[pre_t][1]!=pre_frame:
+                raise Stop("capture","timer_before_click_frame_not_original")
+            report["steps"][-1]["nativeClockPauseLeadin"]={
+                "beforeSeconds":lead["baselineSeconds"],"immediatelyBeforeClickSeconds":lead["beforeClickSeconds"],
+                "immediatelyBeforeClickIndex":lookup[pre_t],"immediatelyBeforeClickSec":sec(pre_t),
+                "immediatelyBeforeClickSha256":hashlib.sha256(pre_frame).hexdigest(),
+            }
         if a.get("bodyNoteRetained") and a.get("bodyNoteSaveFrames"):
             t,data=a["bodyNoteSaveFrames"][-1]
             if (t not in explicit or explicit[t][1]!=data or not primary_action<t<a["reopenAt"]):
@@ -1822,6 +1859,40 @@ def build(did, archive, out, report):
                         report["staticBuild"]=build_proof
                     old_runs=recover_seed_history(out,report)
                     first_seed=seeds[0]
+                    from tools import seeded_csv_narrative as csv_flow
+                    if csv_flow.matches(first_seed):
+                        seed_trial=gate.job_storage.job_dir(did)/"trial.json"
+                        record=read_json(seed_trial)
+                        if hash_path(seed_trial)!=first_seed.trial_sha256:
+                            raise Stop("input","source_trial_identity_mismatch")
+                        seed_sample=record["evidence"][first_seed.take_id].get("syntheticInput")
+                        try:
+                            proven=csv_flow.capture(browser,snap,entry,first_seed,seed_sample,deadline=deadline,
+                                                    session=session,restore=restore_step,camera=Continuity,
+                                                    routing_clean=routing_clean)
+                        except csv_flow.Unverified as why:
+                            report["experiments"].append(dict(stage=why.stage,ok=False,reason=why.reason))
+                            raise Stop(why.stage,why.reason) from None
+                        if proven is not None:
+                            saved,cdp,issues,routing,link=proven
+                            emit(out,saved,cdp,report)
+                            frames_ok=len(report["steps"])==2 and all(s["rawCDPFrames"]>=1 for s in report["steps"])
+                            report.update(seedTakeIndex=first_seed.take_id,seedTakeSha256=first_seed.clip_sha256,
+                                          seedNativeResult=first_seed.payload[0],seedSurface=first_seed.payload[2],
+                                          automaticSeedFallbackUsed=False,safeUntriedFollowups=0,
+                                          captureRouting=routing,captureWarnings=issues,nativeCsvWorkflow=link,
+                                          seedAttempts=[{"take":first_seed.take_id,"sha256":first_seed.clip_sha256,
+                                                         "outcome":"linked","routingCleanForFallback":True,"completed":True}],
+                                          seedFallbackDecision="first_seed_linked")
+                            report["recovery"]={"captureDirectory":out.name,"previousReceiptSha256":[h for h,_ in old_runs][:3],
+                                                "previouslyFailedAttemptsExcluded":0,"oldFramesSplicedIntoNewSession":False}
+                            report["validation"]={"recordedActionsKeptOneBrowserSession":True,"twoDistinctLinkedResults":True,
+                                                  "negativeMatchedForEveryMilestone":True,
+                                                  "hasNativeIntermediateFramesForEveryMilestone":frames_ok,
+                                                  "singleCompleteWorkflow":False,"approvedForFinalEncoder":frames_ok}
+                            if frames_ok:status(report,None,"two_linked_replay_verified_native_results","verified")
+                            else:status(report,"capture","continuous_native_intermediate_evidence_missing","partial")
+                            return
                     def probe(bound, *, exploration_deadline, followup_limit):
                         history=[];audit=[];failures=[]
                         expected,specs,recorded_surface=bound.payload

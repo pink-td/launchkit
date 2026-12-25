@@ -1,6 +1,6 @@
 """Native visual timer transport proof. Reads only visible DOM and screenshots."""
 from __future__ import annotations
-import hashlib, json, math, re
+import hashlib, io, json, math, re, time
 from tools.native_board_proof import _captures, _crop, _diff, _near, _rect, _roi
 
 OP='timer_transport'
@@ -273,6 +273,69 @@ def _pixel_contrast(im):
     p=im.convert('L').histogram()
     size=im.width*im.height
     return sum(p[:92])>=max(8,size*.013) and sum(p[157:])>=max(8,size*.013)
+
+
+def capture_visible_pause_leadin(page, row, expected, photo, check):
+    """Record one real running tick *before* activating the original Pause."""
+    if (not isinstance(row,dict) or not isinstance(expected,dict) or row.get('timerPhase')!=PROBES[1] or
+        expected.get('phase')!=PROBES[1] or expected.get('kind')!='native-timer' or
+        expected.get('scope')!=SCOPE or expected.get('key')!=row.get('timerKey') or
+        expected.get('direction') not in (-1,1) or expected.get('transport') is not None):
+        raise TimerRejected('pause_leadin_not_bound_to_one_native_timer')
+    direction=expected['direction']
+
+    def read():
+        check()
+        r=observe(page)
+        live=next((x for x in _rows(r) if x['timerPhase']==PROBES[1]),None)
+        if (not live or r.get('transport') is not None or
+            any(row.get(k)!=live.get(k) for k in ('id','timerKey','timerPhase','tag','type')) or
+            not _near(live['box'],row.get('box'))):
+            raise TimerRejected('pause_leadin_lost_its_original_clock_or_control')
+        return r
+
+    def same(a,b):
+        x,y,w,h=a['box'];xx,yy,ww,hh=b['box']
+        return (_same_controls(a,b) and abs(x+w/2-xx-ww/2)<=12 and
+                abs(y-yy)<=3 and abs(h-hh)<=4 and abs(w-ww)<=22)
+
+    def paint(a,b,before,after):
+        from PIL import Image
+        rect=_around(a['box'],b['box'],b['box'])
+        try:
+            with Image.open(io.BytesIO(before[1])) as one, Image.open(io.BytesIO(after[1])) as two:
+                if one.size!=(W,H) or two.size!=(W,H) or one.format!='JPEG' or two.format!='JPEG':
+                    return False
+                u,v=_crop(one.convert('RGB'),rect),_crop(two.convert('RGB'),rect)
+                floor=max(12,min(85,int(rect[3]*.40)))
+                return _pixel_contrast(u) and _pixel_contrast(v) and _diff(u,v)>=floor
+        except (OSError,ValueError,TypeError):
+            return False
+
+    start_clock=time.monotonic()
+    for _ in range(3):
+        a=read();begin=photo();b=read()
+        if same(a,b) and a['display']==b['display']:
+            break
+    else:
+        raise TimerRejected('pause_leadin_has_no_stable_original_baseline_frame')
+
+    while time.monotonic()-start_clock<1.8:
+        c=read()
+        if not same(a,c):
+            raise TimerRejected('pause_leadin_lost_its_original_clock_or_control')
+        delta=direction*(_seconds(c['display'])-_seconds(a['display']))
+        if delta==1:
+            final=photo();d=read()
+            if (same(c,d) and d['display']==c['display'] and
+                0<final[0]-begin[0]<=1.8 and paint(a,c,begin,final)):
+                return {'before':begin,'beforeClickFrame':final,'beforeClick':c,
+                        'baselineSeconds':_seconds(a['display']),'beforeClickSeconds':_seconds(c['display'])}
+            raise TimerRejected('pause_leadin_tick_not_visible_in_the_original_pixels')
+        if delta!=0:
+            raise TimerRejected('pause_leadin_clock_did_not_advance_one_real_second')
+        page.wait_for_timeout(62)
+    raise TimerRejected('pause_leadin_has_no_real_tick_before_click')
 
 
 def verify(negative,one,two,plan):

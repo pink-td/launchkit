@@ -479,6 +479,21 @@ class Snapshot:
         elif (self.build_receipts.get(entry) or {}).get("mode")=="committed-static-with-optional-display-blocked":
             optional_denied=set(self.build_receipts[entry]["optionalDisplayBlocked"]["blockedUrls"])
 
+        cloudflare_scripts=None
+        from tools import cloudflare_optional_beacon as beacon
+        if (beacon.URL in h.refs and entry not in self.virtual and entry not in self.generated and
+                not (self.build_receipts.get(entry) or {}).get("pinnedCdn")):
+            scripts=sorted(p for p in self.files if PurePosixPath(p).suffix.lower() in
+                           (".js",".mjs",".cjs",".ts",".tsx",".jsx"))
+            if len(scripts)<=100 and all(0<self.files[p].file_size<=2*1024**2 for p in scripts):
+                witness=beacon.qualify(entry,self.raw(entry),scripts,self.raw)
+                if witness is not None:
+                    optional_denied.add(beacon.URL)
+                    cloudflare_scripts=scripts
+                    self.build_receipts[entry]={"mode":"committed-static-with-optional-analytics-blocked",
+                        "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,
+                        "optionalCloudflareBlocked":witness}
+
         def declared_display_blocked(url):
             return ("https:"+url if url.startswith("//") else url) in optional_denied
 
@@ -593,7 +608,7 @@ class Snapshot:
         def archive_module(rel):
             p=self.route_asset(entry,rel)
             return self.read(p,entry) if p else None
-        result=preflight(self.read(entry,entry),archive_module,entry=entry)
+        result=preflight(self.read(entry,entry),archive_module,entry=entry,cloudflare_scripts=cloudflare_scripts)
         self.module_preflights[entry]=result["receipt"]
         return result["reason"]
 

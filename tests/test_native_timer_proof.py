@@ -44,6 +44,31 @@ class TimerProof(unittest.TestCase):
         self.assertIsNone(timer.verify(idle,idle,idle,self.plan(1))[0])
         self.assertIsNone(timer.verify(continued,continued,hold,self.plan(1))[0])
 
+    def test_pause_camera_leadin_records_one_real_tick_before_any_click(self):
+        from unittest.mock import Mock, patch
+        row=self.plan(1)[0]["row"]
+        page=Mock()
+        checks=Mock()
+        expected=dict(phase=timer.PROBES[1],kind="native-timer",scope=timer.SCOPE,
+                      key=row["timerKey"],direction=-1)
+        photos=run("24:58","24:57","24:57")["surfaceFrames"][:2]
+        before=record("24:58")
+        after=record("24:57")
+        with patch.object(timer,"observe",side_effect=[before,before,after,after]):
+            answer=timer.capture_visible_pause_leadin(page,row,expected,Mock(side_effect=photos),checks)
+        self.assertEqual((answer["baselineSeconds"],answer["beforeClickSeconds"]),(1498,1497))
+        self.assertEqual((answer["before"],answer["beforeClickFrame"]),tuple(photos))
+        page.mouse.click.assert_not_called()
+        self.assertEqual(checks.call_count,4)
+        bad=Mock(side_effect=[photos[0],(photos[1][0],photos[0][1])])
+        with patch.object(timer,"observe",side_effect=[before,before,after,after]):
+            with self.assertRaisesRegex(timer.TimerRejected,"not_visible"):
+                timer.capture_visible_pause_leadin(page,row,expected,bad,checks)
+        changed=record("24:57"); changed["controls"]["pause"]["key"]="id:wrong"
+        with patch.object(timer,"observe",side_effect=[before,before,changed]):
+            with self.assertRaisesRegex(timer.TimerRejected,"lost_its_original"):
+                timer.capture_visible_pause_leadin(page,row,expected,Mock(side_effect=photos),checks)
+
     def test_dom_only_and_impossibly_quick_native_ticks_refused(self):
         idle=run('25:00','25:00','25:00')
         start=run('25:00','24:59','24:58')
