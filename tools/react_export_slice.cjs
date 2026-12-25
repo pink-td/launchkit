@@ -147,7 +147,37 @@ function localMethodFetchTokens(ts, sf) {
   return foundDecl && foundReturn ? new Set(fetches) : no();
 }
 
-function analyze(ts, text, limit = MAX_EDGES, localFetchBinding = false) {
+
+function localLazyCall(ts,n,text,sf) {
+  const arg=n.arguments[0];
+  check(!n.questionDotToken && !n.typeArguments && n.arguments.length===1 && arg && ts.isStringLiteral(arg),
+        'local_lazy_import_literal_required');
+  const lo=arg.getStart(sf), hi=arg.end, raw=text.slice(lo,hi), value=arg.text;
+  check((raw === '"'+value+'"' || raw === "'"+value+"'") &&
+        /^(?:[.]\/|(?:[.][.]\/){1,8})[A-Za-z0-9_][A-Za-z0-9_.\/-]{0,147}$/.test(value),
+        'local_lazy_import_literal_required');
+  return {node:n,value,lo,hi,sideEffect:false,importedNames:['*'],localLazy:true};
+}
+function authoredLazy(ts, source, kind) {
+  const types={js:ts.ScriptKind.JS,jsx:ts.ScriptKind.JSX,ts:ts.ScriptKind.TS,tsx:ts.ScriptKind.TSX};
+  const sf=ts.createSourceFile('authored.'+kind,source,ts.ScriptTarget.ES2022,true,types[kind]);
+  check(Array.isArray(sf.parseDiagnostics) && sf.parseDiagnostics.length===0,'module_map_parse_failed');
+  const pending=[sf], output=[];
+  let count=0;
+  while(pending.length){
+    const node=pending.pop();
+    check(++count<=MAX_NODES,'module_map_ast_budget');
+    if(ts.isCallExpression(node)&&node.expression.kind===ts.SyntaxKind.ImportKeyword){
+      output.push(localLazyCall(ts,node,source,sf).value);
+      check(output.length<=10,'module_map_edge_budget');
+      continue;
+    }
+    ts.forEachChild(node,c=>{pending.push(c);});
+  }
+  return output.sort();
+}
+
+function analyze(ts, text, limit = MAX_EDGES, localFetchBinding = false, localProjectLazy = false) {
   let sf;
   try {
     sf = ts.createSourceFile('input.js', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
@@ -158,14 +188,21 @@ function analyze(ts, text, limit = MAX_EDGES, localFetchBinding = false) {
         'module_map_parse_failed');
   const localFetchTokens = localFetchBinding ? localMethodFetchTokens(ts,sf) : new Set();
   const pending = [sf], result = [];
-  let count = 0;
+  let count = 0, lazyCount = 0;
   while (pending.length) {
     const n = pending.pop();
     check(++count <= MAX_NODES, 'module_map_ast_budget');
+    if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      // Permit only a known, relative, single string. The caller binds it to a
+      // real ZIP file and links every module it can load. No live URLs/options.
+      check(localProjectLazy && ++lazyCount<=10,'runtime_import_not_supported');
+      result.push(localLazyCall(ts,n,text,sf));
+      check(result.length <= limit, 'module_map_edge_budget');
+      continue; // children are precisely the keyword and literal checked above
+    }
     if (ts.isImportEqualsDeclaration(n) || ts.isImportTypeNode(n) ||
         n.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword) ||
-        (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword)) {
+        (ts.isMetaProperty(n) && n.keywordToken === ts.SyntaxKind.ImportKeyword)) {
       throw new Refuse('runtime_import_not_supported');
     }
     if (ts.isIdentifier(n) && DENIED.has(n.text) && !localFetchTokens.has(n)) {
@@ -219,11 +256,20 @@ function validateRequest(b) {
   try { q=JSON.parse(b.toString('ascii')); }
   catch (_) { throw new Refuse('export_slice_invalid_request'); }
   check(q && typeof q==='object' && !Array.isArray(q) &&
-        Object.keys(q).every(k=>['source','mode','names','sources','localFetchBinding','spans'].includes(k)), 'export_slice_invalid_request');
-  check(typeof q.source==='string' && q.source.length<=MAX_INPUT &&
-        /^[\t\r\n\x20-\x7e]*$/.test(q.source), 'export_slice_ascii_or_source_budget');
+        Object.keys(q).every(k=>['source','mode','names','sources','localFetchBinding','localProjectLazy','spans','authoredKind'].includes(k)), 'export_slice_invalid_request');
   const mode=q.mode===undefined?'slice':q.mode;
+  if(mode==='authored-local-lazy'){
+    check(typeof q.source==='string' && q.source.length<=MAX_INPUT &&
+          !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(q.source) &&
+          ['js','jsx','ts','tsx'].includes(q.authoredKind) &&
+          Object.keys(q).every(k=>['source','mode','authoredKind'].includes(k)),'export_slice_invalid_request');
+    return {source:q.source,mode,authoredKind:q.authoredKind};
+  }
+  check(q.authoredKind===undefined && typeof q.source==='string' && q.source.length<=MAX_INPUT &&
+        /^[\t\r\n\x20-\x7e]*$/.test(q.source), 'export_slice_ascii_or_source_budget');
   check(q.localFetchBinding===undefined || (mode==='links' && typeof q.localFetchBinding==='boolean'),
+        'export_slice_invalid_request');
+  check(q.localProjectLazy===undefined || (mode==='links' && q.localProjectLazy===true && !q.localFetchBinding),
         'export_slice_invalid_request');
   if(mode==='esm-comment-spans'){
     check(q.names===undefined && q.sources===undefined && Array.isArray(q.spans) && q.spans.length>0 && q.spans.length<=64 &&
@@ -247,7 +293,8 @@ function validateRequest(b) {
       check(Object.values(q.sources).reduce((s,x)=>s+x.length,0)<=STAR_BYTES,'export_star_source_budget');
     }
   }
-  return {source:q.source, mode, names:q.names, sources:q.sources, localFetchBinding:q.localFetchBinding===true};
+  return {source:q.source, mode, names:q.names, sources:q.sources, localFetchBinding:q.localFetchBinding===true,
+          localProjectLazy:q.localProjectLazy===true};
 }
 function word(ts, node) {
   check(node && ts.isIdentifier(node) && NAME.test(node.text), 'unsupported_module_export_name');
@@ -431,7 +478,8 @@ function commentSpans(ts,source,spans){
 
 function outputFor(ts,q) {
   if(q.mode==='esm-comment-spans')return commentSpans(ts,q.source,q.spans);
-  const result=analyze(ts,q.source,q.mode==='links'?MAX_EDGES:4096,q.localFetchBinding);
+  if(q.mode==='authored-local-lazy')return authoredLazy(ts,q.source,q.authoredKind);
+  const result=analyze(ts,q.source,q.mode==='links'?MAX_EDGES:4096,q.localFetchBinding,q.localProjectLazy);
   return q.mode==='links'?result.links.map(({node,...link})=>link):
     q.mode==='star-index'?starBarrel(ts,result).map(x=>x.value):
     q.mode==='star-select'?reduceStars(ts,q.source,result,q.names,q.sources):

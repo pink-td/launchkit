@@ -560,7 +560,7 @@ def _imports(raw,deadline):
     return text,result
 
 
-EXPORT_TOOL_SHA256='fe40d57ad439d04b5c76d5fd63e05853305edcc336f0f253f2bd512efc8fa6bd'
+EXPORT_TOOL_SHA256='fafe13654ac747c488e1fe1d6d3d7f7cadb6fce5a52da755cb418a7b3f620ac2'
 LINK_SCOPE=ContextVar('studio_trusted_browser_link_scope',default=None)
 
 
@@ -568,12 +568,12 @@ def _export_tools():
     shared=_ast_tool()
     if not shared:return None
     tool=ts.ROOT/'tools'/'react_export_slice.cjs'
-    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=23_559 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
+    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=26225 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
         raise Unsupported('react_export_tool_hash_mismatch')
     return shared[0],tool
 
 
-def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False,spans=None):
+def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_binding=False,local_project_lazy=False,spans=None,authored_kind=None):
     scope=LINK_SCOPE.get()
     # A framed process already running within this compilation was verified at
     # launch. Reuse its pipes, never a cached path for any new launch.
@@ -588,6 +588,13 @@ def _export_check(text,mode,deadline,names=None,sources=None,*,local_fetch_bindi
     if local_fetch_binding:
         if mode!='links':raise Unsupported('local_method_classification_requires_link_mode')
         data['localFetchBinding']=True
+    if local_project_lazy:
+        if mode!='links' or local_fetch_binding:raise Unsupported('local_lazy_requires_project_link_mode')
+        data['localProjectLazy']=True
+    if authored_kind is not None:
+        if mode!='authored-local-lazy' or authored_kind not in ('js','jsx','ts','tsx'):
+            raise Unsupported('invalid_authored_local_lazy_kind')
+        data['authoredKind']=authored_kind
     if names is not None:data['names']=sorted(names)
     if sources is not None:data['sources']=sources
     if spans is not None:
@@ -631,9 +638,10 @@ def _cjs_failure(error,module):
     return _link_failure_at(wrapped,module.pin.name+"@"+module.pin.version,module.path)
 
 
-def _named_links(raw,deadline,*,local_fetch_binding=False):
+def _named_links(raw,deadline,*,local_fetch_binding=False,lazy_spans=None):
     text=raw.decode('ascii')
-    data=_export_check(text,'links',deadline,local_fetch_binding=local_fetch_binding)
+    data=_export_check(text,'links',deadline,local_fetch_binding=local_fetch_binding,
+                       local_project_lazy=lazy_spans is not None)
     if data is None:
         t,links=_imports(raw,deadline)
         return t,[(spec,lo,hi,side,('*',)) for spec,lo,hi,side in links]
@@ -648,6 +656,11 @@ def _named_links(raw,deadline,*,local_fetch_binding=False):
                 or not 1<=len(v)<=165 or not last<=lo<hi<=len(text)
                 or text[lo:hi] not in (chr(34)+v+chr(34),chr(39)+v+chr(39))):
             raise Unsupported('browser_module_link_span_invalid')
+        if 'localLazy' in edge:
+            if (edge['localLazy'] is not True or lazy_spans is None or side or names!=['*'] or
+                  not re.fullmatch(r'(?:[.]/|(?:[.][.]/){1,8})[A-Za-z0-9_][A-Za-z0-9_./-]{0,147}',v)):
+                raise Unsupported('browser_module_local_lazy_span_invalid')
+            lazy_spans.add((lo,hi))
         out.append((v,lo,hi,side,tuple(names)));last=hi
     return text,out
 
@@ -898,7 +911,7 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         jsx_source=local_view[0].jsx_import_source
         if not isinstance(manifest_deps,dict) or jsx_source not in manifest_deps or external_lock is None:
             raise Unsupported("declared_jsx_source_requires_exact_package_lock")
-    local_links={}
+    local_links={};lazy_edges=[]
     fixed_production_18=bool(react and versions.get("react")=="18.3.1" and home is not None
               and home.name=="vendor_local_react18" and locks.get("PROVENANCE.json")==REACT18_LOCK["PROVENANCE.json"])
     found={};style_inputs={};seen_case=set();vendor_used=set();reports=[];pending=[head]
@@ -970,8 +983,17 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         out=_run(binary,source,loader,deadline,jsx_source=jsx_source)
         if len(out)>ts.MAX_OUTPUT:
             raise Unsupported("react_module_output_budget")
+        lazy_spans=set()
         try:
-            ascii_text,links=_named_links(out,deadline)
+            ascii_text,links=_named_links(out,deadline,lazy_spans=lazy_spans)
+            if lazy_spans:
+                expected=sorted(v for v,lo,hi,_,_ in links if (lo,hi) in lazy_spans)
+                authored=_export_check(source.decode('utf-8-sig'),'authored-local-lazy',deadline,
+                                       authored_kind=loader[1:])
+                if authored!=expected:
+                    raise Unsupported('local_lazy_links_changed_by_source_transform')
+        except UnicodeError:
+            raise _link_failure_at(Unsupported("invalid_authored_module_encoding"),path,"local delayed module links") from None
         except Unsupported as exc:
             raise _link_failure_at(exc,path,"static browser module links") from None
         patches=[];imports=[]
@@ -985,6 +1007,11 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
                 local_links[(path,dep)]=mapped
             if is_relative or mapped is not None:
                 target=mapped if mapped is not None else _dependency(path,base,dep,has)
+                if (lo,hi) in lazy_spans:
+                    if (not is_relative or mapped is not None or len(lazy_edges)>=18 or
+                        PurePosixPath(target).suffix not in EXT or not has(target)):
+                        raise _link_failure_at(Unsupported("local_lazy_target_not_a_bound_project_module"),path,dep)
+                    lazy_edges.append(dict(importer=path,requested=dep,target=target,originalDelayPreserved=True))
                 if target.endswith(".css"):
                     if not side_effect or target.endswith(".module.css"):
                         raise Unsupported("only_side_effect_local_css_supported")
@@ -1173,6 +1200,7 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         declarativeLocalAliases=(dict(local_view[1],links=[dict(importer=owner,declared=value,target=target)
              for (owner,value),target in local_links.items()],jsxImportSource=jsx_source) if local_view is not None else None),
         trustedRegistryPreflight=bool(registry_fetch),publicBrowserDependencyGraph=packages.receipt() if packages else None,
+        **({'exactLocalLazyLinks':lazy_edges} if lazy_edges else {}),
         verifiedStaticReExports=slices,browserCommonJsWrappers=cjs_receipts,qualifiedStyles=style_receipts,
         esmCommentClassifications=list(comment_receipts.values()),
         verifiedFunctionProjections=visibility,
