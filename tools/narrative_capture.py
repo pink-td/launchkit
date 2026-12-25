@@ -189,6 +189,8 @@ def session(browser, snapshot, entry):
             socket.close()
         ctx.route_web_socket("**/*",reject_socket)
         page = ctx.new_page()
+        from tools.offline_browser_capabilities import install_disabled_capabilities
+        install_disabled_capabilities(page,gate.HEADERS["content-security-policy"])
         def allow_same_document_once():
             nonlocal doc_served
             doc_served=False

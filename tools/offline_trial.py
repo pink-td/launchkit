@@ -2194,6 +2194,8 @@ def observe(browser, snapshot, entry, plan, mode):
             ws.close()
         ctx.route_web_socket("**/*", deny_socket)
         page = ctx.new_page()
+        from tools.offline_browser_capabilities import install_disabled_capabilities
+        install_disabled_capabilities(page,HEADERS["content-security-policy"])
         def allow_same_document_once():
             nonlocal doc_served
             doc_served=False
