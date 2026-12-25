@@ -163,7 +163,7 @@ def candidate_rows(page):
     o=observe(page)
     if not o or o['entries']:
         return []
-    return [{'i':SLOT,'tag':TAG,'type':'','id':o['generate']['key'],'label':'Generate palette',
+    return [{'i':SLOT,'tag':TAG,'type':'','hint':'','id':o['generate']['key'],'label':'Generate palette',
              'box':o['generate']['box'],'emptyPaletteKey':o['key']}]
 
 

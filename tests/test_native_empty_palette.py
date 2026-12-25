@@ -47,7 +47,7 @@ class EmptyPalette(unittest.TestCase):
                  '--proxy-server=http://preview-deny.invalid:9','--proxy-bypass-list=<-loopback>'])
         cls.addClassCleanup(cls.browser.close)
 
-    def session(self,probe,seed=0,control=False,kind='native',style='different'):
+    def session(self,probe,seed=0,control=False,kind='native',style='different',restore=False):
         with self.browser.new_context(viewport={'width':1600,'height':1000},offline=True,
                                       permissions=[],accept_downloads=False,service_workers='block') as ctx:
             url='https://preview.invalid/index.html'
@@ -60,6 +60,25 @@ class EmptyPalette(unittest.TestCase):
             found=tool.candidate_rows(page)
             if not found:
                 raise Rejected('fixture_no_candidate')
+            if restore:
+                from tools import narrative_capture as n, offline_trial as gate
+                candidate=found[0]
+                plan=[p for p in gate.plans(gate.available_controls(page))
+                      if p[0]['op']==tool.OP]
+                self.assertEqual(len(plan),1)
+                specs=n.checked_specs(n.to_specs(plan[0]))
+                spec=specs[0]
+                self.assertTrue(n.matches(candidate,spec))
+                bound,locator=n.restore_step(page,spec)
+                self.assertEqual(bound,candidate)
+                self.assertIsNone(locator)  # The module binds its own physical controls.
+                self.assertFalse(n.matches({k:v for k,v in candidate.items() if k!='hint'},spec))
+                for wrong in (dict(spec,emptyPaletteKey='id:unrelated'),dict(spec,id='id:other-button')):
+                    with self.assertRaisesRegex(n.Stop,'previously_verified_control_no_longer_visible'):
+                        n.restore_step(page,wrong)
+                with self.assertRaisesRegex(n.Stop,'action_not_in_offline_native_policy'):
+                    n.restore_step(page,dict(spec,probe='palette:unapproved'))
+                return
             return tool.perform(page,found[0],probe,control=control),found[0]
 
     def test_native_count_and_actual_different_paints_in_two_cold_replays(self):
@@ -78,6 +97,9 @@ class EmptyPalette(unittest.TestCase):
                 self.assertEqual(len(outcome['surface']['witnesses']),n)
                 self.assertTrue(outcome['surface']['hoverStayedEmpty'])
                 self.assertEqual(tool.verify(negative,one,one,plan),(None,0))
+
+    def test_recording_rebinds_exact_candidate_and_rejects_misbound_controls(self):
+        self.session('palette:count-four',restore=True)
 
     def test_preexisting_wrong_count_mismatched_hex_and_hover_mutation_reject(self):
         for kind,control in (('fixed',False),('mismatch',False),('hover',True),('preexisting',False)):
