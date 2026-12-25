@@ -252,7 +252,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "workspaceKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey", "svgKey", "ownerKey", "buttonKey", "nestedArticleKey", "nestedArticleColumn", "pairedTableKey", "savedDocumentKey"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "workspaceKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey", "svgKey", "ownerKey", "buttonKey", "nestedArticleKey", "nestedArticleColumn", "pairedTableKey", "pairedTableMode", "savedDocumentKey"):
         if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
@@ -632,9 +632,11 @@ def one_group(page, specs, negative=False, need_frames=True):
                 try:paired_table_receipt=gate.paired_table_action(page,row,s["probe"],control=negative,checkpoint=pair_checkpoint)
                 except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
                 act=paired_table_receipt["at"]
-                for point in paired_table_receipt["steps"][:2]:
+                for point in paired_table_receipt["steps"][:-1]:
                     x,y,w,h=point["box"]
-                    actions.append({"op":paired_table.INPUT_OP,"label":point["label"],"probe":"",
+                    is_key=point["phase"]=="key"
+                    actions.append({"op":paired_table.KEY_OP if is_key else paired_table.INPUT_OP,
+                                    "label":point["label"],"probe":point["probe"] if is_key else "",
                                     "at":point["at"],"setupOnly":True,
                                     "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
                 action_box=paired_table_receipt["box"]
@@ -1429,6 +1431,8 @@ def emit(out, steps, native, report):
             "resultIsLiteralText": not bool(m.get("surface")) or (m.get("surface") or {}).get("literalText") is True, "surface": m.get("surface"), "pixels": m["pixels"], "linkage": m["linkage"],
             "rawCDPFrames": sum(begin < t < end and k == "cdp" for t, _, k in frames),
             **({"builtInRasterInput":a["sceneReceipt"]} if a.get("sceneReceipt") else {}),
+            **({"pairedResultRevealSec":sec(a["pairedTableReceipt"]["resultReveal"]["at"])}
+               if (a.get("pairedTableReceipt") or {}).get("resultReveal") else {}),
             **({"nativeSaveReadback":{"reopenAtSec":sec(a["reopenAt"]),"sameEntry":True,"sameBrowserContext":True}}
                 if a.get("savedDocumentRetained") else {}),
 **({"nativeClockObserved":timer_observations,

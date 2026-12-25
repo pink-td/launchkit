@@ -9,10 +9,12 @@ import json
 import time
 
 from tools.numeric_panel_transport import Rejected, _locator
+from tools import paired_csv_inputs as schema, paired_csv_result_view as grouped
 
 OP = "paired_table_compare"
 PROBE = "pair:compare"
 INPUT_OP = "paired_csv_input"
+KEY_OP = "paired_csv_key"
 KIND = "native-paired-table-compare"
 SCOPE = "native-two-input-visible-table-delta/v1"
 SLOT = 74500
@@ -25,8 +27,10 @@ TOKENS = ("Amber Quartz", "Indigo Cedar")
 RECORD = "Lattice 31"
 SETUP = ("Reference CSV", "Comparison CSV")
 ROLES = {"directional": ("original-value","status-removed","comparison-value","status-added"),
-         "changed": ("original-value","comparison-value","status-changed")}
-VALUES = {"original-value": TOKENS[0], "comparison-value": TOKENS[1]}
+         "changed": ("original-value","comparison-value","status-changed"),
+         "field-arrow": ("record-key","field-label","original-value","change-direction","comparison-value")}
+VALUES = {"original-value": TOKENS[0], "comparison-value": TOKENS[1],
+          "record-key": RECORD, "field-label": "Value"}
 URL = re.compile(r"https://preview\.invalid/(?!/)[^?#\x00-\x20]{1,500}\Z")
 KEY = re.compile(r"(?:id:[A-Za-z][A-Za-z0-9_.:-]{0,63}|dom:\d{1,3}(?:/\d{1,3}){0,8})\Z")
 _VIEW = (1600, 1000)
@@ -213,67 +217,118 @@ def _identity(d):
     return d["key"], tuple(d["files"]), d["button"], tuple(tuple(x[:2]) for x in d["signature"])
 
 
-def candidate_rows(page):
-    """No clicks during discovery; both regular local file inputs start empty."""
-    try:
+def _find_binding(page,mode):
+    if mode=="direct":
         d=_binding(page)
-        if (not d or any(x[2] for x in d["signature"]) or not _box(d["buttonBox"]) or observe(page)
-            or len({d["key"],d["button"],*d["files"]})!=4):
-            return []
-        return [dict(i=SLOT, tag=KIND, type=KIND, id=d["button"], pairedTableKey=d["key"],
-                    label="Compare CSV files", box=d["buttonBox"], hint="", form=False)]
+        return dict(d,mode=mode) if d else None
+    d=schema.discover(page) if mode=="semantic" else None
+    if not isinstance(d,dict):return None
+    parts=d["files"];button=d["button"]
+    return dict(mode=mode,key=d["scope"],files=[f["file"] for f in parts],
+                owners=[f["owner"] for f in parts],boxes=[f["box"] for f in parts],
+                signature=[[f["owner"],f["accept"],f["count"],f["name"],f["size"]] for f in parts],
+                button=button["key"],buttonBox=button["box"],enabled=button["enabled"],
+                visible=button["visible"],stamp=d["stamp"],nativeBinding=d)
+
+
+def candidate_rows(page):
+    """No clicks during discovery; each paired input starts empty."""
+    try:
+        for mode in ("direct","semantic"):
+            d=_find_binding(page,mode)
+            if not d or any(x[2] for x in d["signature"]) or len({d["key"],d["button"],*d["files"]})!=4:
+                continue
+            if mode=="direct" and not _box(d["buttonBox"]):continue
+            if _outcome(page,aim=True,grouped_path=mode=="semantic"):continue
+            return [dict(i=SLOT,tag=KIND,type=KIND,id=d["button"],pairedTableKey=d["key"],
+                         pairedTableMode=mode,label="Compare CSV files",box=d["buttonBox"],hint="",form=False)]
+        return []
     except (ValueError,KeyError,TypeError):
         return []
 
 
-def _outcome(page, *, aim=False):
+def _grouped_state(page, *, aim):
+    facts=grouped.inspect_result(page)
+    proof=facts.get("proof") if isinstance(facts,dict) else None
+    if not isinstance(proof,dict) or not isinstance(proof.get("table"),str) or not KEY.fullmatch(proof["table"]):
+        return None
+    boxes=proof.get("boxes")
+    if (not isinstance(boxes,dict) or [proof.get(k) for k in ("record","field","old","new")]!=[RECORD,"Value",*TOKENS]
+            or set(boxes)!={"record","field","old","arrow","new"}):return None
+    positions=[boxes[k] for k in ("record","field","old","arrow","new")]
+    if not aim:
+        if not all(_box(box) for box in positions):return None
+        visible=_locator(page,proof["table"]).evaluate(
+            "(table,boxes)=>boxes.every(([x,y,w,h])=>table.contains(document.elementFromPoint(x+w/2,y+h/2)))",
+            positions,timeout=950)
+        if not visible:return None
+    return dict(kind=KIND,key=proof["table"],mode="field-arrow",
+                stamp=page.evaluate("() => performance.timeOrigin"),boxes=positions)
+
+
+def _outcome(page, *, aim=False,grouped_path=False):
     if not isinstance(getattr(page,"url",None),str) or not URL.fullmatch(page.url):
         return None
     d=page.evaluate(_RESULT, [[n for n,_ in PAIR],list(TOKENS),RECORD,aim])
+    if not d and grouped_path:d=_grouped_state(page,aim=aim)
     if aim:
         return d if isinstance(d,dict) and isinstance(d.get("key"),str) and KEY.fullmatch(d["key"]) else None
     return d if _valid(d) else None
 
 
 def observe(page):
-    return _outcome(page)
+    return _outcome(page,grouped_path=getattr(page,"_studio_paired_mode",None)=="semantic")
 
 
 def _valid(d):
     return (isinstance(d,dict) and d.get("kind")==KIND and isinstance(d.get("key"),str) and KEY.fullmatch(d["key"])
             and type(d.get("stamp")) in (int,float) and math.isfinite(d["stamp"]) and d["stamp"]>0
-            and d.get("mode") in ("changed","directional") and isinstance(d.get("boxes"),list)
-            and len(d["boxes"])==(3 if d["mode"]=="changed" else 4) and all(_box(q) for q in d["boxes"]))
+            and isinstance(d.get("mode"),str) and d["mode"] in ROLES and isinstance(d.get("boxes"),list)
+            and len(d["boxes"])==len(ROLES[d["mode"]]) and all(_box(q) for q in d["boxes"]))
 
 
 def perform(page,row,*,control,checkpoint=None):
     from playwright.sync_api import Error
     start=candidate_rows(page)
     if (len(start)!=1 or type(control) is not bool or not isinstance(row,dict) or
-        any(row.get(k)!=start[0][k] for k in ("i","id","tag","type","pairedTableKey"))):
+        any(row.get(k)!=start[0][k] for k in ("i","id","tag","type","pairedTableKey","pairedTableMode"))):
         raise Rejected("paired_table_native_scope_unverified")
-    base=_binding(page)
+    mode=row["pairedTableMode"]
+    base=_find_binding(page,mode)
+    page._studio_paired_mode=mode
     url=page.url
     identity=_identity(base)
-    steps=[]
+    steps=[];key_steps=[];key_controls=[];result_reveal=None
     seen=[]
     def request(r):
         if r.method!="GET" or r.resource_type in ("document","fetch","xhr","eventsource","websocket") or not r.url.startswith("https://preview.invalid/"):
             if not seen:seen.append(True)
     def other(_):
         if not seen:seen.append(True)
+    def original_doc():
+        if seen or page.url!=url or page.evaluate("() => performance.timeOrigin")!=base["stamp"]:
+            raise Rejected("paired_table_result_left_original_document")
     def current(expect):
-        d=_binding(page)
+        d=_find_binding(page,mode)
         if (seen or page.url!=url or not d or d["stamp"]!=base["stamp"] or _identity(d)!=identity or
             any(d["signature"][i][2:] != ([1,PAIR[i][0],len(PAIR[i][1])] if i<expect else [0,"",0]) for i in range(2))):
             raise Rejected("paired_table_inputs_or_document_changed")
         return d
+    def unexpected_result():
+        if _outcome(page,aim=True,grouped_path=mode=="semantic"):return True
+        gated=grouped.inspect_result(page) if mode=="semantic" else None
+        return bool(gated and gated.get("reveal"))
 
     for event,handler in (("request",request),("popup",other),("download",other)):
         page.on(event,handler)
     try:
         for i,(name,raw) in enumerate(PAIR):
             d=current(i)
+            if mode=="semantic" and not _box(d["boxes"][i]):
+                _locator(page,d["owners"][i]).scroll_into_view_if_needed(timeout=1100)
+                d=current(i)
+            if not _box(d["boxes"][i]):
+                raise Rejected("paired_table_file_input_not_visible")
             el=_locator(page,d["files"][i])
             at=time.monotonic()
             el.set_input_files({"name":name,"mimeType":"text/csv","buffer":raw},timeout=1500)
@@ -285,40 +340,75 @@ def perform(page,row,*,control,checkpoint=None):
             steps.append(dict(phase=("original" if i==0 else "comparison"),at=at,box=d["boxes"][i],label=SETUP[i]))
             if checkpoint is not None:checkpoint()
         d=current(2)
-        if not d["enabled"] or _outcome(page,aim=True):
+        if mode=="semantic":
+            until=time.monotonic()+1.5
+            while not d["enabled"] and not d["nativeBinding"].get("selection") and time.monotonic()<until:
+                page.wait_for_timeout(100)
+                d=current(2)
+            if d["nativeBinding"].get("selection"):
+                receipt=schema.select_record_keys(page,d["nativeBinding"],
+                              expected_sizes=tuple(len(raw) for _,raw in PAIR),checkpoint=checkpoint)
+                key_steps=receipt["actions"];key_controls=receipt["controlKeys"]
+                steps.extend(key_steps);d=current(2)
+            if d["enabled"] and not _box(d["buttonBox"]):
+                _locator(page,d["button"]).scroll_into_view_if_needed(timeout=1100)
+                d=current(2)
+        if not d["enabled"] or not _box(d["buttonBox"]) or unexpected_result():
             raise Rejected("paired_table_compare_needs_uncommitted_input")
         target=_locator(page,d["button"])
         target.hover(timeout=1200)
-        if checkpoint is not None:
-            checkpoint()
+        if checkpoint is not None:checkpoint()
         d=current(2)
-        if _outcome(page,aim=True) or not d["enabled"]:
+        if unexpected_result() or not d["enabled"]:
             raise Rejected("paired_table_compare_control_changed")
         at=time.monotonic()
-        if not control:
-            target.click(timeout=1500)
+        if not control:target.click(timeout=1500)
         steps.append(dict(phase="compare",at=at,box=d["buttonBox"],label="Compare CSV files"))
-        page.wait_for_timeout(210)
-        current(2)
-        table=_outcome(page,aim=True)
-        if control and table:
-            raise Rejected("paired_table_negative_already_has_delta")
-        if table and not observe(page):
-            # Only reveal the uniquely matched native result, never a selector
-            # supplied by a repository. Real table data is not touched.
+        page.wait_for_timeout(225)
+        original_doc()
+        if control:
+            current(2)
+            if unexpected_result():
+                raise Rejected("paired_table_negative_already_has_delta")
+        elif mode=="semantic" and not _outcome(page,aim=True,grouped_path=True):
+            presented=grouped.inspect_result(page)
+            reveal=presented.get("reveal") if isinstance(presented,dict) else None
+            if reveal:
+                tab=grouped.reveal_locator(page,reveal)
+                if not _box(reveal["box"]):
+                    tab.scroll_into_view_if_needed(timeout=1050)
+                    present=grouped.inspect_result(page)
+                    live=present.get("reveal") if isinstance(present,dict) else None
+                    if not live or not _box(live.get("box")):
+                        raise Rejected("paired_table_result_view_not_visible")
+                    tab=grouped.reveal_locator(page,reveal)
+                opened_at=time.monotonic()
+                tab.click(timeout=1100)
+                page.wait_for_timeout(180)
+                original_doc()
+                result_reveal=dict(at=opened_at)
+        table=_outcome(page,aim=True,grouped_path=mode=="semantic")
+        if table and (table.get("mode")=="field-arrow" or not observe(page)):
+            # Frame the same proven table in every cold camera take. The
+            # scroll changes only the viewpoint, not native data or markup.
             if table.get("stamp")!=d["stamp"]:
                 raise Rejected("paired_table_result_left_original_document")
-            _locator(page,table["key"]).scroll_into_view_if_needed(timeout=1200)
+            target_table=_locator(page,table["key"])
+            if table.get("mode")=="field-arrow":
+                target_table.evaluate("(el)=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})",timeout=1200)
+            else:
+                target_table.scroll_into_view_if_needed(timeout=1200)
             page.wait_for_timeout(125)
-            if seen or page.url!=url or page.evaluate("() => performance.timeOrigin")!=d["stamp"]:
-                raise Rejected("paired_table_result_left_original_document")
-        return dict(control=control, inputDigests=list(DIGESTS), owner=d["key"], stamp=d["stamp"], box=d["buttonBox"],
-                    at=at, steps=steps, probe=PROBE)
+            original_doc()
+        return dict(control=control,inputDigests=list(DIGESTS),owner=d["key"],stamp=d["stamp"],box=d["buttonBox"],
+                    at=at,steps=steps,probe=PROBE,inputMode=mode,keySetupCount=len(key_steps),keyControls=key_controls,
+                    resultReveal=result_reveal)
     except Error as err:
         raise Rejected("paired_table_native_action_failed") from err
     finally:
         for event,handler in (("request",request),("popup",other),("download",other)):
             page.remove_listener(event,handler)
+
 
 
 def _phase(frames):
@@ -379,8 +469,13 @@ def verify(negative,one,two,plan):
     if (not isinstance(owner,str) or not KEY.fullmatch(owner) or
             any(not isinstance(r,dict) or r.get("owner")!=owner or r.get("probe")!=PROBE or
                 r.get("inputDigests")!=list(DIGESTS) or r.get("control") is not (i==0) or
+                r.get("inputMode")!=row.get("pairedTableMode") or type(r.get("keySetupCount")) is not int or
+                not 0<=r["keySetupCount"]<=2 or not isinstance(r.get("keyControls"),list) or len(r["keyControls"])>2 or
+                r["keySetupCount"]>len(r["keyControls"]) or not all(isinstance(x,str) and KEY.fullmatch(x) for x in r["keyControls"]) or
                 type(r.get("stamp")) not in (int,float) or not math.isfinite(r["stamp"]) or r["stamp"]<=0
                 for i,r in enumerate(action)) or len({r["stamp"] for r in action})!=3):
+        return None,0
+    if any((r["keySetupCount"],r["keyControls"])!=(action[0]["keySetupCount"],action[0]["keyControls"]) for r in action[1:]):
         return None,0
     phases=[_phase(x.get("surfaces")) for x in trials]
     if phases[0]!=[None,None] or not all(x and all(_valid(z) for z in x) for x in phases[1:]):return None,0
@@ -393,14 +488,25 @@ def verify(negative,one,two,plan):
         frames=[[_picture(f) for f in t.get("frames",[])[-2:]] for t in trials]
         if any(len(t)!=2 or any(x is None for x in t) for t in frames):return None,0
         pixels=0
-        for x,y,w,h in first["boxes"]:
-            shape=(round(x),round(y),round(x+w),round(y+h))
-            neg=[f.crop(shape) for f in frames[0]]
-            pos=[f.crop(shape) for x in frames[1:] for f in x]
-            area=pos[0].width*pos[0].height
+        for i,(x,y,w,h) in enumerate(first["boxes"]):
+            width=round(x+w)-round(x)
+            height=round(y+h)-round(y)
+            area=width*height
+            pos=[];contre=[]
+            # Every glyph was found in the same native row and within two
+            # source pixels of the other samples above. Anchor each crop to
+            # the actual text rectangle in its own frame, not another page's
+            # scroll rounding. No resampling, masks or looser pixel threshold.
+            for frame,mark in zip((f for grp in frames[1:] for f in grp),marks):
+                gx,gy,_,_=mark["boxes"][i]
+                l,t=round(gx),round(gy)
+                shape=(l,t,l+width,t+height)
+                if shape[2]>_VIEW[0] or shape[3]>_VIEW[1]:return None,0
+                pos.append(frame.crop(shape))
+                contre.append([baseline.crop(shape) for baseline in frames[0]])
             def delta(a,b):return sum(max(z)>45 for z in ImageChops.difference(a,b).getdata())
             if any(delta(pos[0],q)>max(6,.12*area) for q in pos[1:]):return None,0
-            change=min(delta(p,n) for p in pos for n in neg)
+            change=min(delta(p,n) for p,neg in zip(pos,contre) for n in neg)
             if change<max(8,.055*area):return None,0
             pixels+=change
     except (ImportError,TypeError,ValueError,OSError):return None,0
@@ -414,6 +520,7 @@ def verify(negative,one,two,plan):
     after=_after(owner,first["key"],first["mode"])
     surface=dict(kind=KIND,scope=SCOPE,key=first["key"],owner=row["pairedTableKey"],mode=first["mode"],
                  beforeSig=before,afterSig=after,nativeExactDelta=True,witnesses=witnesses,
-                 independentReplays=2,negativeNoCommit=True,value=label,resultROI=roi,syntheticInputDigests=list(DIGESTS))
+                 independentReplays=2,negativeNoCommit=True,value=label,resultROI=roi,syntheticInputDigests=list(DIGESTS),
+                  keySetupCount=action[0]["keySetupCount"])
     return dict(matched=[label],visibleResult=label,region=roi,resultROI=roi,pixels=pixels,
                 resultIsLiteralText=False,surface=surface),pixels

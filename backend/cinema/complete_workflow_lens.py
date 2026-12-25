@@ -177,6 +177,36 @@ def _placement(src, result, identity=None):
     return cp,rect
 
 
+def _ending_placement(src,result,identity,row,witnesses):
+    normal=_placement(src,result,identity)
+    if row.get("resultKind")!="native-paired-table-compare" or not witnesses:
+        return normal
+    def legible(chosen):
+        if not chosen:return False
+        crop,rect=chosen
+        for _,roi,_,_ in witnesses:
+            m=_strictly_mapped(_bbox_px(roi,src),crop,rect)
+            # Reserve a fraction of a pixel for the actual encoded comparison
+            # check, not less than it. Never drop a small sign or a value.
+            if not m or m[2]<24.35 or m[3]<14.35:return False
+        return True
+    if legible(normal):return normal
+    # A spread-out row with tiny original glyphs needs more horizontal native
+    # space, rather than deleting identity or using a synthetic result card.
+    sw,sh=src
+    must=_bbox_px(_union_roi(result,identity),src)
+    l,t,r,b=must
+    cw=min(sw,max(380,r-l+16,(r-l)*1.03))
+    ch=min(sh,max(156,b-t+18,cw*.27))
+    scale=min(1840/cw,860/ch,3.5)
+    w,h=int(cw*scale),int(ch*scale)
+    if min(w,h)<100:return None
+    rect=((SIZE[0]-w)//2,(1010-h)//2,w,h)
+    crop=_crop(src,w/h,((l+r)/2,(t+b)/2),cw,must)
+    chosen=(crop,rect)
+    return chosen if legible(chosen) else None
+
+
 def _palette(image, roi):
     # Downsample only to measure real UI color; blurred product shapes are
     # not composited as substitute footage or fake backgrounds.
@@ -257,7 +287,19 @@ def _identity(row):
 def _witnesses(row):
     if 'singleNativeWitnesses' not in row:return None
     items=row['singleNativeWitnesses']
-    if type(items) is not list or not 1<=len(items)<=3:
+    paired=None
+    if row.get('resultKind')=="native-paired-table-compare":
+        from tools.native_paired_table_compare import DIGESTS,KIND,ROLES,SCOPE,VALUES
+        state=row.get("surface") or {}
+        mode=state.get("mode")
+        if (state.get("kind")!=KIND or state.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
+                state.get("nativeExactDelta") is not True or state.get("negativeNoCommit") is not True or
+                state.get("independentReplays")!=2 or state.get("syntheticInputDigests")!=list(DIGESTS) or
+                not isinstance(state.get("witnesses"),list) or
+                [x.get("role") if isinstance(x,dict) else None for x in state["witnesses"]]!=list(ROLES[mode])):
+            raise ValueError('unbound paired table terminal witnesses')
+        paired={x["role"]:(_safe_roi(x.get("roi")),x["role"] in VALUES,VALUES.get(x["role"],"")) for x in state["witnesses"]}
+    if type(items) is not list or not (len(items)==len(paired) if paired is not None else 1<=len(items)<=3):
         raise ValueError('invalid native witness list')
     witnesses={}
     for item in items:
@@ -270,6 +312,8 @@ def _witnesses(row):
                 or len(value)>240 or any(ord(c)<32 for c in value) or (literal and not value.strip())):
             raise ValueError('invalid native witness metadata')
         witnesses[role]=(roi,literal,value)
+    if paired is not None and witnesses!=paired:
+        raise ValueError('paired table terminal witness changed')
     return tuple((role,*facts) for role,facts in sorted(witnesses.items()))
 
 
@@ -399,6 +443,8 @@ def select(row, clip):
                 return None
             else:
                 identity=None
+        placement=_ending_placement(after.size,result,identity,row,witnesses)
+        if not placement:return None
         crop,rect=placement
         if witnesses:_witness_layers(after,row,finish,crop,rect,witnesses)
         control=_control_roi(row,clip)
@@ -555,8 +601,8 @@ def frame(clip,row,plan,u,product='',*,signoff_alpha=1.,matte=None,matte_progres
         raise ValueError('native terminal witness plan changed')
     if identity and (identity!=_identity(row) or identity!=_identity(clip.row)):
         raise ValueError('native identity binding changed')
-    expected=_placement(image.size,basis[1],identity)
-    if expected!=(plan.get('crop'),plan.get('rect')):
+    expected=_ending_placement(image.size,basis[1],identity,row,witnesses)
+    if not expected or expected!=(plan.get('crop'),plan.get('rect')):
         raise ValueError('native terminal crop was altered')
     crop,rect=expected
     earlier=None

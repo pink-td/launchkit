@@ -19,6 +19,34 @@ class Clip:
 
 
 class Outcome(unittest.TestCase):
+    def test_full_paired_result_keeps_every_native_glyph_without_widening_other_types(self):
+        from tools.native_paired_table_compare import DIGESTS,KIND,ROLES,SCOPE,VALUES
+        roles=ROLES["field-arrow"]
+        evidence=[dict(role=k,roi=[.2+i*.12,.4,.04,.02]) for i,k in enumerate(roles)]
+        final=[dict(**q,literalText=q["role"] in VALUES,value=VALUES.get(q["role"],"")) for q in evidence]
+        proof=dict(kind=KIND,scope=SCOPE,mode="field-arrow",nativeExactDelta=True,negativeNoCommit=True,
+                   independentReplays=2,syntheticInputDigests=list(DIGESTS),witnesses=evidence)
+        row=dict(resultKind=KIND,surface=proof,singleNativeWitnesses=final)
+        self.assertEqual(len(lens._witnesses(row)),len(roles))
+        for wrong in (row|{"resultKind":"native-field"}, row|{"singleNativeWitnesses":final[:-1]},
+                      row|{"singleNativeWitnesses":[dict(final[0],value="not the original value"),*final[1:]]}):
+            with self.assertRaises(ValueError):lens._witnesses(wrong)
+
+    def test_wide_paired_camera_keeps_the_real_narrow_direction_mark_readable(self):
+        row={"resultKind":"native-paired-table-compare"}
+        boxes=[(.19,.805,.0458,.015),(.362,.806,.0202,.013),(.407,.805,.0549,.015),
+               (.44,.805,.0046,.015),(.474,.805,.0549,.015)]
+        witnesses=[("fixture"+str(i),b,True,"test") for i,b in enumerate(boxes)]
+        result=(.334,.805,.335,.016)
+        chosen=lens._ending_placement((1600,1000),result,result,row,witnesses)
+        self.assertIsNotNone(chosen)
+        for b in boxes:
+            m=lens._strictly_mapped(lens._bbox_px(b,(1600,1000)),*chosen)
+            self.assertGreaterEqual(m[2],24)
+            self.assertGreaterEqual(m[3],14)
+        boxes[3]=(.44,.805,.003,.015)
+        impossible=[("fixture"+str(i),b,True,"test") for i,b in enumerate(boxes)]
+        self.assertIsNone(lens._ending_placement((1600,1000),result,result,row,impossible))
 
     def test_record_reveal_uses_the_original_visible_result_not_a_later_frame_or_overlay(self):
         row=dict(proved=True,mediaSource="native_capture",file="take.clip",hash="e"*64,

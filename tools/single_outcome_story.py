@@ -324,9 +324,12 @@ def _complete(surface, actions):
                 _inside(setup[1]["nativeControlROI"],surface.get("resultROI")) and
                 _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-paired-table-compare":
-        from tools.native_paired_table_compare import INPUT_OP,OP,PROBE,SETUP
-        return (op==OP and probe==PROBE and [s["op"] for s in setup]==[INPUT_OP,INPUT_OP] and
-                [s.get("label") for s in setup]==list(SETUP) and used==["",""] and
+        from tools.native_paired_table_compare import INPUT_OP,KEY_OP,OP,PROBE,SETUP
+        from tools.paired_csv_inputs import KEY_NAME
+        keys=surface.get("keySetupCount")
+        return (op==OP and probe==PROBE and type(keys) is int and 0<=keys<=2 and
+                [s["op"] for s in setup]==[INPUT_OP,INPUT_OP]+[KEY_OP]*keys and
+                [s.get("label") for s in setup[:2]]==list(SETUP) and used==["",""]+[KEY_NAME]*keys and
                 _paired_table_witnesses(surface,action) is not None)
     if kind=="native-workspace-article":
         from tools.nested_article_action import OP,PROBE,PROTOCOL,WORKSPACE
@@ -532,6 +535,9 @@ def qualify(step, clip):
             return None
         terminal=[dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)]
     if paired:
+        revealed=step.get("pairedResultRevealSec")
+        if revealed is not None and (not _finite(revealed) or not main<revealed<observed):
+            return None
         terminal=_paired_table_witnesses(surface,actions[-1])
     if surface["kind"] in ("native-persisted-record","native-workspace-article") and (type(step["proof"].get("separateReopenWitnesses")) is not int or
             step["proof"]["separateReopenWitnesses"]!=2):
@@ -581,7 +587,9 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
-    if paired:contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
+    if paired:
+        contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
+        if revealed is not None:contract["revealedAt"]=revealed
     if saved:contract.update(viewKind="local-saved-document-readback",terminalWitnesses=terminal,reopenedAt=readback["reopenAtSec"])
     if surface["kind"]=="inventory":contract.update(viewKind="retained-record-creation",terminalWitnesses=terminal)
     if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
