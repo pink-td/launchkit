@@ -518,6 +518,15 @@ def _complete(surface, actions):
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
                 used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
                 all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
+    if kind=="native-local-task-card":
+        from tools.native_task_lanes import OP,PROBE,SCOPE,SAMPLE
+        return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
+                surface.get("literalText") is True and surface.get("value")==SAMPLE and
+                surface.get("independentPositiveReplays")==surface.get("independentPositiveReloads")==2 and
+                bool(surface.get("lane")) and isinstance(surface.get("laneKey"),str) and
+                surface["laneKey"]==surface.get("key") and [x["op"] for x in setup]==["click","fill","select"] and
+                used==["",SAMPLE,surface["laneKey"]] and _roi(surface.get("laneROI")) and
+                _disjoint(surface["resultROI"],surface["laneROI"]) and _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-markdown-heading-preview":
         from tools.native_empty_markdown import OP,PROBE,SCOPE,SAMPLE,SOURCE
         return ([s.get("op") for s in setup]==["fill"] and used==[SOURCE] and op==OP and probe==PROBE
@@ -733,7 +742,13 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if surface["kind"]=="native-markdown-heading-preview":
+    if surface["kind"]=="native-local-task-card":
+        if step["proof"].get("separateReopenWitnesses")!=2:return None
+        cuts=[actions[i]["atSec"] for i in range(4)]
+        windows=[[i for i in native if lo<times[i]<hi] for lo,hi in zip(cuts,cuts[1:]+[observed])]
+        if not all(windows):return None
+        witnesses=[w[-1] for w in windows]
+    elif surface["kind"]=="native-markdown-heading-preview":
         before_setup=[i for i in native if times[i]<actions[0]["atSec"]]
         if not before_setup or not before_main or not after_main:return None
         witnesses=[before_setup[-1],before_main[-1],after_main[0]]
@@ -766,6 +781,9 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-local-task-card":
+        contract.update(viewKind="local-task-in-original-column",terminalWitnesses=[
+            dict(role="native-task-column-name",roi=surface["laneROI"],literalText=True,value=surface["lane"])])
     if surface["kind"]=="native-markdown-heading-preview":
         contract.update(viewKind="same-pane-markdown-heading")
     if surface["kind"]=="native-empty-palette":

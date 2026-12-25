@@ -33,6 +33,32 @@ def example():
 
 
 class SingleOutcome(unittest.TestCase):
+    def test_native_task_card_requires_target_lane_and_two_reopens(self):
+        from tools import native_task_lanes as K
+        s,c=example();s.update(resultKind=K.KIND,visibleResult=K.SAMPLE,rawCDPFrames=6,
+                               resultFrameIndex=7,endFrameIndex=7)
+        c.update(seconds=[0.,.27,.56,.8,1.11,1.34,1.61,2.],totalNativeIntermediateFrames=6,
+                 frameSources=["screenshot"]+["cdp"]*6+["screenshot"])
+        s['proof']['separateReopenWitnesses']=2
+        s['surface']=dict(kind=K.KIND,scope=K.SCOPE,key='inprogress',laneKey='inprogress',lane='In Progress',laneROI=[.7,.44,.12,.03],
+            value=K.SAMPLE,probe=K.PROBE,beforeSig='1'*64,afterSig='2'*64, resultROI=s['resultROI'],
+            literalText=True,independentPositiveReplays=2,independentPositiveReloads=2)
+        s['actions']=[
+            dict(op='click',probe='',atSec=.2,nativeControlROI=[.8,.12,.1,.04],setupOnly=True),
+            dict(op='fill',probe=K.SAMPLE,atSec=.4,nativeControlROI=[.3,.33,.18,.04],setupOnly=True),
+            dict(op='select',probe='inprogress',atSec=.69,nativeControlROI=[.3,.44,.18,.04],setupOnly=True),
+            dict(op=K.OP,probe=K.PROBE,atSec=.9,nativeControlROI=s['control'],setupOnly=False),
+        ]
+        self.assertEqual(qualify(s,c)['viewKind'],'local-task-in-original-column')
+        for kind in ('wrong_col','no_reopen','missing_select','no_cdp'):
+            with self.subTest(kind=kind):
+                t,d=copy.deepcopy(s),copy.deepcopy(c)
+                if kind=='wrong_col':t['actions'][2]['probe']='done'
+                elif kind=='no_reopen':t['proof']['separateReopenWitnesses']=1
+                elif kind=='missing_select':t['actions'].pop(2)
+                else:d['seconds'][2]=.39
+                self.assertIsNone(qualify(t,d))
+
     def test_markdown_only_allows_real_fill_preview_and_two_cdp_moments(self):
         from tools import native_empty_markdown as M
         s,c=example()
