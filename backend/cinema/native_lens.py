@@ -162,6 +162,15 @@ class Director:
             from backend.cinema.action_clock import position
             from backend.cinema.complete_workflow_lens import full_state, rich_heading_state, scoped_action, native_result_reveal, record_reveal
             clock=s['actionClock']
+            if self.single_ending and clock.get("sidebarKnots"):
+                from backend.cinema.complete_workflow_lens import sidebar_action
+                labels=clock["sidebarProofFrames"]
+                source=self.rows[idx]["noteSidebarCamera"]["indices"]
+                expected=next((source[i] for i,name in enumerate(labels) if labels[name]==k),None)
+                visual,lens=sidebar_action(clip,r,full_plan,position(clock,k),expected=expected)
+                self.last_map=lens
+                self.map_overlay={"kind":"original-note-sidebar-workspace"}
+                return visual
             if (self.single_ending and s.get("originalRecordInput") and
                     clock["recordInputFirstFrame"]<=k<=clock["recordCommitWitnessFrame"]):
                 from backend.cinema.complete_workflow_lens import record_input_shot

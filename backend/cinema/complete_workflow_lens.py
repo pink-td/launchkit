@@ -732,3 +732,74 @@ def signoff(plan,u,product):
     ink=tuple(round(.18*v+190) for v in plan['palette'][2])
     ImageDraw.Draw(base).text((SIZE[0]//2,SIZE[1]//2),title,font=_font(64),fill=ink,anchor='mm')
     return base,dict(kind=SIGNOFF_KIND,qualifiedForDecode=False,holdSec=SIGNOFF_SEC,layers=[])
+
+
+
+def sidebar_capture_points(step, clip, read_frame):
+    """Authorize optional editorial cuts only from exact explicit same-take frames."""
+    try:
+        a=step["actions"]; proof=step["proof"]; rw=step["nativeSaveReadback"]
+        bind=rw.get("cameraFrames")
+        if not bind:return None # cached older original has no allowed cut
+        t=clip["seconds"]; tags=clip["frameSources"]; pos=clip["times"]
+        start,end=step["beginFrameIndex"],step["resultFrameIndex"]
+        parts=("beforeSave","saved","reopened")
+        if (step["resultKind"]!="native-note-sidebar" or rw.get("sameEntry") is not True or
+            rw.get("sameBrowserContext") is not True or proof.get("independentReplays")!=2 or
+            proof.get("separateReopenWitnesses")!=2 or proof.get("negativeHoverFocusDidNotProduceResult") is not True or
+            proof.get("separateLiveReplayMatchedContinuousTake") is not True or
+            set(bind)!=set(parts) or len(a)!=4 or
+            [x["op"] for x in a]!=["fill","fill","local_note_sidebar_create","local_note_sidebar_readback"] or
+            [x["setupOnly"] for x in a]!=[True,True,True,False] or
+            not 0<=start<end<len(t)==len(tags)==len(pos) or
+            len(t)>135 or pos[end]<=pos[start]):
+            return None
+        def rate(seconds):return (seconds-t[start])/(t[end]-t[start])
+        def norm(k):return (pos[k]-pos[start])/(pos[end]-pos[start])
+        actual=[x["atSec"] for x in a]
+        stable=step["firstResultSec"]
+        reopen=rw["reopenAtSec"]
+        pre,saved,back=(bind[k]["index"] for k in parts)
+        if not all(type(k) is int for k in (pre,saved,back)) or not start<pre<saved<back<end:return None
+        if not (t[start]<actual[0]<actual[1]<t[pre]<actual[2]<t[saved]<reopen<t[back]<actual[3]<stable<=t[end]):
+            return None
+        if any(not math.isfinite(v) for v in (*actual,stable,reopen,*t,*pos)) or any(x>=y for x,y in zip(t,t[1:])):
+            return None
+        # Chronology and explicit screenshot hashes must both match the same
+        # continuous ZIP. Do not derive a reload witness from nearby CDP pixels.
+        from hashlib import sha256
+        for k,i in zip(parts,(pre,saved,back)):
+            e=bind[k]
+            if (set(e)!={"index","sec","sha256"} or tags[i]!="screenshot" or e["sec"]!=t[i] or
+                not re.fullmatch(r"[0-9a-f]{64}",e["sha256"]) or sha256(read_frame(i)).hexdigest()!=e["sha256"]):
+                return None
+        movement=[i for i in range(pre+1,saved+1) if actual[2]<t[i]<=t[saved]]
+        after=[i for i in range(back+1,end+1) if actual[3]<t[i]<stable]
+        verified=[i for i in range(back+1,end+1) if t[i]==stable and tags[i]=="screenshot"]
+        if not movement or not after or len(verified)!=1:return None
+        settle=verified[0]
+        controls=[_safe_roi(x["nativeControlROI"]) for x in a]
+        if not all(controls):return None
+        return dict(schema="same-take-note-sidebar-camera/v1",
+                    positions=[norm(i) for i in (pre,saved,back,settle)],
+                    indices=[pre,saved,back,settle], actionPositions=[rate(x) for x in actual],
+                    afterSave=norm(movement[0]),afterClick=norm(after[0]), controls=[list(roi) for roi in controls])
+    except (KeyError,TypeError,IndexError,ValueError,ZeroDivisionError,OSError,OverflowError):
+        return None
+
+
+def sidebar_action(clip,row,plan,position,*,expected=None):
+    """One intact native workspace; no zoom can lose bottom Save or sidebar."""
+    q=row.get("noteSidebarCamera")
+    if (not q or q!=clip.row.get("noteSidebarCamera") or not _compatible(row,clip) or
+        row.get("actions")!=clip.row.get("actions") or plan.get("sourceSize") is None):
+        raise ValueError("Unbound original save/reopen/select camera")
+    im,index=clip.get(position)
+    if im.size!=plan["sourceSize"] or expected is not None and index!=expected:
+        raise ValueError("Sidebar action lost its exact original screenshot")
+    crop,rect=_opening_placement(im.size,None,0)
+    x,y,w,h=rect
+    out=_opening_ground(plan["openingPalette"]).copy()
+    out.paste(_view(im,crop,rect),(x,y))
+    sw,sh=im.size
+    return out,(position,(-x*sw/w,-y*sh/h,SIZE[0]*sw/w,SIZE[1]*sh/h))

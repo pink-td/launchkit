@@ -351,3 +351,112 @@ class EntranceCamera(unittest.TestCase):
                              (list(pair[0][0]),list(pair[0][1])))
             self.assertEqual((after['sourceCrop'],after['targetRect']),
                              (list(pair[1][0]),list(pair[1][1])))
+
+
+
+class NoteSidebarCamera(unittest.TestCase):
+    def fixture(self):
+        import hashlib
+        sec=[0,.3,.67,1.04,1.30,1.50,1.75,1.99,2.17,2.51,2.67,2.76,2.94,3.21]
+        source={i:(str(i)*90).encode() for i in range(len(sec))}
+        hashes={k:dict(index=i,sec=sec[i],sha256=hashlib.sha256(source[i]).hexdigest())
+                for k,i in (("beforeSave",4),("saved",6),("reopened",9))}
+        clip=dict(seconds=sec,times=[v/sec[-1] for v in sec],
+                  frameSources=["cdp" if i in (1,3,5,7,8,10,11) else "screenshot" for i in range(len(sec))])
+        a=[dict(op=op,setupOnly=i<3,atSec=t,nativeControlROI=b) for i,(op,t,b) in enumerate((
+            ("fill",.2,[.51,.18,.44,.05]),("fill",.91,[.58,.43,.48,.48]),
+            ("local_note_sidebar_create",1.42,[.57,.94,.55,.045]),
+            ("local_note_sidebar_readback",2.59,[.09,.26,.16,.08])))]
+        step=dict(resultKind="native-note-sidebar",beginFrameIndex=0,resultFrameIndex=13,firstResultSec=sec[12],
+                  actions=a,proof=dict(independentReplays=2,separateReopenWitnesses=2,
+                      negativeHoverFocusDidNotProduceResult=True,separateLiveReplayMatchedContinuousTake=True),
+                  nativeSaveReadback=dict(reopenAtSec=1.91,sameEntry=True,sameBrowserContext=True,cameraFrames=hashes))
+        return step,clip,source
+
+    def test_exact_and_older_or_misplaced_sources(self):
+        step,c,source=self.fixture()
+        read=lambda i:source[i]
+        got=lens.sidebar_capture_points(step,c,read)
+        self.assertEqual(got["indices"],[4,6,9,12])
+        # The production campaign ROI validator takes JSON-list-shaped regions.
+        from backend.product_campaign import safe_roi
+        self.assertTrue(all(safe_roi(region) for region in got["controls"]))
+        for invalid in (
+            lambda x:x["nativeSaveReadback"].pop("cameraFrames"),
+            lambda x:x["nativeSaveReadback"]["cameraFrames"]["saved"].update(index=8),
+            lambda x:x["nativeSaveReadback"]["cameraFrames"]["reopened"].update(sec=2.55),
+            lambda x:x["proof"].update(separateReopenWitnesses=1),
+            lambda x:x["nativeSaveReadback"].update(reopenAtSec=1.66),
+            lambda x:x["actions"][3].update(op="click"),
+        ):
+            s=deepcopy(step);invalid(s)
+            self.assertIsNone(lens.sidebar_capture_points(s,c,read))
+        self.assertIsNone(lens.sidebar_capture_points(step,c,lambda i:source[0] if i==9 else source[i]))
+
+    def test_clock_cuts_only_between_bound_bookmarks_and_keeps_operations(self):
+        import bisect
+        from backend.cinema import action_clock as clock
+        step,c,source=self.fixture()
+        q=lens.sidebar_capture_points(step,c,source.__getitem__)
+        row=dict(noteSidebarCamera=q,sourceClock=dict(act=.80,settle=.91,recordedSeconds=3.21))
+        mark=clock.markers(row,dict(frames=357,start=1.1,visibleStoryPacing="native-note-sidebar-readback"),100)
+        chosen=[bisect.bisect_right(c["times"],clock.position(mark,k)+1e-8)-1 for k in range(357)]
+        self.assertEqual(chosen,sorted(chosen))
+        self.assertEqual([chosen[k] for k in mark["sidebarProofFrames"].values()],q["indices"])
+        self.assertEqual(chosen[197:199],[6,9])
+        self.assertNotIn(7,chosen);self.assertNotIn(8,chosen)
+        self.assertIn(5,chosen);self.assertIn(11,chosen)
+        self.assertAlmostEqual(clock.position(mark,151),q["actionPositions"][2])
+        self.assertAlmostEqual(clock.position(mark,278),q["actionPositions"][3])
+        self.assertGreaterEqual(chosen.count(6),30)
+        self.assertGreaterEqual(chosen.count(9),60)
+        old=clock.markers(dict(sourceClock=row["sourceClock"]),dict(frames=230,start=1.1,
+            visibleStoryPacing="single-complete-native-workflow"),100)
+        self.assertNotIn("sidebarKnots",old)
+
+    def test_editor_uses_new_clock_only_for_proved_silent_camera(self):
+        from backend.cinema.reel_render import _native_decode_windows,edit
+        step,c,src=self.fixture()
+        q=lens.sidebar_capture_points(step,c,src.__getitem__)
+        j=dict(nativeProduction=True,completeWorkflow=True,request={"repo":"fixtures/notes"},
+               finalPlan={"bpm":100})
+        r=dict(op="local_note_sidebar_readback",resultKind="native-note-sidebar",purpose="Original note",
+               noteSidebarCamera=q,sourceClock=dict(act=.80,settle=.91,recordedSeconds=3.21),
+               actions=step["actions"],surface={"kind":"native-note-sidebar"})
+        seq=edit(j,{},[r],video_only=True)[0]
+        self.assertEqual([s["frames"] for s in seq],[33,357,61])
+        self.assertIn("sidebarKnots",seq[1]["actionClock"])
+        from backend.cinema.action_clock import position
+        from bisect import bisect_right
+        mark=seq[1]["actionClock"]
+        windows=_native_decode_windows(seq[1])
+        self.assertEqual(windows,(335,352))
+        self.assertTrue(all(bisect_right(c["times"],position(mark,k)+1e-8)-1>=q["indices"][3] for k in windows))
+        self.assertTrue(all(k not in mark["sidebarProofFrames"].values() for k in windows))
+        with self.assertRaises(ValueError):
+            _native_decode_windows(dict(seq[1],frames=352))
+        legacy=edit(j,{},[dict(r,noteSidebarCamera=None)],video_only=True)[0]
+        self.assertNotIn("sidebarKnots",legacy[1]["actionClock"])
+        self.assertEqual(_native_decode_windows(legacy[1]),tuple(round(legacy[1]["frames"]*f) for f in (.78,.94)))
+        other=edit(j,{},[r],video_only=False)[0]
+        self.assertNotIn("sidebarKnots",other[1]["actionClock"])
+
+    def test_camera_uses_one_intact_source_not_pasted_notice(self):
+        from PIL import Image
+        step,c,source=self.fixture()
+        q=lens.sidebar_capture_points(step,c,source.__getitem__)
+        row=dict(proved=True,mediaSource="native_capture",file="take00.clip",hash="c"*64,
+                 sourceFrames=[0,13],resultROI=[.4,.31,.45,.02],noteSidebarCamera=q,actions=step["actions"])
+        class Native:
+            def __init__(self):
+                self.row=row
+                self.saved=Image.new("RGB",(1600,1000),"#304050")
+                ImageDraw.Draw(self.saved).rectangle((50,880,1560,980),fill="#4caafa")
+            def get(self,u):return self.saved,6
+        clip=Native();scene=dict(sourceSize=clip.saved.size,openingPalette=((22,31,44),(12,14,17),(30,40,50)))
+        photo,_=lens.sidebar_action(clip,row,scene,q["positions"][1],expected=6)
+        crop,rect=lens._opening_placement(clip.saved.size,None,0)
+        x,y,w,h=rect
+        self.assertIsNone(ImageChops.difference(photo.crop((x,y,x+w,y+h)),_view(clip.saved,crop,rect)).getbbox())
+        with self.assertRaises(ValueError):
+            lens.sidebar_action(clip,row,scene,q["positions"][1],expected=9)

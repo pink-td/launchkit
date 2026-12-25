@@ -1510,6 +1510,17 @@ def emit(out, steps, native, report):
                                           "inventoryRetainedPair" if (m.get("surface") or {}).get("kind")=="inventory" else "retainedPair",[])),
                         "separateLiveReplayMatchedContinuousTake":True, "separateCounterfactualProbes":sum(bool(v) for v in m.get("alternatePair",[])) if (m.get("surface") or {}).get("kind")=="native-field" else 0},
         })
+        if len(steps)==1 and a.get("noteSidebarRetained") and a.get("noteSidebarSaveFrames") and a.get("noteSidebarRetainedFrames"):
+            sb=a["noteSidebarSaveFrames"]
+            read=a["noteSidebarRetainedFrames"][0]
+            save=a["actions"][-2]["at"]
+            before_save=next((f for f in reversed(sb) if a["actions"][1]["at"]<f[0]<save),None)
+            if before_save and save<sb[-1][0]<a["reopenAt"]<read[0]<primary_action:
+                points={"beforeSave":before_save,"saved":sb[-1],"reopened":read}
+                if all(t in explicit and explicit[t][1]==data for t,data in points.values()):
+                    report["steps"][-1]["nativeSaveReadback"]["cameraFrames"]={
+                        k:dict(index=lookup[t],sec=sec(t),sha256=hashlib.sha256(data).hexdigest())
+                        for k,(t,data) in points.items()}
     report.update(sameSession=True)
     last = report["steps"][-1]
     last_buf = steps[-1]["actual"]["frames"][-1][1]

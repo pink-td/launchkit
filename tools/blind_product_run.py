@@ -284,6 +284,7 @@ def run_home_once(*, out, registered, freeze, url, repo, slot, http, click, veri
         row.update(id=did,status='running')
         save()
         deadline=time.monotonic()+timeout
+        terminal_seen=False
         while time.monotonic()<deadline:
             try:
                 doc=http.json('/diagnosis/'+did+'/receipt.json')
@@ -300,10 +301,21 @@ def run_home_once(*, out, registered, freeze, url, repo, slot, http, click, veri
                 row['stages'].append(stage)
                 save()
             if doc.get('status') not in ('queued','working','running'):
-                break
+                terminal_seen=True
+                # The receipt can be written before the job releases the home
+                # page, for example while trying licensed fallback materials.
+                # Finish only at the same boundary the real user can see.
+                live=http.json('/api/launch/'+did)
+                current=live.get('current') if isinstance(live,dict) else None
+                if (not isinstance(current,dict) or current.get('id')!=did or
+                        type(live.get('busy')) is not bool):
+                    raise HomeBlocked('home_job_status_does_not_match_reserved_case')
+                if (not live['busy'] and current.get('status')==doc.get('status') and
+                        current.get('stage')==stage and current.get('reason')==doc.get('reason')):
+                    break
             pause(1)
         else:
-            row.update(status='timed_out',reason='receipt_kept_after_test_deadline')
+            row.update(status='timed_out',reason='home_job_not_finished_at_deadline' if terminal_seen else 'receipt_kept_after_test_deadline')
             return row
         if build_identity(http.json('/api/launch/build'),freeze,instance)!=identity:
             raise HomeBlocked('workbench_restarted_during_case')

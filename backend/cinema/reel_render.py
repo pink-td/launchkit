@@ -163,7 +163,10 @@ def edit(j,intent,rows,*,video_only=False):
         sequential=max(7.56,min(17.,raw*.85+3.+min(4,settings)*.6))
         from backend.cinema.complete_workflow_lens import full_state,record_input_binding
         record=record_input_binding(rows[0]) if video_only else None
-        if record:
+        if video_only and rows[0].get("noteSidebarCamera") and not j.get("filmDirection"):
+            chosen_timing=("native-note-sidebar-readback",[round(1.1*FPS),357,round(2.03*FPS)])
+            seg[-1]["nativeHoldFrames"]=round(1.85*FPS)
+        elif record:
             # Spend the removed opening/ending hold on the proved title and save.
             chosen_timing=('single-complete-native-workflow',[round(1.07*FPS),round(9.56*FPS),round(4.40*FPS)])
             seg[1]['originalRecordInput']=record
@@ -204,6 +207,18 @@ def edit(j,intent,rows,*,video_only=False):
                 if first is None:raise ValueError("Linked original result has no readable first-frame and hold coverage")
                 s["firstVerifiedEncodedFrame"]=first
     return seg, sig, opener, ending, theme
+
+def _native_decode_windows(segment):
+    """Ordinary result witnesses are mandatory even with exact sidebar anchors."""
+    mark=segment.get("actionClock") or {}
+    if mark.get("sidebarProofFrames"):
+        reveal,locked=mark["revealFrame"],mark["lockedFrame"]
+        first,second=reveal+3,locked
+        if not 0<reveal<first<second<segment["frames"]:
+            raise ValueError("Sidebar action has no two stable result decode windows")
+        return first,second
+    return round(segment["frames"]*.78),round(segment["frames"]*.94)
+
 
 def _encoder_args(ffmpeg,work,duration,*,video_only):
     cmd=[ffmpeg,'-hide_banner','-loglevel','error','-nostdin','-y','-f','rawvideo','-pix_fmt','rgb24','-video_size',f'{W}x{H}','-framerate',str(FPS),'-i','pipe:0']
@@ -378,9 +393,23 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                         raise ValueError("The edited reveal shows an earlier than verified original frame")
                     q["verificationRole"]=slot+"-"+role
                     native_checks.append(q)
-        if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in (round(s['frames']*.78),round(s['frames']*.94)):
+        sb=(s.get("actionClock") or {}).get("sidebarProofFrames") or {}
+        if sb and k in (sb["beforeSave"],sb["saved"],sb["reopened"],sb["result"]):
             from backend.cinema.frame_check import capture_reference
-            native_checks.append(capture_reference(work,clips[s["row"]],director.last_map,rows[s["row"]],frame_count,num))
+            q=current["noteSidebarCamera"]
+            saved=next(w["roi"] for w in current["singleNativeWitnesses"] if w["role"]=="saved-sidebar-title")
+            role,area=next((role,area) for role,area in zip(sb,(q["controls"][2],saved,saved,current["resultROI"]))
+                           if k==sb[role])
+            ref=current if role=="result" else dict(current,resultROI=area,after="",resultKind="native-sidebar-"+role,resultIsLiteralText=False)
+            shot=capture_reference(work,clips[s["row"]],director.last_map,ref,frame_count,num,require_intact=True)
+            if shot["sourceIndex"]!=q["indices"][list(sb).index(role)]:raise ValueError("Sidebar camera showed the wrong original frame")
+            shot["verificationRole"]="note-sidebar-exact-"+role;native_checks.append(shot)
+        if s['role'] not in ('hook','end') and rows[s['row']].get('resultROI') and k in _native_decode_windows(s):
+            from backend.cinema.frame_check import capture_reference
+            ordinary=capture_reference(work,clips[s["row"]],director.last_map,current,frame_count,num,require_intact=bool(sb))
+            if sb and ordinary["sourceIndex"]<current["noteSidebarCamera"]["indices"][3]:
+                raise ValueError("Sidebar ordinary result witness preceded the first verified original")
+            native_checks.append(ordinary)
             if director.readout_design:
                 i=s["row"]
                 label=director.readout_design["labelROIs"][i]
@@ -690,4 +719,4 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     sheet.save(work/'contact.jpg',quality=88)
     linked=[dict(row=s["row"],firstFrame=round(s["start"]*FPS)+s["firstVerifiedEncodedFrame"])
             for s in segments if "firstVerifiedEncodedFrame" in s]
-    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,linkedNativeEvidence=linked,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='none; video only' if video_only else audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioMode='video-only' if video_only else 'approved-existing-audio' if audio_edit else 'legacy-score',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])
+    return dict(duration=duration,fps=FPS,width=W,height=H,nativeDecodedChecks=decoded,linkedNativeEvidence=linked,director=director.evidence(),sourceKind='same-session recorded application' if j.get('nativeProduction') else 'previously screened raw browser frames',scoreCues=score['events'],editorialCues='punctuation rings at recorded points; no recreated UI',soundtrack=soundtrack,audio='none; video only' if video_only else audio_edit['strategy'] if audio_edit else 'locally synthesized score, no borrowed sample audio',audioMode='video-only' if video_only else 'approved-existing-audio' if audio_edit else 'legacy-score',audioEdit=audio_edit,segments=[dict(role=s['role'],start=s['start'],end=s['end'],take=rows[s['row']]['id'],clipSha256=rows[s['row']]['hash'],op=rows[s['row']]['op'],editorialIntent=s['text'],pacingBasis=s.get('visibleStoryPacing','archival fixed style'),actionClock=s.get('actionClock'),mediaSource=rows[s['row']].get('mediaSource','native_capture'),resultHold=round(s['nativeHoldFrames']/FPS,3) if s.get('nativeHoldFrames') else round(s['end']-s['actionClock']['resultSec'],3) if (s.get('actionClock') or {}).get('sidebarKnots') else round(s['end']-s['actionClock']['lockedSec'],3) if s.get('actionClock') and launch else round((s['end']-s['start'])*.36,3) if s['role']=='result' else 0,uniqueSourceFrames=len(set(rows[s['row']]['times']))) for s in segments])

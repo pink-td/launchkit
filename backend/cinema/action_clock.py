@@ -41,6 +41,26 @@ def markers(row,segment,bpm,fps=30):
         return dict(actionFrame=action,revealFrame=reveal,lockedFrame=locked,actionSource=x,firstStableSource=y,
                     actionSec=round(start+action/fps,6),resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
                     realTimeStartFrame=lead,realTimeFrameCount=moving,role='automated practice captured at recorded speed',fps=fps)
+    if segment.get("visibleStoryPacing")=="native-note-sidebar-readback":
+        q=row["noteSidebarCamera"]
+        pre,saved,back,settle=q["positions"]
+        f1,f2,save,choose=q["actionPositions"]
+        if (fps!=30 or frames!=357 or q.get("schema")!="same-take-note-sidebar-camera/v1" or
+            not 0<f1<f2<pre<save<q["afterSave"]<=saved<back<choose<q["afterClick"]<settle<=1):
+            raise ValueError("Note sidebar camera positions are not grounded")
+        # Source time only advances, except for the one explicit edit across
+        # the real browser reload. Both ends of that cut are authentic stills.
+        knots=[(0,0.),(24,f1),(81,f2),(127,pre),(147,pre),
+               (151,save),(157,q["afterSave"]),(165,saved),(197,saved),
+               (198,back),(263,back),(278,choose),(287,q["afterClick"]),
+               (332,settle),(352,1.),(356,1.)]
+        clock=dict(actionFrame=278,revealFrame=332,lockedFrame=352,actionSource=choose,
+                   firstStableSource=settle,actionSec=round(start+278/fps,6),
+                   resultSec=round(start+332/fps,6),lockedSec=round(start+352/fps,6),
+                   role="whole original workspace from saved item to reopened note",fps=fps,
+                   sidebarKnots=knots,sidebarProofFrames={"beforeSave":140,"saved":181,"reopened":232,"result":332},
+                   sidebarSaveSec=round(start+151/fps,6),sidebarReopenedSec=round(start+198/fps,6))
+        return clock
     if segment.get('visibleStoryPacing')=='single-complete-native-workflow':
         span=float(ref['recordedSeconds'])
         if not math.isfinite(span) or not .6<=span<=30:raise ValueError('Invalid measured complete workflow time')
@@ -114,6 +134,12 @@ def markers(row,segment,bpm,fps=30):
     return clock
 
 def position(mark,k):
+    if "sidebarKnots" in mark:
+        knots=mark["sidebarKnots"]
+        if k<=knots[0][0]:return knots[0][1]
+        for (lo,a),(hi,b) in zip(knots,knots[1:]):
+            if k<=hi:return a+(b-a)*(k-lo)/(hi-lo)
+        return knots[-1][1]
     if 'realTimeStartFrame' in mark:
         return clamp((k-mark['realTimeStartFrame'])/mark['realTimeFrameCount'],0.,1.)
     t=mark['actionFrame'];r=mark['revealFrame'];end=mark['lockedFrame'];a=mark['actionSource'];b=mark['firstStableSource']

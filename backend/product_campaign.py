@@ -168,6 +168,22 @@ def prepare(did):
                  control=control,effect=s['resultROI'],resultROI=s['resultROI'],point=control[:2],resultKind=s.get('resultKind','native-text'),resultIsLiteralText=s.get('resultIsLiteralText',True),
                  after=visible,before=prepared[-1]['after'] if prepared else '',change=visible,purpose=cue+' → '+visible,
                  surface=component,linkage=s.get('linkage'),pixels=int(s['pixels']),sourceRange=[raw['times'][idx],raw['times'][fr]],sourceFrames=[idx,fr],firstVerifiedSourceFrame=first_verified,sourceClock=clock,actions=a,proved=True)
+        if existing and existing.get("kind")=="native-note-sidebar" and (s.get("nativeSaveReadback") or {}).get("cameraFrames"):
+            from backend.cinema.complete_workflow_lens import sidebar_capture_points
+            with zipfile.ZipFile(E.secure(nar,raw["file"])) as original:
+                def frame_at(k):
+                    member=original.getinfo(f"{k}.jpg")
+                    if not 80<=member.file_size<=3_500_000:raise ValueError("Invalid sidebar camera frame")
+                    return original.read(member)
+                points=sidebar_capture_points(s,info,frame_at)
+            # This path always retains the full 1600x1000 work area. If
+            # a required patch would be too small at that fit, keep the
+            # previously verified camera rather than shrink readable proof.
+            saved_title=next((w["roi"] for w in existing.get("terminalWitnesses",[])
+                              if w.get("role")=="saved-sidebar-title"),None)
+            if points and all(safe_roi(r) and r[2]*1587>=24.5 and r[3]*992>=14.5
+                              for r in (saved_title,row["resultROI"],points["controls"][2])):
+                row["noteSidebarCamera"]=points
         if existing and existing.get('viewKind') in ('single-native-action','edit-to-read-only-preview','retained-record-creation','paired-native-csv-comparison','local-saved-document-readback','same-session-calculation-history'):
             from backend.cinema.comparison_lens import _union_roi
             extras=[{k:w[k] for k in ('role','roi','literalText','value')}

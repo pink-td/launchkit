@@ -694,6 +694,8 @@ def qualify(step, clip):
          (a["op"], a["probe"], a["atSec"], a["nativeControlROI"]) for a in actions],
         step["proof"]["controlFrame"], step["proof"]["replayFrame"],
     ]
+    if sidebar and readback.get("cameraFrames") is not None:
+        data.append(readback["cameraFrames"])
     try:
         encoded = json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError):

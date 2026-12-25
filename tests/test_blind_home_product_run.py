@@ -36,6 +36,8 @@ class Stub:
             return self.build
         if path=='/diagnosis/'+DID+'/receipt.json':
             return self.doc
+        if path=='/api/launch/'+DID:
+            return dict(current=self.doc,busy=False)
         if path=='/review-media/'+RID+'/review.json':
             return self.meta
         raise AssertionError(path)
@@ -96,6 +98,38 @@ class HomeLedger(unittest.TestCase):
                 self.assertFalse(result['technicalPass'])
                 self.assertEqual(self.clicks,clicks)
                 self.assertEqual(json.loads(self.out.read_text()),result)
+
+    def test_terminal_receipt_is_not_final_while_home_reports_same_job_busy(self):
+        class Deferred(Stub):
+            polls=0
+            def json(self,path):
+                if path=='/api/launch/'+DID:
+                    self.polls+=1
+                    if self.polls==1:
+                        view=dict(self.doc)
+                        self.doc.update(status='failed',reason='confirmed_worker_outcome',stage='editor')
+                        return dict(current=view,busy=True)
+                    if self.polls==2:
+                        return dict(current=dict(self.doc,stage='build'),busy=False)
+                return super().json(path)
+        stub=Deferred()
+        row=self.go(stub)
+        self.assertEqual(stub.polls,3)
+        self.assertEqual(self.clicks,1)
+        self.assertEqual(row['reason'],'confirmed_worker_outcome')
+        self.assertEqual(row['stages'],['delivery','editor'])
+        self.assertFalse(row['technicalPass'])
+
+    def test_home_status_cannot_belong_to_another_job(self):
+        class Other(Stub):
+            def json(self,path):
+                if path=='/api/launch/'+DID:
+                    return dict(current=dict(self.doc,id='diag-'+'f'*18),busy=False)
+                return super().json(path)
+        row=self.go(Other())
+        self.assertEqual(row['reason'],'home_job_status_does_not_match_reserved_case')
+        self.assertFalse(row['technicalPass'])
+        self.assertEqual(self.clicks,1)
 
     def test_root_registration_and_independent_base(self):
         self.assertEqual(run.root_link(URL),REPO)
