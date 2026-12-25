@@ -224,13 +224,21 @@ def _identity(data):
 
 
 def observe(page):
-    now = _url(page)
+    # Optional chart discovery must not reject another native workspace.
+    # Actual series operations still require the exact original no-fragment URL.
+    now = page.url
+    if not _match(_URL,now):
+        return []
     raw = page.evaluate(DOM_JS, {"url": now})
     return [raw["chart"]] if _identity(raw) and page.url == now else []
 
 
 def candidate_rows(page):
-    now = _url(page)
+    # Optional chart discovery must not reject another native workspace.
+    # Actual series operations still require the exact original no-fragment URL.
+    now = page.url
+    if not _match(_URL,now):
+        return []
     raw = page.evaluate(DOM_JS, {"url": now})
     keys = _identity(raw)
     if not keys or page.url != now:

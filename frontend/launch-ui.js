@@ -75,6 +75,8 @@
       return ["非实拍资料片","使用有明确授权的项目资料；没有验证真实产品操作，不计为自动出片。","/diagnosis/"+row.id+"/documentary/film.mp4"];
     if (editorial.status === "material" && editorial.diagnosis === row.id)
       return ["保留了项目资料","只获得了授权图片，没有实拍视频。"];
+    if (row.reason === "project_requires_isolated_service" || row.reason === "server_rendering_required_for_routed_template")
+      return ["这个项目需要启动后端","已下载源码，但本次没有安全启动原项目后端，所以没有录制成片。"];
     if (typeof row.status === "string" && row.status.startsWith("fixture_"))
       return ["仅用于测试","这是自制测试样例，不是陌生仓库的交付片。"];
     if (row.reason === "native_comparison_completed_but_application_reported_error")

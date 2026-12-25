@@ -3,6 +3,7 @@
 A deployment declaration is not a deployable page. Inventory is read only,
 bounded, and never interprets project commands, expands Compose, or runs CI.
 """
+import ast
 from html.parser import HTMLParser
 import json
 import posixpath
@@ -91,8 +92,54 @@ def _read(snapshot,path,n):
     return snapshot.peek(path,n).decode('utf-8-sig','replace')
 
 
+def _routed_templates(snapshot,paths):
+    """Read literal route-to-template declarations, never import the project."""
+    bound={}
+    tested=0
+    for path in paths:
+        parts=path.split('/')
+        if (len(parts)>3 or parts[-1] not in ('app.py','main.py','server.py','routes.py','views.py','wsgi.py') or
+                any(x.lower() in SOFT or HARD.match(x) for x in parts[:-1]) or snapshot.files[path].file_size>64000):
+            continue
+        tested+=1
+        if tested>12:break
+        try:
+            tree=ast.parse(snapshot.peek(path,64000).decode('utf-8-sig'))
+        except (OSError,ValueError,SyntaxError,RecursionError):
+            continue
+        # A route plus the framework's exact imported rendering function
+        # binds a file through author code. A filename or braces alone don't.
+        imported={x.asname or x.name for node in tree.body
+                  if isinstance(node,ast.ImportFrom) and node.module=='flask' and node.level==0
+                  for x in node.names if x.name=='render_template'}
+        if not imported:
+            continue
+        base=posixpath.join(path.rpartition('/')[0],'templates')
+        for node in tree.body[:100]:
+            if not isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):continue
+            if not any(isinstance(d,ast.Call) and isinstance(d.func,ast.Attribute) and
+                       d.func.attr in ('route','get','post') and d.args and
+                       isinstance(d.args[0],ast.Constant) and isinstance(d.args[0].value,str) and
+                       d.args[0].value.startswith('/') for d in node.decorator_list):
+                continue
+            for response in node.body[:80]:
+                v=response.value if isinstance(response,ast.Return) else None
+                if (not isinstance(v,ast.Call) or not isinstance(v.func,ast.Name) or
+                        v.func.id not in imported or not v.args or not isinstance(v.args[0],ast.Constant)):
+                    continue
+                name=v.args[0].value
+                if (not isinstance(name,str) or re.fullmatch(r'(?:[A-Za-z0-9_-]{1,50}/){0,4}[A-Za-z0-9_.-]{1,100}\.html',name) is None):
+                    continue
+                template=posixpath.join(base,name)
+                if template in snapshot.files:
+                    bound.setdefault(template,path)
+                if len(bound)>=32:return bound
+    return bound
+
+
 def scan(snapshot):
     paths=sorted(snapshot.files,key=lambda p:(p.count('/'),len(p),p.casefold()))
+    routed=_routed_templates(snapshot,paths)
     declares=[];docs=set();scopes={};candidate_paths=[]
     for path in paths:
         bits=path.split('/');name=bits[-1]
@@ -178,6 +225,9 @@ def scan(snapshot):
             reason='legal_reference_is_not_product_entry'
         elif TEST_MARKUP.search(html[:16384]) and ('selenium-ide' in folders or re.search(r'(?i)profile=[\u0027\u0022][^\u0027\u0022]*openqa[.]org',html[:16384])):
             reason='test_recording_not_product_entry'
+        elif path in routed and (parser.weak or parser.strong):
+            kind='declared-server-template'
+            reason='server_rendering_required_for_routed_template'
         elif parser.strong or (parser.weak>=2 and not parser.script and 'server-indicator' in f):
             reason='unrendered_template_not_product_entry'
         elif BUNDLE_MARK.search(html) and 'declared-build' in f:
@@ -190,7 +240,7 @@ def scan(snapshot):
     return {'schema':'studio/entry-triage/v1','scanned':len(rows),'declaredRoutes':declares,
             'automatic':sum(r['allow']=='automatic' for r in rows),
             'requiresLockedBuild':any({'declared-build','dependency-lock'}<=x for x in scopes.values()),
-            'declaresService':any('compose' in x for x in scopes.values()),
+            'declaresService':any(row['kind']=='declared-server-template' for row in rows) or any('compose' in x for x in scopes.values()),
             'rows':[{k:v for k,v in r.items() if k!='order'} for r in rows]}
 
 

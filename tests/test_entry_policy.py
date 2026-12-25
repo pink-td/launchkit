@@ -35,6 +35,36 @@ class EntryPolicyTest(unittest.TestCase):
         self.assertEqual(r["public/terms-of-service.html"]["allow"],"blocked")
 
 
+    def test_routed_template_is_not_a_running_frontend_even_with_inline_javascript(self):
+        service = ("from flask import Flask, render_template as render\n"
+                   "app = Flask(__name__)\n"
+                   "@app.get('/<key>')\n"
+                   "def one(key):\n    return render('note.html', key=key)\n")
+        template = "<title>{{ key }}</title><textarea>{{ content }}</textarea><script>void 1</script>"
+        instance=scan(inventory({'app.py':service,'templates/note.html':template}))
+        self.assertTrue(instance['declaresService'])
+        self.assertEqual(instance['automatic'],0)
+        self.assertEqual(instance['rows'][0]['reason'],'server_rendering_required_for_routed_template')
+        with_static=scan(inventory({'src/app.py':service,'src/templates/note.html':template,
+                                    'dist/index.html':'<button>Start the static app</button>'}))
+        self.assertEqual(with_static['automatic'],1)
+        self.assertEqual(with_static['rows'][0]['path'],'dist/index.html')
+
+    def test_one_hint_alone_cannot_mislabel_an_original_static_app(self):
+        fake="<h1>{{ preview }}</h1><script>void 1</script>"
+        for source in ("# from flask import render_template\n"
+                       "def page():\n    return render_template('index.html')",
+                       "from flask import render_template\n"
+                       "def page():\n    return render_template('index.html')",
+                       "from flask import render_template\n"
+                       "@app.route('/')\ndef page():\n    return render_template(path)",
+                       "from flask import render_template\n"
+                       "@app.route('/')\ndef page():\n    return render_template('separate.html')"):
+            f=inventory({'app.py':source,'templates/index.html':fake})
+            self.assertFalse(scan(f)['declaresService'])
+            self.assertEqual(scan(f)['automatic'],1)
+        self.assertEqual(scan(inventory({'index.html':fake}))['automatic'],1)
+
     def test_public_asset_localized_reference_is_not_a_product_start(self):
         records={
             "index.html":"<title>Workspace</title><script src='./app.js'></script>",

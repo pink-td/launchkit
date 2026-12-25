@@ -293,14 +293,16 @@ class Snapshot:
         h=ScriptRefs()
         h.feed(page.decode("utf8",errors="replace"))
         if len(h.refs)>60:return "too_many_script_references"
-        if (entry not in self.build_receipts and len(page)<=256*1024 and b"data-website-id" in page and
-                any(uri.startswith("https://analytics.") for uri in h.refs)):
+        if (entry not in self.build_receipts and len(page)<=256*1024 and (
+                b"data-website-id" in page and any(uri.startswith("https://analytics.") for uri in h.refs) or
+                b"google-adsense-account" in page and any(
+                    uri.startswith("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=") for uri in h.refs))):
             from tools.optional_telemetry import project as without_metrics_telemetry
             optional=without_metrics_telemetry(entry,page,self.raw)
             if optional is not None:
                 rendered,notice=optional["html"],optional["receipt"]
                 if (type(rendered) is not bytes or not 0<len(rendered)<len(page) or
-                        notice.get("entry")!=entry or notice.get("mode")!="omits-declared-telemetry" or
+                        notice.get("entry")!=entry or notice.get("mode") not in ("omits-declared-telemetry","omits-independent-advertising") or
                         notice.get("projectionCount")!=1 or
                         notice.get("sourceSha256")!=hashlib.sha256(page).hexdigest() or
                         notice.get("outputSha256")!=hashlib.sha256(rendered).hexdigest() or

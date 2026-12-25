@@ -79,3 +79,45 @@ class OptionalTelemetry(TestCase):
             reader.reset_mock()
             self.assertIsNone(project('index.html',html(TAG.replace('analytics.example.net',host)),reader))
             reader.assert_not_called()
+
+
+AD_ID='ca-pub-1234567890123456'
+AD_URL='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client='+AD_ID
+AD_META='<meta name="google-adsense-account" content="'+AD_ID+'">'
+AD_TAG='<script async src="'+AD_URL+'" crossorigin="anonymous"></script>'
+AD_FONTS="<style>\n@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap');\nbody{font-family: Inter,sans-serif}</style>"
+AD_ICON="""<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle r='4'/></svg>">"""
+AD_BODY="""<main><button>Generate</button>
+<a href="https://example.net/project" target="_blank" rel="noopener">Project</a></main>
+<script>const img = `<svg xmlns="http://www.w3.org/2000/svg" width="30"></svg>`; document.querySelector('button').onclick = () => document.title = "Ready";</script>"""
+
+
+class IndependentAdvertising(TestCase):
+    def test_only_drops_exact_independent_advertising_tag(self):
+        head=AD_META+AD_TAG+AD_ICON+AD_FONTS
+        source=html(head,AD_BODY)
+        reader=mock.Mock()
+        answer=project('index.html',source,reader)
+        self.assertEqual(answer['html'],source.replace(AD_TAG.encode(),b''))
+        self.assertEqual(answer['receipt']['mode'],'omits-independent-advertising')
+        self.assertEqual(answer['receipt']['sourceSha256'],sha256(source).hexdigest())
+        self.assertEqual(answer['receipt']['outputSha256'],sha256(answer['html']).hexdigest())
+        self.assertFalse(answer['receipt']['outgoingRequestMade'])
+        self.assertFalse(answer['receipt']['removedScriptFetched'])
+        reader.assert_not_called()
+
+    def test_refuses_access_gating_dynamic_dependence_or_unexpected_sources(self):
+        def result(head,body=AD_BODY):
+            return project('index.html',html(head,body),mock.Mock(return_value=b'void 1'))
+        for head in (AD_META+AD_TAG*2,AD_TAG,AD_META+AD_TAG.replace('123456','567890'),AD_META+TAG+AD_TAG,
+                     AD_META+AD_TAG.replace('anonymous','use-credentials'),AD_META+AD_TAG.replace('pagead2.','pagead3.'),
+                     AD_META+AD_TAG.replace('"></script>','&other=1"></script>',1),AD_META+AD_TAG.replace('async','defer'),
+                     AD_META+AD_TAG.replace('"></script>', '">useAd()</script>')):
+            self.assertIsNone(result(head),head)
+        for body in (AD_BODY+'<script>window.adsbygoogle.push({})</script>',
+                     AD_BODY+'<script>if(adblock) disableApp()</script>',
+                     AD_BODY+'<script>fetch("http://www.w3.org/2000/svg")</script>',
+                     AD_BODY+'<script src="https://other.example.net/plugin.js"></script>',
+                     AD_BODY+'<img src="https://another.example.net/image.png">',
+                     AD_BODY.replace('noopener','opener')):
+            self.assertIsNone(result(AD_META+AD_TAG,body),body)

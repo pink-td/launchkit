@@ -12,6 +12,21 @@ NODE=ROOT/".runtime"/"playwright"/"driver"/"node.exe"
 
 
 class SVGSeriesTests(unittest.TestCase):
+    def test_optional_discovery_never_evaluates_on_ineligible_url(self):
+        class Page:
+            url = ''
+            def evaluate(self,*args):
+                raise AssertionError('ineligible optional probe must not evaluate')
+        page=Page()
+        for url in ('https://preview.invalid/index.html#local-state',
+                    'https://preview.invalid/index.html?different=query',
+                    'https://another.invalid/index.html'):
+            page.url=url
+            self.assertEqual(s.candidate_rows(page),[])
+            self.assertEqual(s.observe(page),[])
+            with self.assertRaises(s.Rejected):
+                s.perform(page,dict(i=s.INDEX,tag=s.TAG),s.PROBE)
+
     def test_native_geometry_separate_label_and_ambiguity(self):
         if not NODE.is_file():self.skipTest("local Node driver unavailable")
         source=SHIM+"\nconst obs=("+s.DOM_JS+");\n"+r"""
