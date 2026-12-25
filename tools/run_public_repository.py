@@ -14,7 +14,9 @@ import sys
 from urllib import error, request
 
 ROOT=Path(__file__).resolve().parents[1]
-PORT=44328
+if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
+from backend.launch_profile import port_for
+PORT=port_for(ROOT)
 TASK=re.compile(r"diag-[a-f0-9]{18}")
 FILM=re.compile(r"[a-f0-9]{16}")
 DIGEST=re.compile(r"[a-f0-9]{64}")

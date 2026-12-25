@@ -1,4 +1,5 @@
 """Local-only workstation API. All model, repository and render work stays off the UI thread."""
+from contextlib import asynccontextmanager
 from fastapi import FastAPI,Request as Incoming
 from fastapi.responses import FileResponse,JSONResponse,HTMLResponse,Response
 import threading,secrets,re,time,copy
@@ -15,10 +16,27 @@ def compile_plan(*args,**kw):
 def render(*args,**kw):
     from backend.workflows import render as run
     return run(*args,**kw)
-PORT=44328  # This isolated checkout never defaults to the original's port.
+from backend.launch_profile import profile as launch_profile, PRIMARY_PORT
+_ACCEPTANCE=launch_profile(ROOT)
+PORT=_ACCEPTANCE.port if _ACCEPTANCE else PRIMARY_PORT
 DOCKER=False  # No global container calls from this checkout.
 token=secrets.token_hex(24)
-app=FastAPI(openapi_url=None,docs_url=None,redoc_url=None)
+_loaded_build=None
+
+@asynccontextmanager
+async def lifespan(_):
+    global _loaded_build
+    _loaded_build=None
+    if _ACCEPTANCE:
+        try:
+            from tools.frozen_product import inventory
+            fingerprint,_inputs=inventory()
+            _loaded_build={'instance':BRANCH_ID,'launchBuildId':secrets.token_hex(12),'productFingerprint':fingerprint}
+        except Exception:
+            _loaded_build=None  # Do not attest a partial install as a frozen build.
+    yield
+
+app=FastAPI(openapi_url=None,docs_url=None,redoc_url=None,lifespan=lifespan)
 lock=threading.RLock()
 jobs={};active={};service=None
 def persist(j):
@@ -216,6 +234,12 @@ def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
     return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True,'editorialMaterialStill':True,'selectedDocumentary':True},history=[local_checkpoint.project(row,task) for row in history])
+@app.get('/api/launch/build')
+def launch_build():
+    if _loaded_build is None:return error('No verified acceptance build is running',503)
+    with lock:
+        return dict(_loaded_build,busy=bool(diag_task.get('busy') or reel_task.get('busy')))
+
 @app.get('/api/launch/{did}')
 def launch_status(did:str):
     if not re.fullmatch(r'diag-[0-9a-f]{18}',did):return error('Not found',404)

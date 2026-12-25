@@ -21,7 +21,7 @@ elif state():
 else:
     if '--open' in sys.argv:
         def show():
-            for i in range(30):
+            for i in range(140 if api.PORT!=44328 else 30):
                 if state():webbrowser.open(url);return
                 time.sleep(.25)
         threading.Thread(target=show,daemon=True).start()

@@ -26,9 +26,10 @@ if __name__=='__main__':
         target=process_temp()
         if sys.argv[1:]==['--check']:
             import json
+            from backend.launch_profile import port_for
             actual={k:os.environ.get(k) for k in ('TEMP','TMP','TMPDIR')}
             if any(not v or Path(v)!=target for v in actual.values()):raise ValueError('Local process temporary settings do not match selected target')
-            print(json.dumps({'workspace':str(ROOT),'scopedRuntimeTemp':str(target),'thisProcessEnv':actual,'freeWorkspaceMiB':shutil.disk_usage(ROOT).free//1048576,'freeTempMiB':shutil.disk_usage(target).free//1048576,'localPort':44328,'processScopeOnly':True},ensure_ascii=True))
+            print(json.dumps({'workspace':str(ROOT),'scopedRuntimeTemp':str(target),'thisProcessEnv':actual,'freeWorkspaceMiB':shutil.disk_usage(ROOT).free//1048576,'freeTempMiB':shutil.disk_usage(target).free//1048576,'localPort':port_for(ROOT),'processScopeOnly':True},ensure_ascii=True))
         elif not sys.argv[1:]:print(target)
         else:raise ValueError('Unsupported diagnostic argument')
     except (OSError,ValueError) as exc:
