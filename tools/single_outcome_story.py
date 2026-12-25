@@ -313,6 +313,16 @@ def _complete(surface, actions):
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-saved-document":
+        from tools.native_saved_document import BODY,KEY,OP,PROBE,SCOPE,TITLE
+        key=surface.get("key")
+        return (surface.get("scope")==SCOPE and isinstance(key,str) and KEY.fullmatch(key) and
+                surface.get("title")==TITLE and surface.get("value")==BODY and
+                all(surface.get(k) is True for k in ("literalText","nativeExactDocument","negativeNoCommit","persistedAfterIndependentReopens")) and
+                all(type(surface.get(k)) is int and surface[k]==2 for k in ("independentReplays","separateReopenWitnesses")) and
+                [s["op"] for s in setup]==["fill","fill"] and used==[TITLE,BODY] and op==OP and probe==PROBE and
+                _inside(setup[1]["nativeControlROI"],surface.get("resultROI")) and
+                _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-paired-table-compare":
         from tools.native_paired_table_compare import INPUT_OP,OP,PROBE,SETUP
         return (op==OP and probe==PROBE and [s["op"] for s in setup]==[INPUT_OP,INPUT_OP] and
@@ -513,6 +523,14 @@ def qualify(step, clip):
     elif not _complete(surface,actions):
         return None
     paired=surface["kind"]=="native-paired-table-compare"
+    saved=surface["kind"]=="native-saved-document"
+    if saved:
+        readback=step.get("nativeSaveReadback")
+        if (not isinstance(readback,dict) or readback.get("sameEntry") is not True or readback.get("sameBrowserContext") is not True or
+                not _finite(readback.get("reopenAtSec")) or not main<readback["reopenAtSec"]<observed or
+                type(step["proof"].get("separateReopenWitnesses")) is not int or step["proof"]["separateReopenWitnesses"]!=2):
+            return None
+        terminal=[dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)]
     if paired:
         terminal=_paired_table_witnesses(surface,actions[-1])
     if surface["kind"] in ("native-persisted-record","native-workspace-article") and (type(step["proof"].get("separateReopenWitnesses")) is not int or
@@ -545,7 +563,7 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if rich_preview or paired:
+    if rich_preview or paired or saved:
         # Both native setup phases must have their own captured transition.
         between_open_and_type=[i for i in before_main if times[i]<actions[1]["atSec"]]
         between_type_and_preview=[i for i in before_main if times[i]>=actions[1]["atSec"]]
@@ -564,6 +582,7 @@ def qualify(step, clip):
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
     if paired:contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
+    if saved:contract.update(viewKind="local-saved-document-readback",terminalWitnesses=terminal,reopenedAt=readback["reopenAtSec"])
     if surface["kind"]=="inventory":contract.update(viewKind="retained-record-creation",terminalWitnesses=terminal)
     if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
         role="native-preserved-heading-format" if rich_preview else "native-document-neighbor"
