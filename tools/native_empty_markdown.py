@@ -8,8 +8,6 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from PIL import Image, ImageChops
-
 OP = "markdown_heading_preview"
 KIND = "native-markdown-heading-preview"
 SCOPE = KIND + "/v1"
@@ -312,6 +310,7 @@ def verify_retained(negative,one,two,retentions):
 
 
 def _image(shot,roi):
+    from PIL import Image
     if not isinstance(shot,(tuple,list)) or len(shot)!=2 or type(shot[0]) not in (int,float) or not isinstance(shot[1],bytes) or len(shot[1])>3_500_000:
         return None
     with Image.open(io.BytesIO(shot[1])) as im:
@@ -323,6 +322,7 @@ def _image(shot,roi):
 
 
 def _contrast(a,b):
+    from PIL import ImageChops
     if a is None or b is None or a.size!=b.size:
         raise ValueError('unbound screenshot')
     return sum(ImageChops.difference(a,b).histogram()[35:])
