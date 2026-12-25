@@ -130,6 +130,46 @@ class EvidenceReview(unittest.TestCase):
         self.assertIn("checksum", self.verify()["source"]["reason"])
         self.assertFalse(self.calls)
 
+    def task_owned_cleanup(self):
+        name = "owned-"+DID+"-"+"a"*24+".zip"
+        self.task.update(status="candidate", filmPass=True, sourceClass="public-github",
+            sourceCleanup="removed-owned-source-after-delivery", archiveBytes=self.artifact.stat().st_size,
+            archiveName=name, officialSource="https://codeload.github.com/examples/track/zip/"+REV)
+        self.task["snapshotAcquisition"]=dict(snapshotIsTaskOwned=True,terminal="verified_complete_snapshot",
+            archiveBytes=self.task["archiveBytes"],partialBytesReused=False)
+        self.artifact.unlink()
+        self.seal()
+        return self.artifact.parent / name
+
+    def test_owned_source_cleanup_keeps_full_recording_and_film_checks(self):
+        p=self.task_owned_cleanup()
+        report=self.verify(expected_revision=REV)
+        self.assertEqual(report["status"], "artifacts_verified_archive_cleaned")
+        self.assertEqual(report["source"]["status"], "recorded_archive_cleaned")
+        self.assertFalse(report["source"]["archiveRehashed"])
+        self.assertFalse(p.exists())
+        self.assertEqual([report["phases"][k]["status"] for k in PHASES], ["verified"] * 5)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_cleanup_does_not_admit_wrong_checkout_or_missing_witness(self):
+        p=self.task_owned_cleanup()
+        p.write_bytes(b"unexpected archive")
+        refused=self.verify()
+        self.assertEqual(refused["source"]["status"],"unverified")
+        self.assertFalse(self.calls)
+        p.unlink()
+        original=self.task["officialSource"]
+        self.task["officialSource"]="https://example.invalid/zip/"+REV
+        self.seal()
+        self.assertEqual(self.verify()["source"]["status"],"unverified")
+        self.assertFalse(self.calls)
+        self.task["officialSource"]=original
+        self.seal()
+        (self.nar / "control-step00.jpg").unlink()
+        r=self.verify()
+        self.assertEqual(r["status"],"incomplete")
+        self.assertEqual(r["phases"]["negativeControl"]["status"],"unverified")
+
     def test_missing_negative_keeps_others_but_never_completes(self):
         (self.nar / "control-step00.jpg").unlink()
         r = self.verify()

@@ -89,7 +89,7 @@ def vignette(color_,side):
     layer=Image.new('RGB',(W,H),color_);return layer,mask
 
 class Director:
-    def __init__(self,j,intent,clips,rows,primary,secondary):
+    def __init__(self,j,intent,clips,rows,primary,secondary,*,video_only=False):
         self.rows=rows;self.clips=clips;self.accent=primary;self.secondary=secondary
         self.native=bool(j.get('nativeProduction'))
         from backend.cinema.comparison_lens import select
@@ -128,6 +128,11 @@ class Director:
             self.readout_question=question(clips[0],rows[0],self.readout_design["labelROIs"][0])
         if self.palette_design or self.readout_design:self.compare=None
         self.default_hook=None
+        self.sparse_workflow_preview=None
+        self.compact_opening_used=False
+        if video_only and self.single_ending and not (self.palette_design or self.readout_design or self.compare):
+            from backend.cinema.complete_workflow_lens import sparse_result_preview
+            self.sparse_workflow_preview=sparse_result_preview(rows[0],clips[0],self.single_ending)
         if self.palette_design:
             self.art["openingStyle"]="native-palette-context-before-generation"
         elif self.readout_design:
@@ -154,6 +159,12 @@ class Director:
             self.tracked,self.match=match_object(prev,self.geom[-2][0],latest)
         deep=color((12,16,20),self.accent,.035)
         self.left=vignette(deep,'left');self.bottom=vignette(deep,'bottom')
+    def compact_opening_frames(self,s):
+        if not self.sparse_workflow_preview or s.get('role')!='hook':
+            return 0
+        from backend.cinema.complete_workflow_lens import preview_window
+        return preview_window(s['frames'],FPS)
+
     def frame(self,s,k):
         u=k/max(s['frames']-1,1);role=s['role'];idx=s['row'];r=self.rows[idx];clip=self.clips[idx]
         self.map_overlay=None
@@ -219,6 +230,15 @@ class Director:
         if self.single_ending and role in ('hook','end'):
             from backend.cinema.complete_workflow_lens import opening,frame as completion
             if role=='hook':
+                preview_frames=self.compact_opening_frames(s)
+                if k<preview_frames:
+                    from backend.cinema.default_native_hook import frame as preview_picture
+                    self.compact_opening_used=True
+                    self.art['openingStyle']='sparse-workflow-result-preview-before-original'
+                    visual,self.map_overlay=preview_picture(clip,r,self.sparse_workflow_preview,k/max(1,preview_frames-1))
+                    return visual
+                if preview_frames:
+                    u=(k-preview_frames)/max(1,s['frames']-preview_frames-1)
                 visual,self.map_overlay=opening(clip,r,self.single_ending,u,matte=self.state_matte)
                 return visual
             hold=int(s.get('nativeHoldFrames',s['frames']))
@@ -420,7 +440,7 @@ class Director:
         return visual
     def evidence(self):
         from backend.cinema.launch_art import evidence as art_evidence
-        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind') in ('native-raster-grayscale','native-raster-brightness') else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'original_shadow_workspace' if (self.compare or {}).get('kind')=='native-shadow-translation' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,readoutOpening=(self.readout_question or {}).get("mode"),
+        return dict(artDirection=art_evidence(self.art) if self.art else None,style=self.type,openingSource='native_verified_result_preview' if self.compact_opening_used else 'original_native_readout_baseline' if self.readout_design else 'original_native_palette_baseline' if self.palette_design else 'original_native_complete_workflow_baseline' if self.single_ending else 'finished_canvas_actual_result_teaser' if self.native and self.art.get('ink') else 'native_document_first_outcome_teaser' if (self.compare or {}).get('kind')=='native-markdown-layouts' else 'recorded_native_imported_color_teaser' if (self.compare or {}).get('kind') in ('native-raster-grayscale','native-raster-brightness') else 'marked_calendar_date_original_baseline' if (self.compare or {}).get('kind')=='native-calendar-day' else 'native_quiz_invitation_before_start' if (self.compare or {}).get('kind')=='native-quiz-progression' else 'original_unstarted_timer' if (self.compare or {}).get('kind')=='native-timer-transport' else 'original_unrevealed_board_tile' if (self.compare or {}).get('kind')=='native-board-turn' else 'original_shadow_workspace' if (self.compare or {}).get('kind')=='native-shadow-translation' else 'native_verified_result_preview' if self.default_hook else 'native_before_action' if self.native else 'archived_result_teaser',comparison=self.compare,readoutOpening=(self.readout_question or {}).get("mode"),
            metricSecondary=bool((self.readout_design or {}).get("secondary")),hookFromBrief=self.hook,inputExcerpt=self.anchor,matchConfidence=self.match,matchedNativeRegion=self.tracked,
            actualAddedPixelGroups=[dict(region=[round(float(x),5) for x in r],changedSamples=n) for r,n in self.geom],
            note='Visual matching uses only source frames. Not a claim that cuts were one uninterrupted session.')

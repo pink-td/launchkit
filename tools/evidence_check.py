@@ -196,6 +196,25 @@ def final_picture(reels, did, rid, task, trial_sha, narrative_sha, take_sha,
             "localFilm": f"/review-media/{rid}/film.mp4", "localReview": f"/review-media/{rid}/review.json"}
 
 
+def cleaned_public_archive(task, name, archive_path):
+    """A missing owned ZIP can be reported, never mistaken for rehashed bytes."""
+    owned=task.get("snapshotAcquisition")
+    did,repo,rev=task.get("id"),task.get("repo"),task.get("revision")
+    return bool(not archive_path.exists() and not archive_path.is_symlink()
+                and _validated(IDENT,did) and _validated(REPO,repo) and _validated(REV,rev)
+                and re.fullmatch(r"owned-"+re.escape(did)+r"-[0-9a-f]{24}[.]zip",name)
+                and task.get("sourceCleanup")=="removed-owned-source-after-delivery"
+                and task.get("sourceClass")=="public-github" and task.get("status")=="candidate"
+                and task.get("stage")=="delivery" and task.get("filmPass") is True
+                and _validated(REEL,task.get("nativeCandidate")) and _validated(SHA,task.get("filmSha256"))
+                and task.get("officialSource")=="https://codeload.github.com/"+repo+"/zip/"+rev
+                and type(task.get("archiveBytes")) is int and 0<task["archiveBytes"]<=48*1024**2
+                and isinstance(owned,dict) and owned.get("snapshotIsTaskOwned") is True
+                and owned.get("terminal")=="verified_complete_snapshot"
+                and owned.get("archiveBytes")==task["archiveBytes"]
+                and owned.get("partialBytesReused") is False)
+
+
 def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=decode_patches):
     """Project a receipt chain, never replaying a repository or writing new artifacts."""
     out = {"schema": "studio/local-evidence-check/v1", "status": "incomplete",
@@ -228,8 +247,14 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
         need(_validated(ARCHIVE, name), "invalid_local_archive_identifier")
         holdouts = _safe(base, "holdouts")
         zipped = _safe(holdouts, "input", name)
-        need(_matches(zipped, archive, 48 * 1024**2), "fixed_archive_not_available_in_local_copy_or_checksum_mismatch")
-        out["source"].update(status="verified", archiveSha256=archive)
+        if _matches(zipped, archive, 48 * 1024**2):
+            out["source"].update(status="verified", archiveSha256=archive, archiveRehashed=True)
+        else:
+            need(cleaned_public_archive(task,name,zipped),
+                 "fixed_archive_not_available_in_local_copy_or_checksum_mismatch")
+            # The original archive SHA is still bound to the trial, recording and
+            # final movie below. Only use the status 'verified' for present bytes.
+            out["source"].update(status="recorded_archive_cleaned", archiveSha256=archive, archiveRehashed=False)
     except ERRORS as exc:
         block(out["source"], exc)
         return out
@@ -297,7 +322,8 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
         block(out["phases"]["finalPicture"], exc)
 
     if all(x["status"] == "verified" for x in out["phases"].values()):
-        out["status"] = "complete"
+        out["status"] = ("complete" if out["source"]["status"] == "verified"
+                         else "artifacts_verified_archive_cleaned")
     return out
 
 
@@ -315,10 +341,18 @@ def main():
         print(json.dumps(result, ensure_ascii=True, indent=2))
     else:
         source = result["source"]
-        print(f"证据包：{'完整' if result['status'] == 'complete' else '不完整'}")
+        state = result["status"]
+        labels = {"complete":"\u5b8c\u6574", "artifacts_verified_archive_cleaned":"\u5b9e\u5f55\u4e0e\u89c6\u9891\u5df2\u6838\u5bf9"}
+        print("\u8bc1\u636e\u5305\uff1a" + labels.get(state,"\u4e0d\u5b8c\u6574"))
         if source.get("repo"):
             print(f"{source['repo']} @ {source['revision']}")
-        print("固定来源：" + ("已核验" if source["status"] == "verified" else source["reason"]))
+        if source["status"] == "verified":
+            note = "\u5df2\u91cd\u65b0\u6838\u5bf9\u672c\u673a\u6e90\u7801\u5305"
+        elif source["status"] == "recorded_archive_cleaned":
+            note = "\u5df2\u6309\u539f\u7248\u672c\u5b8c\u6210\u5f55\u5236\u540e\u6e05\u7406\u4e0b\u8f7d\u5305\uff1b\u672c\u6b21\u672a\u91cd\u4e0b\u6e90\u7801"
+        else:
+            note = source.get("reason","")
+        print("\u56fa\u5b9a\u6765\u6e90\uff1a" + note)
         if result.get("recordedStage") and result.get("recordedReason"):
             print(f"原任务：{result['recordedStage']} / {result['recordedReason']}")
         for name, item in result["phases"].items():

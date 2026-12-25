@@ -300,7 +300,8 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     ff=_encoder_args(tool('ffmpeg'),work,duration,video_only=video_only)
     from backend.cinema.native_lens import Director
     clips=[Clip(folder,r) for r in rows];contact=[];poster=None;frame_count=0
-    director=Director(j,intent,clips,rows,primary,secondary)
+    director=Director(j,intent,clips,rows,primary,secondary,video_only=video_only)
+    compact_hook=director.compact_opening_frames(segments[0])
     native_checks=[]
     segments[0]['text']=director.hook
     if director.readout_question:
@@ -310,7 +311,9 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
     elif director.palette_design:
         segments[0].update(row=0,text='Original palette workspace before generating colors')
     elif director.single_ending:
-        segments[0].update(row=0,text='Original workspace before any recorded action')
+        opening_text=('Verified result preview, then original workspace before the recorded action'
+                      if compact_hook else 'Original workspace before any recorded action')
+        segments[0].update(row=0,text=opening_text)
     elif (director.compare or {}).get('kind')=='native-shadow-translation':
         segments[0].update(row=0,text='Original shadow workspace and native control')
         segments[-1].update(text='Two original shadow directions with both original CSS outputs')
@@ -508,7 +511,9 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                 ink=dict(target,resultROI=original_ink,after='',resultKind='native-palette-exact-hex-layout',resultIsLiteralText=False)
                 q=capture_layer(work,source,label,ink,frame_count,num,1)
                 q['verificationRole']='palette-original-visible-hex';native_checks.append(q)
-        if s['role']=='hook' and j.get('completeWorkflow') and k in (round(s['frames']*.22),round(s['frames']*.56)):
+        baseline_marks=(tuple(compact_hook+round((s['frames']-compact_hook-1)*x) for x in (.33,.78))
+                        if compact_hook else (round(s['frames']*.22),round(s['frames']*.56)))
+        if s['role']=='hook' and j.get('completeWorkflow') and k in baseline_marks:
             from backend.cinema.frame_check import capture_layer
             from types import SimpleNamespace
             layers=m.get('layers',[])
@@ -548,7 +553,8 @@ def render(work,folder,j,intent,rows,tool,min_free,*,recut_audio=None,video_only
                 ref=dict(rows[0],resultIsLiteralText=False,after='',resultKind='native-comparison-original-before')
                 qb=capture_layer(work,SimpleNamespace(get=lambda p:clips[0].get(0)),baseline,ref,frame_count,num,7)
                 qb['verificationRole']='single-complete-original-comparison-before';native_checks.append(qb)
-        if s['role']=='hook' and m.get('kind')=='native-default-result-preview' and k==min(round(s['frames']*.64),round(FPS*1.1)):
+        preview_mark=(compact_hook//2 if compact_hook else min(round(s['frames']*.64),round(FPS*1.1)))
+        if s['role']=='hook' and m.get('kind')=='native-default-result-preview' and k==preview_mark:
             from backend.cinema.frame_check import capture_layer
             layers=m.get('layers',[])
             if not m.get('qualifiedForDecode') or len(layers)!=1 or layers[0].get('row')!=0:

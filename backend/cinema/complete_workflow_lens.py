@@ -476,6 +476,41 @@ def select(row, clip):
         return None
 
 
+def sparse_result_preview(row, clip, plan):
+    """Only put a real verified result first when the recorded start is mostly empty."""
+    basis=_compatible(row,clip)
+    if (not basis or not plan or plan.get('sourceBinding')!=basis[0] or full_state(row) or
+            row.get('mediaSource') not in ('native_capture','automatic_native_capture')):
+        return None
+    _,_,w,h=basis[1]
+    if w*h>.24:
+        return None
+    image,index=clip.get(0)
+    if image.size!=plan.get('sourceSize') or index!=basis[0][2]:
+        return None
+    reduced=image.convert('L').resize((200,120),Image.Resampling.BILINEAR)
+    values=list(reduced.tobytes())
+    occupied=0
+    for y in range(0,120,20):
+        for x in range(0,200,20):
+            edges=sum(max(abs(values[k]-values[k+1]),abs(values[k]-values[k+200]))>=16
+                      for j in range(y,y+19) for k in range(j*200+x,j*200+x+19))
+            occupied+=edges>=10
+    # All-zero content is not an identifiable original workspace. Dense
+    # interfaces already make a useful first shot (e.g. an instrument panel).
+    if not 2<=occupied<=14:
+        return None
+    from backend.cinema.default_native_hook import select as verified_result
+    return verified_result(row,clip)
+
+
+def preview_window(frames,fps):
+    if type(frames) is not int or type(fps) is not int or fps<10 or frames<math.ceil(1.45*fps):
+        return 0
+    # Preserve an equally real opening control view before any action appears.
+    return min(round(.82*fps), int(.46*frames))
+
+
 def record_input_binding(row):
     """Pick a recorded original pre-commit frame, not a terminal title crop."""
     if not local_record_reveal(row):return None
