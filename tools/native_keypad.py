@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import math
 import re
+import secrets
 import time
 from hashlib import sha256
 
 from tools import markup_proof as M
+from tools.keypad_readout_reflow import bounded_reflow
 from tools.numeric_panel_transport import Rejected, _locator
 
 KIND = "native-local-keypad"
@@ -21,7 +23,7 @@ KEY = re.compile(r"(?:id:[A-Za-z][A-Za-z0-9_.:-]{0,63}|dom:\d{1,3}(?:/\d{1,3}){0
 URL = re.compile(r"https://preview\.invalid/(?!/)[^?#]{0,500}")
 SAFE_SHOWN = re.compile(r"[0-9+\-*/. \u00d7\u00f7\u2212]{1,24}")
 OBSERVE_JS = r"""
-()=>{
+(freshMarker)=>{
  if(location.origin!=='https://preview.invalid'||location.search||location.hash||
     innerWidth!==1600||innerHeight!==1000||visualViewport?.scale!==1||
     Math.abs(scrollX)>.35||Math.abs(scrollY)>.35||!document.body)return null;
@@ -44,7 +46,7 @@ OBSERVE_JS = r"""
   }
   return null;
  }
- function geometry(e,hit,owner=false){
+ function geometry(e,hit,owner=false,zero=false){
    const raw=e.getBoundingClientRect();
    // A visible calculator section may continue into a below-fold footer.
    // Keep only its viewport intersection; the individual keys and result
@@ -54,7 +56,7 @@ OBSERVE_JS = r"""
                   bottom:Math.min(1000,raw.bottom),
                   width:Math.min(1600,raw.right)-Math.max(0,raw.x),
                   height:Math.min(1000,raw.bottom)-Math.max(0,raw.y)}:raw;
-   if(e.closest(exclude)||!(b.x>=0&&b.y>=0&&b.right<=1600&&b.bottom<=1000&&b.width>=5&&b.height>=8))return null;
+   if(e.closest(exclude)||!(b.x>=0&&b.y>=0&&b.right<=1600&&b.bottom<=1000&&b.width>=(zero?0:5)&&b.height>=8))return null;
    for(let n=e;n&&n!==document.documentElement;n=n.parentElement){
     const css=getComputedStyle(n);
     if(css.display==='none'||css.visibility!=='visible'||Number(css.opacity)<.8||
@@ -163,13 +165,43 @@ OBSERVE_JS = r"""
                                 Math.min(k.box[1]+k.box[3],o.box[1]+o.box[3])>Math.max(k.box[1],o.box[1])+1))return null;
     const expressions=[...root.querySelectorAll('[id=expression],[aria-label="Expression" i]')];
     if(expressions.length>1)return null;
-    let expression=null;
+    let expression=null, reflow=null;
     if(expressions.length){
       const e=expressions[0],b=geometry(e,true),k=id(e),s=norm(e.innerText);
-      if(b&&k&&k!==o.key&&!e.childElementCount&&!e.closest('form,[contenteditable],button,a[href]')&&
+      const resultNode=[...root.querySelectorAll(read)].find(n=>id(n)===o.key);
+      const rail=e.parentElement, style=rail&&getComputedStyle(rail), g=rail&&geometry(rail,false);
+      const shape=s===''?geometry(e,false,false,true):b;
+      const r=resultNode&&geometry(resultNode,true), rk=rail&&id(rail);
+      const end=g&&g[0]+rail.clientLeft+rail.clientWidth-parseFloat(style.paddingRight);
+      if (freshMarker&&e.getAttribute('aria-label')?.trim().toLowerCase()==='expression'&&
+          !(resultNode instanceof HTMLInputElement)&&resultNode?.parentElement===rail&&
+          rail.children.length===2&&g&&rk&&k&&k!==o.key&&k!==rk&&rk!==o.key&&r&&shape&&
+          e.childElementCount===0&&!e.closest('form,[contenteditable],button,a[href]')&&
+          /^[0-9+\-*/.\u00d7\u00f7\u2212= ]{0,32}$/.test(s)&&
+          (s===''?shape[2]<=1:shape[2]>=5)&&
+          style.display==='flex'&&style.flexDirection==='column'&&['flex-end','end','flow-end'].includes(style.alignItems)&&
+          [e,resultNode,rail].every(n=>{const c=getComputedStyle(n);return c.clipPath==='none'&&c.clip==='auto';})&&
+          [e,resultNode].every(n=>{const c=getComputedStyle(n);return c.direction==='ltr'&&['right','end'].includes(c.textAlign);})&&
+          Number.isFinite(end)&&Math.abs(shape[0]+shape[2]-end)<1&&Math.abs(r[0]+r[2]-end)<1&&
+          g[2]>=140&&r[2]<=120&&shape[2]<=120&&shape[1]+shape[3]<r[1]) {
+        const member='__studioCalculatorTextRailIdentity';
+        if(!Object.hasOwn(document,member)){
+          Object.defineProperty(document,member,{value:Object.freeze({marker:freshMarker,root,rail,
+              expression:e,result:resultNode,keys:Object.freeze([...elements])})});
+        }
+        const identity=document[member];
+        if(!identity||identity.root!==root||identity.rail!==rail||identity.expression!==e||
+           identity.result!==resultNode||elements.some((node,i)=>node!==identity.keys[i])||
+           elements.length!==identity.keys.length)return null;
+        const facts=(d,q)=>({key:d,box:q,owner:key,matches:1,visible:true,clipped:false,anchor:'right'});
+        reflow={marker:identity.marker,url:location.href,
+                expression:{...facts(k,shape),shown:s},result:{...facts(o.key,r),shown:o.shown}};
+        expression={key:k,box:[end-120,shape[1],120,shape[3]],shown:s};
+        o.box=[end-120,r[1],120,r[3]];
+      } else if(b&&k&&k!==o.key&&!e.childElementCount&&!e.closest('form,[contenteditable],button,a[href]')&&
           /^[0-9+\-*/.\u00d7\u00f7\u2212= ]{0,32}$/.test(s))expression={key:k,box:b,shown:s};
     }
-    return {kind:'native-local-keypad',key,box,stamp:performance.timeOrigin,result:o,expression,keys:Object.fromEntries(keys)};
+    return {kind:'native-local-keypad',key,box,stamp:performance.timeOrigin,result:o,expression,reflow,keys:Object.fromEntries(keys)};
    }
  }
  return null;
@@ -231,7 +263,7 @@ def observe(page):
     """Read only the constrained local workspace. No arbitrary JS source."""
     if not isinstance(page.url,str) or not URL.fullmatch(page.url):
         return None
-    return _record(page.evaluate(OBSERVE_JS))
+    return _record(page.evaluate(OBSERVE_JS,secrets.token_hex(16)))
 
 
 def _shape(o):
@@ -243,7 +275,25 @@ def _near(a,b,n=3):
     return len(a)==len(b)==4 and all(abs(x-y)<=n for x,y in zip(a,b))
 
 
-def _same_scope(a,b):
+def _reflow_facts(o):
+    r=o.get("reflow")
+    if not isinstance(r,dict):
+        return None
+    return {**o,**r}
+
+
+def _same_scope(a,b,*,independent=False):
+    if a.get("reflow") or (b and b.get("reflow")):
+        old,live=_reflow_facts(a),_reflow_facts(b) if b else None
+        if not (old and live and _shape(a)==_shape(b)):
+            return False
+        if independent:
+            # Equal cold structure but deliberately different Document identities.
+            if old["marker"]==live["marker"] or old["stamp"]==live["stamp"] or live["url"]!=old["url"]:
+                return False
+            live={**live,"marker":old["marker"],"stamp":old["stamp"]}
+        if not bounded_reflow(old,live,marker=old["marker"]):
+            return False
     return bool(b and _shape(a)==_shape(b) and _near(a["box"],b["box"]) and
                 all(_near(x["box"],b["keys"][k]["box"]) for k,x in a["keys"].items()) and
                 _near(a["result"]["box"],b["result"]["box"]) and (not a.get("expression") or
@@ -444,7 +494,7 @@ def verify(negative,one,two,plan):
     try:
         n,a,b=(_checked(r,probe,key,i==0) for i,r in enumerate((negative,one,two)))
         if (not all((n,a,b)) or len({x["old"]["stamp"] for x in (n,a,b)})!=3 or
-            not all(_same_scope(a["old"],x["old"]) and x["tokens"]==a["tokens"] and
+            not all(_same_scope(a["old"],x["old"],independent=True) and x["tokens"]==a["tokens"] and
                     x["pre"]["result"]["shown"]==a["pre"]["result"]["shown"] for x in (n,b)) or
             min(a["delta"],b["delta"])<=n["delta"]+10 or
             M._jaccard(a["masks"][0],n["masks"][0])<.78 or
