@@ -43,7 +43,98 @@ OBSERVE_JS = r"""
     const z=document.elementFromPoint(x,y);
     return z!==e;
  }
- function help(e,b) {
+ function activeEditorRibbon(e,b,label) {
+     // An app-wide editor ribbon often lives next to, not inside, the
+     // viewport's main landmark. Never find a pen across arbitrary sections.
+     if (!/^(?:whiteboard|drawing|painting|sketch(?:ing)?|handwriting|freehand) canvas$/i.test(label) ||
+         getComputedStyle(e).cursor!=='crosshair') return false;
+     const main=e.closest('main,[role=main],[role=application]');
+     if(!main) return false;
+     for(let branch=main,n=0; n<=2&&branch.parentElement&&branch.parentElement!==document.body; n++,branch=branch.parentElement){
+        const parent=branch.parentElement;
+        if (parent.querySelectorAll('main,[role=main],[role=application]').length!==1) return false;
+        const before=branch.previousElementSibling;
+        if(!before||!before.matches('header,[role=toolbar],[role=banner]')) continue;
+        const p=before.getBoundingClientRect();
+        if(!visible(before)||p.bottom>b.y+4||b.y-p.bottom>118||
+           Math.min(p.right,b.right)-Math.max(p.x,b.x)<Math.min(210,b.width*.55)) return false;
+        const selected=[...before.querySelectorAll('button[aria-pressed=true]')];
+        if(!selected.length||selected.length>25) return false;
+        const tools=selected.filter(c=>{
+           const name=clip(c.getAttribute('aria-label')||c.innerText||c.getAttribute('title'));
+           if (!visible(c)||c.disabled||c.form||c.type==='reset'||c.getAttribute('aria-disabled')==='true'||
+               c.closest('form,nav,a[href],footer,[role=navigation]')||
+               ['formaction','formtarget','popovertarget','command','commandfor','download'].some(k=>c.hasAttribute(k))||
+               danger.test(name)||!/^(?:brush|pencil|freehand|pen|draw|paint|sketch)(?: tool)?(?: \([A-Z]\))?$/i.test(name)) return false;
+           const q=c.getBoundingClientRect();
+           if(q.left<Math.max(0,p.left)||q.right>Math.min(innerWidth,p.right)||q.bottom>p.bottom+1||q.y<p.y-1||
+              ![.35,.5,.65].every(k=>c.contains(document.elementFromPoint(q.x+q.width*k,q.y+q.height*.5))))return false;
+           const panel=c.closest('[role=tabpanel]');
+           if(!panel)return true;
+           const tabs=[...before.querySelectorAll('[role=tab][aria-selected=true]')];
+           return !!panel.id&&tabs.length===1&&panel.getAttribute('aria-labelledby')===tabs[0].id&&
+                  tabs[0].getAttribute('aria-controls')===panel.id&&visible(tabs[0]);
+        });
+        return tools.length===1?before:null;
+     }
+     return null;
+ }
+ function ribbonStatus(header){
+    if(!header)return [];
+    const out=[];
+    for(const name of ['Undo','Select all']){
+      const matches=[...header.querySelectorAll('button')].filter(c=>{
+        const label=clip(c.getAttribute('aria-label')||c.innerText||c.getAttribute('title'));
+        const b=c.getBoundingClientRect(),s=getComputedStyle(c);
+        return label.toLowerCase()===name.toLowerCase() && /^[a-z][a-z0-9_-]{0,50}$/i.test(c.id) &&
+               document.querySelectorAll('[id="'+CSS.escape(c.id)+'"]').length===1 &&
+               !c.form&&!c.closest('nav,a[href],form,iframe,[hidden],[inert],[aria-hidden=true]')&&
+               s.display!=='none'&&s.visibility==='visible'&&Number(s.opacity)>=(c.disabled ? .28 : .9)&&
+               b.x>=0&&b.y>=0&&b.right<=innerWidth&&b.bottom<=innerHeight&&
+               b.width>=15&&b.width<=72&&b.height>=14&&b.height<=64;
+      });
+      if(matches.length!==1)continue;
+      const c=matches[0],b=c.getBoundingClientRect();
+      const hit=document.elementFromPoint(b.x+b.width*.5,b.y+b.height*.5);
+      if(!hit||!c.contains(hit)&&(!c.disabled||!header.contains(hit)||hit.closest('button,a[href]')))continue;
+      out.push({name,key:c.id,box:[b.x,b.y,b.width,b.height],disabled:c.disabled});
+    }
+    return out;
+ }
+ function paperWindow(b,g){
+    // Inspect a detached thumbnail of the native canvas, not page internals.
+    // Find a large coherent, nearly rectangular bright sheet with genuine
+    // margins on all sides; a uniformly white canvas remains on the old path.
+    const a=g.getImageData(0,0,PW,PH).data,xs=PW,ys=PH;
+    const mark=new Uint8Array(xs*ys), queue=new Int32Array(mark.length);
+    const white=i=>a[i*4]>=245&&a[i*4+1]>=245&&a[i*4+2]>=245;
+    let best=null;
+    for(let i=0;i<mark.length;i++){
+      if(mark[i]||!white(i))continue;
+      let head=0,tail=1,l=xs,t=ys,r=0,z=0;
+      queue[0]=i;mark[i]=1;
+      function add(k){if(k>=0&&k<mark.length&&!mark[k]&&white(k)){mark[k]=1;queue[tail++]=k;}}
+      while(head<tail){
+        const k=queue[head++],x=k%xs,y=Math.floor(k/xs);
+        l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);z=Math.max(z,y);
+        if(x>0)add(k-1);if(x+1<xs)add(k+1);if(y>0)add(k-xs);if(y+1<ys)add(k+xs);
+      }
+      const w=r-l+1,h=z-t+1;
+      if(l<6||t<5||r>=xs-6||z>=ys-5||w<36||h<39||tail<.95*w*h||tail>.77*mark.length)continue;
+      const nw=w*b.width/xs, nh=h*b.height/ys;
+      if(nw<280||nh<245||nw>nh*3.5||nh>nw*3.5)continue;
+      const perimeter=[];
+      for(let x=l;x<=r;x++){perimeter.push((t-3)*xs+x,(z+3)*xs+x);}
+      for(let y=t;y<=z;y++){perimeter.push(y*xs+l-3,y*xs+r+3);}
+      if(perimeter.filter(k=>Math.max(a[k*4],a[k*4+1],a[k*4+2])<=239).length<.87*perimeter.length)continue;
+      if(best)return null;
+      best=[l+2,t+2,r-1,z-1];
+    }
+    if(!best)return null;
+    const [left,top,right,bottom]=best;
+    return [left/xs,top/ys,(right-left)/xs,(bottom-top)/ys];
+ }
+ function help(e,b,ribbon) {
     const scope=e.closest('section,article,main,[role=main],[role=application]') || document.body;
     const label=clip(e.getAttribute('aria-label') || e.getAttribute('title'));
     if (danger.test(label)) return false;
@@ -65,7 +156,7 @@ OBSERVE_JS = r"""
     }
     return directed || painted || (headed && getComputedStyle(e).cursor==='crosshair') || (skill.test(label) && candidates.some(c=>visible(c) &&
       c.matches('h1,h2,h3,legend') && skill.test(clip(c.innerText)) && !danger.test(clip(c.innerText)) &&
-      Math.abs(c.getBoundingClientRect().bottom-b.y)<155));
+      Math.abs(c.getBoundingClientRect().bottom-b.y)<155)) || !!ribbon;
  }
  let result=[];
  for (let i=0;i<cs.length;i++) {
@@ -80,12 +171,13 @@ OBSERVE_JS = r"""
         c.width<160 || c.height<100 || c.width>3840 || c.height>3000 || c.width*c.height>8500000 ||
         s.transform!=='none' || s.filter!=='none' || s.pointerEvents==='none' ||
         s.mixBlendMode!=='normal' || s.objectFit!=='fill' || Number(s.opacity)<.99) continue;
-    if (!help(c,b)) continue;
-    if ([[.22,.28],[.28,.35],[.34,.4],[.4,.44],[.43,.43],[.62,.74],[.67,.65],[.74,.59],[.79,.64],[.5,.5]].some(([x,y])=>covered(c,b.x+b.width*x,b.y+b.height*y))) continue;
-    const q={kind:'ink-canvas',key:'canvas-'+i+'-'+c.width+'x'+c.height,canvasIndex:i,
-             box:[b.x,b.y,b.width,b.height],size:[c.width,c.height],viewport:[innerWidth,innerHeight],grid:[PW,PH]};
-    if (withPixels) {
-      try {
+     const label=clip(c.getAttribute('aria-label') || c.getAttribute('title'));
+     const ribbon=activeEditorRibbon(c,b,label);
+     if (!help(c,b,ribbon)) continue;
+     const physicalBox=[b.x,b.y,b.width,b.height], q={kind:'ink-canvas',key:'canvas-'+i+'-'+c.width+'x'+c.height,
+              canvasIndex:i,box:physicalBox,size:[c.width,c.height],viewport:[innerWidth,innerHeight],grid:[PW,PH]};
+     if (withPixels || ribbon) {
+       try {
         // Only the detached sampler gets a new context; don't reset or initialize
         // the app canvas, draw into it, inspect its JS, or call its task methods.
         const copy=document.createElement('canvas');copy.width=PW;copy.height=PH;
@@ -95,15 +187,32 @@ OBSERVE_JS = r"""
           const base=getComputedStyle(p).backgroundColor;
           if (/^rgb\(\d{1,3},\s*\d{1,3},\s*\d{1,3}\)$/.test(base)) {backdrop=base;break;}
         }
-        g.fillStyle=backdrop;g.fillRect(0,0,PW,PH);
-        g.drawImage(c,0,0,PW,PH);
-        const rgba=g.getImageData(0,0,PW,PH).data;
-        let bytes='';
-        for (let k=0;k<rgba.length;k+=4)bytes+=String.fromCharCode(rgba[k],rgba[k+1],rgba[k+2]);
-        q.raster=btoa(bytes);
-      } catch (_) { continue; }
-    }
-    result.push(q);
+         g.fillStyle=backdrop;g.fillRect(0,0,PW,PH);
+         g.drawImage(c,0,0,PW,PH);
+         const window=ribbon?paperWindow(b,g):null;
+         if(window){
+           const [x,y,w,h]=window;
+           q.box=[b.x+x*b.width,b.y+y*b.height,w*b.width,h*b.height];
+           q.physicalBox=physicalBox;
+           q.cameraBasis='isolated-editor-sheet';
+           if(withPixels){
+             g.fillRect(0,0,PW,PH);
+             g.drawImage(c,x*c.width,y*c.height,w*c.width,h*c.height,0,0,PW,PH);
+           }
+         }
+         if(ribbon)q.ribbonStatus=ribbonStatus(ribbon);
+         if(withPixels){
+           const rgba=g.getImageData(0,0,PW,PH).data;
+           let bytes='';
+           for (let k=0;k<rgba.length;k+=4) bytes+=String.fromCharCode(rgba[k],rgba[k+1],rgba[k+2]);
+           q.raster=btoa(bytes);
+         }
+       } catch (_) { continue; }
+     }
+     const [x,y,w,h]=q.box;
+     if([[.22,.28],[.28,.35],[.34,.4],[.4,.44],[.43,.43],[.62,.74],[.67,.65],[.74,.59],[.79,.64],[.5,.5]]
+        .some(([u,v])=>covered(c,x+w*u,y+h*v)))continue;
+     result.push(q);
  }
  return result.length===1?result:[];
 }
@@ -143,7 +252,8 @@ def candidate_rows(page):
     c=rows[0]
     return [{'i':20000+c['canvasIndex'],'tag':'canvas','type':'canvas','form':False,
              'id':c['key'],'inkKey':c['key'],'canvasIndex':c['canvasIndex'],
-             'label':'Drawing canvas','box':c['box'],'hint':''}]
+             'label':'Drawing canvas','box':c['box'],'hint':'',
+             **({k:c[k] for k in ('physicalBox','cameraBasis')} if c.get('cameraBasis') else {})}]
 
 
 def _locate(page,row,value):
@@ -154,7 +264,9 @@ def _locate(page,row,value):
     if not isinstance(live,list) or len(live)!=1 or not _shape(live[0]):
         raise InkRejected('drawing_canvas_not_visible_or_unique')
     c=live[0]
-    if c['key']!=row.get('id') or not _near(c['box'],row.get('box')):
+    if (c['key']!=row.get('id') or not _near(c['box'],row.get('box')) or
+            c.get('cameraBasis')!=row.get('cameraBasis') or
+            c.get('cameraBasis') and not _near(c.get('physicalBox'),row.get('physicalBox'))):
         raise InkRejected('drawing_canvas_identity_changed')
     x,y,w,h=c['box']
     coarse=[(round(x+u*w,1),round(y+v*h,1)) for u,v in seq]
@@ -163,7 +275,7 @@ def _locate(page,row,value):
     # multi-step mouse animation when a toolbar can appear during the stroke.
     for p,q in zip(coarse,coarse[1:]):
         track.extend((((p[0]+q[0])/2,(p[1]+q[1])/2),q))
-    args=[c['canvasIndex'],*c['size'],*c['viewport'],*c['box']]
+    args=[c['canvasIndex'],*c['size'],*c['viewport'],*c.get('physicalBox',c['box'])]
     if not page.evaluate(HIT_JS,[*args,*track]):raise InkRejected('drawing_path_is_obstructed')
     return track,args
 
@@ -212,7 +324,14 @@ def _shape(r):
         or not isinstance(view,list) or len(view)!=2 or any(type(v) is not int or not 640<=v<=2560 for v in view)
         or not _near(box,box)):return False
     x,y,w,h=box
-    return 225<=w<=view[0] and 145<=h<=view[1] and 0<=x<=view[0]-w and 0<=y<=view[1]-h
+    if not (225<=w<=view[0] and 145<=h<=view[1] and 0<=x<=view[0]-w and 0<=y<=view[1]-h):
+        return False
+    basis=r.get('cameraBasis')
+    if basis is None:return 'physicalBox' not in r
+    physical=r.get('physicalBox')
+    if basis!='isolated-editor-sheet' or not _near(physical,physical):return False
+    a,b,p,q=physical
+    return 0<=a<x<x+w<a+p<=view[0] and 0<=b<y<y+h<b+q<=view[1]
 
 
 def _raster(r):
@@ -362,7 +481,9 @@ def _same_stroke(a,b,path,jaccard=_SHAPE_JACCARD):
 
 def _geometry_matches(record,surface):
     return (record.get('key')==surface.get('key') and record.get('viewport')==surface.get('viewport')
-            and _near(record.get('box'),surface.get('box')))
+            and _near(record.get('box'),surface.get('box'))
+            and record.get('cameraBasis')==surface.get('cameraBasis')
+            and (not surface.get('cameraBasis') or _near(record.get('physicalBox'),surface.get('physicalBox'))))
 
 
 def _shape_template(surface):
@@ -443,6 +564,34 @@ def _outside_canvas(shots,shape):
             for phase in _phases([f[1] for f in shots],36)]
 
 
+def _ribbon_enablement(sequences,canvas,view):
+    # A native brush may enable its original Undo/Select all on any new
+    # object. Ignore only those exact original button rectangles when both
+    # positive runs made the same still-visible disabled→enabled transition,
+    # and even the last hover frame stayed disabled.
+    x,y,w,h=canvas
+    vw,vh=view
+    patches=[]
+    for name in ('Undo','Select all'):
+        readings=[]
+        for seq in sequences:
+            for frame in seq:
+                found=[q for q in frame if isinstance(q,dict) and q.get('name')==name] if isinstance(frame,list) else []
+                readings.append(found[0] if len(found)==1 else None)
+        if len(readings)!=9 or not all(readings):continue
+        first=readings[0];box=first.get('box')
+        if not _near(box,box) or not isinstance(first.get('key'),str) or not first['key']:continue
+        a,b,p,q=box
+        if not (0<=a<a+p<=vw and 0<=b<b+q<=y and 15<=p<=72 and 14<=q<=64):continue
+        expected=(True,True,True,True,False,False,True,False,False)
+        if any(t.get('key')!=first['key'] or not _near(box,t.get('box')) or t.get('disabled') is not e
+               for t,e in zip(readings,expected)):continue
+        left=max(0,math.floor(a*320/vw)-1);right=min(320,math.ceil((a+p)*320/vw)+1)
+        top=max(0,math.floor(b*200/vh)-1);bottom=min(200,math.ceil((b+q)*200/vh)+1)
+        patches.append({u+320*v for v in range(top,bottom) for u in range(left,right)})
+    return tuple(patches)
+
+
 def verify(negative,one,two,plan,*,prior=None):
     """Require repeatable native raster and visible screenshot changes on the same drag path."""
     if not isinstance(plan,list) or len(plan)!=1:return None,0
@@ -451,7 +600,7 @@ def verify(negative,one,two,plan,*,prior=None):
     row=step.get('row')
     if not isinstance(row,dict) or row.get('tag')!='canvas' or row.get('inkKey',row.get('id'))!=row.get('id'):
         return None,0
-    path=step['value'];key=row.get('id');ref=None; captures=[]
+    path=step['value'];key=row.get('id');ref=None; captures=[]; ribbon_sequences=[]
     for run in (negative,one,two):
         states=run.get('surfaces')
         if not isinstance(states,list) or len(states)!=3:return None,0
@@ -460,13 +609,15 @@ def verify(negative,one,two,plan,*,prior=None):
         native=[_raster(r) for r in records]
         if any(b is None for b in native):return None,0
         ref=ref or records[0]
-        if not _near(ref['box'],row.get('box')) or any(
-          not _near(r['box'],ref['box']) or r['size']!=ref['size'] or r['viewport']!=ref['viewport'] for r in records):
+        if (not _near(ref['box'],row.get('box')) or ref.get('cameraBasis')!=row.get('cameraBasis') or
+                ref.get('cameraBasis') and not _near(ref.get('physicalBox'),row.get('physicalBox')) or
+                any(not _geometry_matches(r,ref) or r['size']!=ref['size'] for r in records)):
             return None,0
         try:video=_screens(run,ref['box'],ref['viewport'])
         except (ImportError,OSError,ValueError,OverflowError):return None,0
         if video is None:return None,0
         captures.append((native,video))
+        ribbon_sequences.append([frame.get('ribbonStatus',[]) for frame in records])
     n,a,b=(r[0] for r in captures)
     tube=PATH_PIXELS[path];other=ALL_TUBES-tube
     # Negative and every repeat must keep their own other lane byte exact.
@@ -505,6 +656,9 @@ def verify(negative,one,two,plan,*,prior=None):
     x,y,w,h=ref['box'];vw,vh=ref['viewport']
     outer_control=_outside_canvas(control_shots,(x,y,w,h,vw,vh))
     if not _local_hover(outer_control,320,200):return None,0
+    allowed=()
+    if ref.get('cameraBasis')=='isolated-editor-sheet':
+        allowed=_ribbon_enablement(ribbon_sequences,ref['physicalBox'],ref['viewport'])
     for (_,frames),own in zip(captures[1:],(ap,bp)):
         earlier,settled=_phases([f[0] for f in frames],18)
         if any(set(pos)&other for pos in (earlier,settled)):return None,0
@@ -513,8 +667,11 @@ def verify(negative,one,two,plan,*,prior=None):
             if len(extra)>max(12,len(own)//3) or not extra<=JPEG_HALO[path]:
                 return None,0
         outer=_outside_canvas(frames,(x,y,w,h,vw,vh))
-        if any(_unexplained(pos,neg,error=22) for pos,neg in zip(outer,outer_control)):
-            return None,0
+        for pos,neg in zip(outer,outer_control):
+            extra=_unexplained(pos,neg,error=22)
+            if extra and not (len(extra)<=30 and extra<=set().union(*allowed) and
+                              all(len(extra&patch)<=17 for patch in allowed)):
+                return None,0
         marks&={i for i in marks if i in earlier and i in settled and
                 _like(own[i],earlier[i]) and _like(earlier[i],settled[i])}
     if len(marks)<max(9,.48*max(len(ap),len(bp))) or sum(bool(marks&s) for s in TUBES[path])<5:
@@ -529,6 +686,8 @@ def verify(negative,one,two,plan,*,prior=None):
              'shapeTemplate':{'schema':SHAPE_VERSION,'grid':[RW,RH],'initial':base64.b64encode(_pixels(a[0],tube)).decode('ascii'),
                               'support':[[i,*[round((u+v)/2) for u,v in zip(ap[i],bp[i])]] for i in sorted(core)],
                               'maxSupport':max(len(ap),len(bp))}}
+    if ref.get('cameraBasis'):
+        surface.update(cameraBasis=ref['cameraBasis'],physicalBox=ref['physicalBox'])
     return {'matched':[CLAIMS[path]],'visibleResult':CLAIMS[path],'resultIsLiteralText':False,
             'surface':surface,'region':roi,'effect':roi,'targetROI':roi,'resultROI':roi,'pixels':len(marks),
             'independentReplays':2,'hoverUnchanged':True,'nativeStrokeJaccard':round(agreement,4),

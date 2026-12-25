@@ -48,6 +48,54 @@ def confirm(quiet,act,replay,path):
     return ink.verify(quiet,act,replay,[dict(row=ROW,op='ink',value=path)])
 
 
+class AuthoredRibbonBrowser(unittest.TestCase):
+    def test_adjacent_active_ribbon_and_visible_sheet_are_bound_to_original_canvas(self):
+        from playwright.sync_api import sync_playwright
+        def document(label,pressed,second=False):
+            buttons=('<button type="button" aria-pressed="'+pressed+'">Pen</button>'+
+                     ('<button type="button" aria-pressed="true">Brush</button>' if second else ''))
+            return ('''<!doctype html><html><head><title>Drawing editor</title>
+            <style>body{margin:0}header{height:90px;background:#eee;padding-left:40px}button{width:52px;height:34px;margin-top:11px}
+            canvas{display:block;cursor:crosshair;width:1200px;height:770px;margin:20px 0 0 180px}
+            </style></head><body><div><header><div>''' + buttons + '''</div></header>
+            <main><canvas width="1200" height="770" aria-label="''' + label + '''"></canvas></main></div>
+            <script>const c=document.querySelector("canvas").getContext("2d");
+            c.fillStyle="#deddd8";c.fillRect(0,0,1200,770);c.fillStyle="#fff";c.fillRect(325,62,535,650);
+            </script></body></html>''')
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(channel='msedge',headless=True,chromium_sandbox=True,
+                args=['--disable-background-networking','--disable-sync','--disable-extensions',
+                      '--no-first-run','--host-resolver-rules=MAP * ~NOTFOUND',
+                      '--proxy-server=http://preview-deny.invalid:9','--proxy-bypass-list=<-loopback>'])
+            try:
+                for label,pressed,double in (('Whiteboard canvas','true',False),
+                                             ('Whiteboard canvas','false',False),
+                                             ('Media canvas','true',False),
+                                             ('Whiteboard canvas','true',True)):
+                    with self.subTest(label=label,pressed=pressed,double=double):
+                        ctx=browser.new_context(viewport=dict(width=1600,height=1000),
+                                                accept_downloads=False,permissions=[],service_workers='block')
+                        try:
+                            ctx.route('**/*',lambda route:route.fulfill(body=document(label,pressed,double),
+                                      content_type='text/html',headers={'content-security-policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"})
+                                      if route.request.url=='https://preview.invalid/scene.html' else route.abort())
+                            page=ctx.new_page()
+                            page.goto('https://preview.invalid/scene.html',wait_until='domcontentloaded')
+                            facts=ink.candidate_rows(page)
+                            if label=='Whiteboard canvas' and pressed=='true' and not double:
+                                self.assertEqual(len(facts),1)
+                                self.assertEqual(facts[0]['cameraBasis'],'isolated-editor-sheet')
+                                self.assertEqual(facts[0]['physicalBox'],[180,110,1200,770])
+                                a,b,w,h=facts[0]['box']
+                                self.assertTrue(495<a<545 and 160<b<205 and 480<w<535 and 605<h<650)
+                            else:
+                                self.assertEqual(facts,[])
+                        finally:
+                            ctx.close()
+            finally:
+                browser.close()
+
+
 class InkFixture(unittest.TestCase):
     def test_two_real_paths_and_reject_nonlocal_pretence(self):
         empty=art();a=art('ink-a');both=art('ink-a','ink-b')
@@ -70,6 +118,51 @@ class InkFixture(unittest.TestCase):
             (run(empty,empty),run(empty,a),run(empty,both)),
             (run(empty,empty),run(empty,art(fill=True)),run(empty,art(fill=True))),
         ): self.assertEqual(confirm(negative,good,replay,'ink-a')[0],None)
+
+    def test_verified_sheet_and_only_repeatable_original_ribbon_enablement(self):
+        from copy import deepcopy
+        empty=art()
+        a=art('ink-a')
+        physical=[50,120,1450,830]
+        own=dict(ROW,cameraBasis='isolated-editor-sheet',physicalBox=physical)
+        undo=dict(name='Undo',key='undo',box=[80,65,34,34],disabled=True)
+        select=dict(name='Select all',key='select',box=[135,65,34,34],disabled=True)
+
+        def specimen(after,enable):
+            clip=run(empty,after)
+            for i,frames in enumerate(clip['surfaces']):
+                frames[0]['cameraBasis']='isolated-editor-sheet'
+                frames[0]['physicalBox']=physical[:]
+                frames[0]['ribbonStatus']=[dict(btn,disabled=not (i and enable)) for btn in (undo,select)]
+                if i and enable:
+                    t,buf=clip['frames'][i]
+                    with Image.open(io.BytesIO(buf)) as before:
+                        out=before.convert('RGB')
+                    d=ImageDraw.Draw(out)
+                    for x in (89,144):
+                        d.rectangle((x,74,x+7,81),fill='#484848')
+                    s=io.BytesIO();out.save(s,'JPEG',quality=92)
+                    clip['frames'][i]=(t,s.getvalue())
+            return clip
+
+        cases=[specimen(empty,False),specimen(a,True),specimen(a,True)]
+        plan=[dict(row=own,op='ink',value='ink-a')]
+        good,px=ink.verify(*cases,plan)
+        self.assertIsNotNone(good)
+        self.assertGreater(px,24)
+        self.assertEqual(good['surface']['physicalBox'],physical)
+        self.assertEqual(ink.state_matches(cases[1]['surfaces'][-1],good['surface']),True)
+        for which in ('other_button','no_hover_negative','changed_paper','different_key'):
+            c,native,replay=deepcopy(cases)
+            if which=='other_button':
+                native["surfaces"][1][0]['ribbonStatus'][0]['name']='Delete'
+            elif which=='no_hover_negative':
+                c["surfaces"][1][0]['ribbonStatus'][0]['disabled']=False
+            elif which=='changed_paper':
+                native["surfaces"][1][0]['physicalBox'][1]-=5
+            else:
+                replay["surfaces"][1][0]['ribbonStatus'][0]['key']='unrelated'
+            self.assertIsNone(ink.verify(c,native,replay,plan)[0],which)
 
     def test_viewport_edge_canvas_with_real_path_but_not_a_crop_or_repaint(self):
         whole=[0,52,1600,948]
