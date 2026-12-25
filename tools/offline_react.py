@@ -1,8 +1,8 @@
 """Qualified dependency-free React client preview on the existing offline browser.
 
-Only the known production package bytes are linked; repository modules never
-enter a host resolver and are exclusively submitted as stdin for a transform.
-No server emulation, launch scripts, arbitrary dependencies or data synthesis.
+Only fixed local or exact official production package bytes are linked.
+Repository modules never enter a host resolver and are submitted as stdin for
+a transform. No server emulation, launch scripts or data synthesis.
 """
 from __future__ import annotations
 
@@ -281,12 +281,18 @@ def _package(base,files,has):
                packages['node_modules/'+n].get('link') is True for n in include):continue
             if any(not _compatible(deps.get(n),versions[n]) for n in names):continue
             profile=possible;break
-        if not profile:raise Unsupported('react_npm_lock_has_no_qualified_runtime_profile')
         if any(has(posixpath.join(base,n)) for n in ('pnpm-lock.yaml','yarn.lock','bun.lock','bun.lockb','npm-shrinkwrap.json')):
             raise Unsupported('multiple_react_lock_formats')
         locksha=_sha(lockraw);basis='npm package-lock and compatible declared versions';binding='npm-version-only'
+        if profile is None:
+            from tools.react_npm_runtime import version_profile
+            versions=version_profile(packages,deps)
+            if not versions:raise Unsupported('react_npm_lock_has_no_qualified_runtime_profile')
+            profile=(versions,None,{})
+            basis='npm package-lock and exact official React 19 browser production members'
+            binding='exact-official-react19-runtime'
         versions,home,_=profile
-        if home.name=='vendor_local_react18':
+        if home is not None and home.name=='vendor_local_react18':
             from tools.yarn_lock_view import verify_runtime_package_pins,require_runtime_scheduler_edge
             verify_runtime_package_pins(packages,_pinned_runtime_provenance(profile),versions)
             require_runtime_scheduler_edge(packages['node_modules/react-dom'].get('dependencies'),versions['scheduler'])
@@ -329,8 +335,11 @@ def _css(source,*,qualified=False):
     stripped=re.sub(r'/\*[\s\S]*?\*/',' ',text)
     if not qualified and TAILWIND_DIRECTIVE.search(stripped.encode("utf8")):
         raise Unsupported("stylesheet_requires_qualified_tailwind_compiler")
-    if not qualified and re.search(r'\\|</|@import|(?:url|expression)\s*\(|behavior\s*:|-moz-binding\s*:',stripped,re.I):
-        raise Unsupported('react_css_external_references_or_escapes_not_supported')
+    if not qualified:
+        from tools.inline_svg_style import mask_verified_icons_for_static_check
+        inspected=mask_verified_icons_for_static_check(stripped)
+        if re.search(r'\\|</|@import|(?:url|expression)\s*\(|behavior\s*:|-moz-binding\s*:',inspected,re.I):
+            raise Unsupported('react_css_external_references_or_escapes_not_supported')
     data=json.dumps(text,ensure_ascii=True)
     return ("const node=document.createElement('style');\nnode.textContent="+data+
             ";\ndocument.head.appendChild(node);\nexport {};\n").encode('ascii')
@@ -830,15 +839,27 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
     base=posixpath.dirname(entry)
     react=(profile=="react")
     if profile not in ("react","browser-esm"):raise Unsupported("unknown_offline_browser_profile")
+    binary=ts._trusted_bin()
+    official_runtime=None
     if react:
         qualification,(versions,home,locks),external_lock,project_manifest=_package(base,files,has)
         if qualification.get('registryCacheOnly') is True:registry_fetch=False
-        vendor={posixpath.join(base,k):v for k,v in _installed_vendor(home,locks).items()}
+        deadline=time.monotonic()+(40 if registry_fetch else SECONDS)
         bare=dict(BARE)
-        if home.name=="vendor_local_react18":bare["react-dom"]="react-dom.mjs"
+        if home is None:
+            from tools import react_npm_runtime as runtime
+            try:built,official_runtime=runtime.build(external_lock,project_manifest,versions,binary=binary,
+                deadline=deadline,allow_registry=registry_fetch,transform=_run)
+            except runtime.Refused as exc:raise Unsupported(str(exc)) from None
+            vendor={posixpath.join(base,PREFIX+k):v for k,v in built.items()}
+            bare["react-dom"]="react-dom.mjs"
+        else:
+            vendor={posixpath.join(base,k):v for k,v in _installed_vendor(home,locks).items()}
+            if home.name=="vendor_local_react18":bare["react-dom"]="react-dom.mjs"
     else:
         qualification,external_lock,project_manifest=_generic_profile(base,files)
         bare={};vendor={};versions={};locks={}
+        deadline=time.monotonic()+(40 if registry_fetch else SECONDS)
     local_view=_declared_local_aliases(base,files,has) if react else None
     manifest_deps=project_manifest.get("dependencies",{})
     jsx_source="react"
@@ -847,10 +868,8 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         if not isinstance(manifest_deps,dict) or jsx_source not in manifest_deps or external_lock is None:
             raise Unsupported("declared_jsx_source_requires_exact_package_lock")
     local_links={}
-    fixed_production_18=bool(react and versions.get("react")=="18.3.1"
+    fixed_production_18=bool(react and versions.get("react")=="18.3.1" and home is not None
               and home.name=="vendor_local_react18" and locks.get("PROVENANCE.json")==REACT18_LOCK["PROVENANCE.json"])
-    binary=ts._trusted_bin()
-    deadline=time.monotonic()+(40 if registry_fetch else SECONDS)
     found={};style_inputs={};seen_case=set();vendor_used=set();reports=[];pending=[head]
     packages=None;package_modules={};package_pending=[];direct_public=set();demands={};completed={};slices={};visibility={};visibility_runs=0
 
@@ -1126,6 +1145,7 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
         verifiedFunctionProjections=visibility,
         supportedServer=False,bundledRepository=False,versions=versions,
         vendorProvenanceSha256=locks.get("PROVENANCE.json"),vendorLicenseSha256=locks.get("LICENSE.txt"),
-        pinnedReactDomBrowserExtension=REACT18_DOM_EXTENSION if "react-dom" in bare else None,
+        pinnedReactDomBrowserExtension=REACT18_DOM_EXTENSION if fixed_production_18 else None,
+        officialReactRuntime=official_runtime,
         vendorFiles={k:dict(sha256=_sha(v),bytes=len(v)) for k,v in vendor.items()},
         limits=dict(sourceFiles=MAX_FILES,inputBytes=ts.MAX_TOTAL,outputBytes=ts.MAX_OUTPUT,deadlineSeconds=SECONDS))

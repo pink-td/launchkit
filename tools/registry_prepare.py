@@ -32,12 +32,14 @@ def run(path,repo,rev,expected,selected=None):
                 attempt={'entry':member,'status':'blocked' if issue else 'qualified','reason':issue,'moduleLocation':snap.build_failures.get(member)}
                 qualified=snap.build_receipts.get(member,{}).get('publicBrowserDependencyGraph')
                 if qualified:attempt["dependencyGraph"]=qualified
+                runtime=snap.build_receipts.get(member,{}).get("officialReactRuntime")
+                if runtime:attempt["officialReactRuntime"]=runtime
                 cdn=snap.build_receipts.get(member,{}).get("pinnedCdn")
                 if cdn:attempt["pinnedCdn"]=cdn
                 reviewed=snap.build_receipts.get(member,{}).get("reviewedBrowserVendor")
                 if reviewed:attempt["reviewedBrowserVendor"]=reviewed
                 doc["attempts"].append(attempt)
-                if (qualified or cdn or reviewed) and not issue:break
+                if (qualified or cdn or reviewed or runtime) and not issue:break
         finally:
             snap.z.close()
     return doc

@@ -332,6 +332,29 @@ def _note_witnesses(surface,action):
     return terminal if _same_roi(terminal[1]["roi"],surface.get("resultROI")) else None
 
 
+def _calculation_history_witnesses(surface,actions):
+    from tools.native_calculation_history import OP,SCOPE,PROBES
+    a=actions[-1];earlier=actions[:-1]
+    probe=a.get("probe")
+    if (a.get("op")!=OP or not isinstance(probe,str) or probe not in PROBES or surface.get("probe")!=probe or
+            surface.get("scope")!=SCOPE or not _native_id(surface.get("key")) or not _native_id(surface.get("historyKey")) or
+            not _sha(surface.get("initialSig")) or surface.get("hoverKeptHistory") is not True or
+            type(surface.get("independentPositiveReplays")) is not int or surface["independentPositiveReplays"]!=2 or
+            surface.get("literalText") is not True or
+            (surface.get("operation"),surface.get("value"))!=PROBES[probe]):
+        return None
+    expr,value=PROBES[probe]
+    if [s.get("op") for s in earlier]!=["click"]*3 or [s.get("probe") for s in earlier]!=list(expr):
+        return None
+    parts=surface.get("witnesses")
+    if (not isinstance(parts,list) or len(parts)!=2 or not _disjoint(*parts) or
+        any(not _inside(surface["resultROI"],roi) or
+            any(not _disjoint(q["nativeControlROI"],roi) for q in actions) for roi in parts)):
+        return None
+    return [dict(role="history-expression",roi=list(parts[0]),literalText=True,value=expr),
+            dict(role="history-result",roi=list(parts[1]),literalText=True,value=value)]
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
@@ -408,6 +431,8 @@ def _complete(surface, actions):
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
                 used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
                 all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
+    if kind=="native-calculation-history":
+        return _calculation_history_witnesses(surface,actions) is not None
     if kind=="native-local-keypad":
         from tools.native_keypad import OP,PROBES,SCOPE
         expected=("2+3","5") if probe==PROBES[0] else ("","12")
@@ -621,6 +646,8 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-calculation-history":
+        contract.update(viewKind="same-session-calculation-history",terminalWitnesses=_calculation_history_witnesses(surface,actions))
     if paired:
         contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
         if revealed is not None:contract["revealedAt"]=revealed

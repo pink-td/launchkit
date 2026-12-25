@@ -93,6 +93,24 @@ class BrowserLink:
                 if tmp.is_file():tmp.unlink()
         self.size+=len(data);self.loaded[slot]=digest
 
+    def _react_production_archive(self,pin):
+        # Only the dedicated React runtime recipe can request one of these
+        # three exact official archives, including a >256 KiB DOM member.
+        # Keep the ordinary package resolver's module limit unchanged.
+        if (pin.name not in ("react","react-dom","scheduler") or pin.slot!="node_modules/"+pin.name or
+                self.graph._pin(pin.slot,pin.name)!=pin):
+            raise LinkRejected("unbound_react_runtime_package")
+        self._load(pin)
+        file=_inside(CACHE/(_integrity(pin.integrity)+".tgz"))
+        info=file.lstat()
+        if (not 0<info.st_size<=MAX_TAR or file.is_symlink() or
+                getattr(info,"st_file_attributes",0)&0x400 or info.st_nlink!=1):
+            raise LinkRejected("invalid_react_runtime_cache_archive")
+        with file.open("rb") as f:raw=f.read(MAX_TAR+1)
+        if len(raw)!=info.st_size or hashlib.sha512(raw).hexdigest()!=_integrity(pin.integrity):
+            raise LinkRejected("browser_package_integrity_mismatch")
+        return raw,self.graph._packages[pin.slot]
+
     def resolve(self,spec,importer=None):
         pin=self.graph.plan(spec,importer)
         self._load(pin)
