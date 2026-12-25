@@ -22,15 +22,27 @@ def _valid(pattern,value):
 
 
 def eligible(doc):
-    return (isinstance(doc,dict) and doc.get("schema")=="studio/public-github-diagnosis/v1"
-            and doc.get("sourceClass")=="public-github" and doc.get("status")=="failed"
-            and doc.get("stage")=="download" and doc.get("reason")=="archive_exceeds_12_mib_budget"
-            and doc.get("filmPass") is False and doc.get("archiveSha256") is None and not doc.get("nativeCandidate")
+    if not (isinstance(doc,dict) and doc.get("schema")=="studio/public-github-diagnosis/v1"
+            and doc.get("sourceClass")=="public-github" and doc.get("status") in ("failed","partial")
+            and doc.get("filmPass") is False and not doc.get("nativeCandidate") and not doc.get("stagedCandidate")
             and not doc.get("authorRelease") and doc.get("recoveryMode") is None
             and _valid(DID,doc.get("id")) and _valid(REPO,doc.get("repo")) and _valid(HEX40,doc.get("revision"))
-            and doc.get("officialSource")=="https://codeload.github.com/"+doc["repo"]+"/zip/"+doc["revision"]
             and isinstance(doc.get("snapshotAcquisition"),dict)
-            and doc["snapshotAcquisition"].get("terminal")=="archive_exceeds_12_mib_budget")
+            and doc["snapshotAcquisition"].get("terminal")=="archive_exceeds_12_mib_budget"):
+        return False
+    if (doc.get("sourceCoverage") is None and doc.get("status")=="failed" and doc.get("stage")=="download" and
+        doc.get("reason")=="archive_exceeds_12_mib_budget" and doc.get("archiveSha256") is None):
+        return doc.get("officialSource")=="https://codeload.github.com/"+doc["repo"]+"/zip/"+doc["revision"]
+    if doc.get("stage") not in ("research","build","startup","action","result","capture","director","edit","screening"):
+        return False
+    # The native attempt may have used a verified subset; the independent
+    # material worker must still fetch and license its own official assets.
+    from tools import compact_github_browser_source as compact
+    try:
+        compact.for_task(doc)
+    except compact.Refused:
+        return False
+    return True
 
 
 def content_digest(repo,revision,tree,witnesses):
@@ -126,7 +138,10 @@ def worker(did):
     doc=read(secure(DATA,"diagnoses",did+".json"),250000)
     if not eligible(doc) or doc["id"]!=did:
         raise ValueError("tracked_material_recovery_not_eligible")
-    result=selected_discovery(doc["repo"],doc["revision"],fetch(doc["repo"],doc["revision"]))
+    files=fetch(doc["repo"],doc["revision"])
+    if doc.get("sourceCoverage") and files.tree!=doc["compactTree"]["verifiedGitTree"]:
+        raise ValueError("tracked_material_tree_does_not_match_browser_tree")
+    result=selected_discovery(doc["repo"],doc["revision"],files)
     if len(result.assets)!=2:
         return {"status":"no-material","reason":result.receipt["reason"]}
     saved=render(result,did=did)

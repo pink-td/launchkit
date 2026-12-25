@@ -60,6 +60,9 @@
   function choose(row) {
     const recovery = row.automaticRecovery || {};
     const author = recovery.authorPreview || {}, partial = recovery.partialAction || {}, editorial = recovery.editorial || {};
+    if (row.status === "candidate" && row.filmPass === true && validFilm(row.nativeCandidate) &&
+        row.sourceCoverage === "exact-public-browser-subset")
+      return ["原网页的实拍","从同一版本取得了演示所需的原网页文件，没有完整下载仓库，大图未全部包含。可核对真实操作；样片质量和发布权利仍需确认。","/review-media/"+row.nativeCandidate+"/film.mp4"];
     if (row.status === "candidate" && row.filmPass === true && validFilm(row.nativeCandidate))
       return ["实拍候选片","可核对真实操作和结果。是否达到样片标准、能否公开发布，仍需人工确认。","/review-media/"+row.nativeCandidate+"/film.mp4"];
     if (row.status === "author_candidate" && validFilm(row.nativeCandidate) ||
@@ -83,7 +86,9 @@
       return ["已确认比较结果","两份表格确实比对出了差异，但软件运行时仍然报错，这次没有出片。"];
     if (row.reason === "native_comparison_completed_but_video_evidence_incomplete")
       return ["已确认比较结果","确认了两份表格的差异，但视频里的完整操作没有录清，这次没有出片。"];
-    return ["这次没有自动出片",failure[row.stage] || "现有证据不足，无法交付真实操作视频。"];
+    const why = failure[row.stage] || "现有证据不足，无法交付真实操作视频。";
+    return ["这次没有自动出片", row.sourceCoverage === "exact-public-browser-subset"
+      ? "已取得同一版本的部分网页文件。"+why : why];
   }
   function show(row, running) {
     section.hidden = false;
@@ -93,7 +98,8 @@
     version.textContent = sha ? "本次源码版本："+sha : "";
     refresh.hidden = true;
     if (running) {
-      const entry = stages[row.stage];
+      const entry = row.reason === "checking_same_version_browser_files"
+        ? ["正在取得网页文件","完整源码包太大，改查同一版本的网页文件。"] : stages[row.stage];
       label(...(Array.isArray(entry) ? entry : ["正在制作","完成后会显示结果。"]));
       showMedia(null);
       link(receipt,null);

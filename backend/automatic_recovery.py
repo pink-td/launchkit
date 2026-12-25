@@ -210,8 +210,9 @@ def run_selected(doc, *, report):
     import sys
     from backend.core import ROOT
     from tools.process_temp import process_temp
-    result=dict(schema="studio/automatic-recovery/v1",primaryStage="download",
-                primaryReason="archive_exceeds_12_mib_budget",
+    result=dict(schema="studio/automatic-recovery/v1",primaryStage=doc["stage"],
+                primaryReason=_reason(doc.get("reason"),"see_original_receipt"),
+                fullArchiveReason="archive_exceeds_12_mib_budget",
                 authorPreview={"status":"not-eligible"},partialAction={"status":"not-eligible"},
                 editorial={"status":"checking","sourceCoverage":TS.COVERAGE,
                            "reason":"checking_exact_official_tree_documentary_material"},
@@ -236,6 +237,7 @@ def run_selected(doc, *, report):
                 and HEX64.fullmatch(str(info.get("materialBundleSha256","")))
                 and HEX64.fullmatch(str(info.get("filmSha256","")))
                 and HEX40.fullmatch(str(info.get("officialTree","")))
+                and (not doc.get("sourceCoverage") or info["officialTree"]==doc["compactTree"]["verifiedGitTree"])
                 and type(info.get("duration")) in (int,float) and info["duration"]==10.0):
             result["editorial"]={k:info[k] for k in ("status","diagnosis","materialBundleSha256","officialTree",
                 "filmSha256","acceptedCount","duration","audio","nativeResultVerified","publicationReviewRequired",

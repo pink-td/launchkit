@@ -157,6 +157,8 @@ class Snapshot:
         self.files = {}
         self.virtual = {}
         self.generated = {}
+        self.compact_scope = None
+        self.compact_omissions = frozenset()
         self.reserved_collisions=set()
         self.build_receipts = {}
         self.build_failures = {}
@@ -189,6 +191,26 @@ class Snapshot:
             self.files[p] = info
         if not self.files:
             raise Rejection("build", "no_supported_static_files")
+
+    def bind_public_subset(self,archive,run_id,revision,digest):
+        from tools import compact_github_browser_source as compact
+        try:
+            receipt=compact.scope_for_worker(ROOT,run_id,archive,self.repo,revision,digest)
+        except compact.Refused as exc:
+            raise Rejection("input",str(exc)) from None
+        if receipt:
+            self.compact_scope=compact.scope_summary(receipt)
+            self.compact_omissions=frozenset(r["path"] for r in receipt["omittedLargeStillImages"])
+
+    def missing_initial_still(self,req,url,rel,entry,page,initial,previous):
+        if not (self.compact_omissions and initial and rel and rel not in self.files and
+                url.scheme=="https" and url.netloc=="preview.invalid" and not url.query and not url.fragment and
+                url.path=="/"+quote(rel,safe="/-_.~") and req.resource_type=="image" and req.method=="GET"):
+            return False
+        from tools.compact_github_browser_source import missing_initial_image
+        return missing_initial_image(paths=self.compact_omissions,entry=entry,requested=rel,method=req.method,
+            resource=req.resource_type,main_frame=req.frame==page.main_frame and not req.is_navigation_request(),
+            initial=initial,previous=previous)
 
     def raw(self,p):
         if not path_ok(p) or p not in self.files:return None
@@ -2406,6 +2428,8 @@ def observe(browser, snapshot, entry, plan, mode):
     doc_served = False
     from tools.archive_route import route_path
     subpath = entry
+    initial=True
+    omitted_stills=set()
     try:
         def serve(route):
             nonlocal bytes_sent, doc_served
@@ -2413,6 +2437,11 @@ def observe(browser, snapshot, entry, plan, mode):
             try:
                 u = urlsplit(req.url)
                 rel = route_path(u.path)
+                if (sum(intercepted.values())<160 and doc_served and
+                    snapshot.missing_initial_still(req,u,rel,entry,page,initial,omitted_stills)):
+                    omitted_stills.add(rel)
+                    intercepted["omitted_initial_still"]+=1
+                    return route.abort()
                 if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
                         or sum(intercepted.values()) >= 160 or bytes_sent >= 18_000_000
                         or (req.resource_type == "document" and (doc_served or rel != subpath))
@@ -2467,6 +2496,10 @@ def observe(browser, snapshot, entry, plan, mode):
             page.wait_for_timeout(360)
         except Error:
             raise Rejection("startup", "document_unavailable") from None
+        finally:
+            initial=False
+        if snapshot.compact_scope and any(k.startswith("blocked_") for k in intercepted):
+            raise Rejection("startup","compact_original_webpage_requires_unavailable_resource")
         details = {"entry": entry, "intercepted": dict(intercepted),
                    "previewHealth": begin_preview(page,subpath,navigation,doc_served)}
         baseline = observed(page)
@@ -2922,6 +2955,8 @@ def observe(browser, snapshot, entry, plan, mode):
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested and not article else []
         alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested and not article and not saved_document_receipt and not note_collection_receipt and not note_sidebar_receipt and not body_note_receipt else None
+        if snapshot.compact_scope and any(k.startswith("blocked_") for k in intercepted):
+            raise Rejection("action","compact_native_action_requested_unavailable_resource")
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,"nativeFollowupHint":followup,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,
@@ -3040,6 +3075,10 @@ def handle_browser(args, out, snapshot, report):
     report['operationStudy']=study['stats']
     if selected and (not path_ok(selected) or selected not in snapshot.entries(limit=8,manual=True)):raise Rejection("build","selected_entry_not_in_verified_archive_candidates")
     entries = [selected] if selected else snapshot.entries()
+    if snapshot.compact_scope:
+        if selected or "index.html" not in entries:
+            raise Rejection("build","compact_original_root_webpage_not_available")
+        entries=["index.html"]
     if not entries:
         for row in (r for r in triage["rows"] if r["allow"]!="automatic"):
             if len(report["runs"])>=6:break
@@ -3051,6 +3090,8 @@ def handle_browser(args, out, snapshot, report):
     vue_pending=set()
     for entry in entries:
         issue = snapshot.references(entry)
+        if snapshot.compact_scope and (issue==VUE_PENDING or snapshot.generated.get(entry) or snapshot.virtual.get(entry)):
+            issue="compact_needs_original_committed_browser_files"
         if issue==VUE_PENDING:
             candidates.append(entry)
             vue_pending.add(entry)
@@ -3265,6 +3306,8 @@ def worker(args, out, archive):
             f.seek(0)
             snapshot = Snapshot(f, args.repo, args.revision)
             try:
+                snapshot.bind_public_subset(archive,args.run_id,args.revision,report["archiveSha256"])
+                if snapshot.compact_scope:report["browserSubset"]=snapshot.compact_scope
                 sys.path.insert(0, str(ROOT / ".runtime"))
                 from backend.product_brief import brief as read_brief
                 from tools.scene_intent import from_document

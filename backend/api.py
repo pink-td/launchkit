@@ -214,7 +214,7 @@ diag_task={'busy':False,'current':None}
 
 _LAUNCH_FIELDS=('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount',
     'nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry','automaticRecovery',
-    'archiveSha256','previewHealth','observedPreviews','duration','sourceClass','filmDirection','firstPass','sourceCleanup')
+    'archiveSha256','previewHealth','observedPreviews','duration','sourceClass','filmDirection','firstPass','sourceCleanup','sourceCoverage')
 
 
 def _launch_projection(doc):

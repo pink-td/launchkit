@@ -35,13 +35,21 @@ JS=r"""
   return !!hit&&(hit===e||e.contains(hit));
  }
  function key(e){
-  if(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(e.id||'')&&document.getElementById(e.id)===e)return 'id:'+e.id;
+  if(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(e.id||'')&&document.querySelectorAll('#'+CSS.escape(e.id)).length===1)return 'id:'+e.id;
   const p=[];
   for(let n=e;n&&n.parentElement&&n!==document.body&&p.length<7;n=n.parentElement){
    const i=Array.prototype.indexOf.call(n.parentElement.children,n);
    if(i<0||i>999)return null;p.unshift(i);if(n.parentElement===document.body)return 'dom:'+p.join('/');
   }
   return null;
+ }
+ function concealed(e,n){
+  if(e.closest('form,dialog,[role=dialog],nav,header,footer,iframe,[inert],[contenteditable]:not([contenteditable=false])'))return false;
+  for(let q=e;q;q=q.parentElement){
+   if(q.hidden||getComputedStyle(q).display==='none'||getComputedStyle(q).visibility==='hidden')return true;
+   if(q===n)break;
+  }
+  return false;
  }
  const readouts=[];
  for(const e of Array.from(document.querySelectorAll('div,span,p,time,output,[role=timer]')).slice(0,2400)){
@@ -64,24 +72,44 @@ JS=r"""
   // Stop at a genuinely named region, never body or an unrelated sibling.
   for(let n=r.e,depth=0;n&&n!==document.body&&depth<=5;n=n.parentElement,depth++){
    if(n.closest(bad)||(!semantic(r.e)&&!semantic(n)))continue;
-   if(readouts.filter(q=>n.contains(q.e)).length!==1||n.querySelector('form,input,textarea,iframe'))continue;
-   const qs=Array.from(n.querySelectorAll('button')).slice(0,25),controls={};let ambiguous=false;
-   for(const b of qs){
-    if(b.form||/^(?:true)$/i.test(b.getAttribute('aria-disabled')||''))continue;
-    const label=words(b.getAttribute('aria-label')||b.innerText||b.title);
-    const m=/^(start|pause)(?:\s+(?:the\s+)?(?:timer|clock|countdown|stopwatch))?$/i.exec(label);
+   if(readouts.filter(q=>n.contains(q.e)).length!==1||n.querySelector('form,textarea,iframe,[contenteditable]:not([contenteditable=false])'))continue;
+   const extras=[...n.querySelectorAll('input,select')];
+   if(extras.length&&(!semantic(r.e)||!n.matches('main,[role=main]')||extras.length>4||
+     extras.some(e=>!e.matches('input[type=number]')||e.parentElement===r.e.parentElement)))continue;
+   const buttons=n.querySelectorAll('button'),controls={};let ambiguous=false;
+   if(buttons.length>25)continue;
+   for(const b of buttons){
+    if(b.form||b.hasAttribute('formaction')||b.hasAttribute('formtarget'))continue;
+    const label=words(b.getAttribute('aria-label')||b.innerText||b.title||b.textContent);
+    const m=/^(start|resume|pause)(?:\s+(?:the\s+)?(?:timer|clock|countdown|stopwatch))?$/i.exec(label);
+    if(!m)continue;
+    const q=m[1].toLowerCase()==='pause'?'pause':'start',k=key(b);
     const rect=box(b.getBoundingClientRect());
-    if(!m||!visible(b,rect))continue;
-    const q=m[1].toLowerCase(),k=key(b);
-    if(!k||q in controls){ambiguous=true;break}
+    if(!visible(b,rect)){
+     if(!concealed(b,n))continue;
+     if(!k||q in controls){ambiguous=true;break}
+     controls[q]={key:k,box:null,enabled:false};continue;
+    }
     const x=rect[0]+rect[2]/2,y=rect[1]+rect[3]/2;
     if(document.elementFromPoint(x,y)?.closest('button')!==b||
        Math.abs(x-(r.glyph[0]+r.glyph[2]/2))>490||Math.abs(y-(r.glyph[1]+r.glyph[3]/2))>300)continue;
-    controls[q]={key:k,box:rect,enabled:!b.disabled};
+    if(!k||q in controls){ambiguous=true;break}
+    controls[q]={key:k,box:rect,enabled:!b.disabled&&!/^(?:true)$/i.test(b.getAttribute('aria-disabled')||'')};
    }
    if(ambiguous)break;
-   if(controls.start&&controls.pause){
+   const phases=Object.keys(controls),live=phases.filter(q=>controls[q].box);
+   if(live.length===2){
+    if(extras.length)continue;
     matches.push({kind:'native-timer',key:r.key,display:r.display,box:r.glyph,controls});break;
+   }
+   if(live.length!==1||!controls[live[0]].enabled)continue;
+   if(phases.length===2){
+    matches.push({kind:'native-timer',key:r.key,display:r.display,box:r.glyph,transport:'alternating',controls});break;
+   }
+   if(phases.length===1){
+    const first=live[0],other=first==='start'?'pause':'start';
+    controls[other]={key:controls[first].key,box:null,enabled:false};
+    matches.push({kind:'native-timer',key:r.key,display:r.display,box:r.glyph,transport:'shared',controls});break;
    }
   }
  }
@@ -105,8 +133,16 @@ def _record(r):
         return None
     u=r['controls']
     if set(u)!={'start','pause'} or any(not isinstance(c,dict) or not key(c.get('key')) or
-        not _rect(c.get('box')) or type(c.get('enabled')) is not bool for c in u.values()):return None
-    if len({r['key'],u['start']['key'],u['pause']['key']})!=3:return None
+        (c.get('box') is not None and not _rect(c['box'])) or type(c.get('enabled')) is not bool for c in u.values()):return None
+    if r['key'] in (u['start']['key'],u['pause']['key']):return None
+    shape=r.get('transport')
+    equal=u['start']['key']==u['pause']['key']
+    if shape is None:
+        if equal or any(c.get('box') is None for c in u.values()):return None
+    elif shape in ('alternating','shared'):
+        if equal!=(shape=='shared') or sorted((c.get('box') is not None,c['enabled']) for c in u.values())!=[(False,False),(True,True)]:
+            return None
+    else:return None
     return r
 
 
@@ -157,10 +193,46 @@ def _group(run,key):
     a=g[0]
     for b in g:
         x,y,w,h=a['box'];xx,yy,ww,hh=b['box']
-        if (abs(x+w/2-xx-ww/2)>12 or abs(y-yy)>4 or abs(h-hh)>4 or abs(w-ww)>22 or
-            any(a['controls'][k]['key']!=b['controls'][k]['key'] or not _near(a['controls'][k]['box'],b['controls'][k]['box'])
-                for k in a['controls'])):return None
+        if (abs(x+w/2-xx-ww/2)>12 or abs(h-hh)>4 or abs(w-ww)>22 or
+            not _same_controls(a,b)):return None
+        dy=yy-y
+        if abs(dy)>4:
+            shape=a.get('transport')
+            qa,qb=_active(a),_active(b)
+            if shape not in ('shared','alternating') or qa==qb or abs(dy)>26:return None
+            if abs(b['controls'][qb]['box'][1]-a['controls'][qa]['box'][1]-dy)>2.5:return None
     return g
+
+
+def _active(record):
+    return next((q for q,c in record['controls'].items() if c['enabled'] and c['box']),None)
+
+
+def _same_controls(a,b):
+    shape=a.get('transport')
+    if shape!=b.get('transport') or any(a['controls'][q]['key']!=b['controls'][q]['key'] for q in a['controls']):
+        return False
+    if shape is None:
+        return all(_near(a['controls'][q]['box'],b['controls'][q]['box']) for q in a['controls'])
+    qa,qb=_active(a),_active(b)
+    x,y,w,h=a['controls'][qa]['box'];xx,yy,ww,hh=b['controls'][qb]['box']
+    # Different labels may change the button width; keep it in one visual transport slot.
+    shift=b['box'][1]-a['box'][1]
+    return (abs(shift)<=26 and abs(x+w/2-xx-ww/2)<=44 and abs(yy-y-shift)<=14 and
+            abs(w-ww)<=70 and abs(h-hh)<=14)
+
+
+def _transport_key(record):
+    if record.get('transport') is None:return None
+    return hashlib.sha256(json.dumps([record['transport'],record['controls']['start']['key'],
+                                      record['controls']['pause']['key']],separators=(',',':')).encode()).hexdigest()
+
+
+def _transition(group, phase, moved):
+    if group[0].get('transport') is None:return True
+    origin=phase.split(':')[-1]
+    other='pause' if origin=='start' else 'start'
+    return [_active(r) for r in group]==[origin,*([other if moved else origin]*2)]
 
 
 def _vals(g):return [_seconds(r['display']) for r in g]
@@ -210,7 +282,8 @@ def verify(negative,one,two,plan):
     key=row.get('timerKey')
     runs=(negative,one,two); gs=[_group(r,key) for r in runs]
     if not all(gs):return None,0
-    for g in gs:
+    for i,g in enumerate(gs):
+        if not _same_controls(gs[0][0],g[0]) or not _transition(g,phase,i!=0):return None,0
         c=next((s for s in _rows(g[0]) if s['timerPhase']==phase),None)
         if not c or c['id']!=row.get('id') or not _near(c['box'],row.get('box')):return None,0
     vals=[_vals(g) for g in gs];dts=[_source_frames(r) for r in runs]
@@ -228,8 +301,12 @@ def verify(negative,one,two,plan):
         for i,(run,g) in enumerate(zip(runs,gs)):
             images=_captures(run)
             if images is None:return None,0
-            rect=_around(*(r['box'] for r in g))
-            a,b,c=(_crop(f,rect) for f in images)
+            # Timer controls can hide a neighboring settings row. Align the measured
+            # digit rectangles themselves; screen/panel translation is not a tick.
+            y0=g[0]['box'][1]
+            shifts=[round(r['box'][1])-round(y0) for r in g]
+            rect=_around(*([r['box'][0],r['box'][1]-dy,r['box'][2],r['box'][3]] for r,dy in zip(g,shifts)))
+            a,b,c=(_crop(f,[rect[0],rect[1]+dy,rect[2],rect[3]]) for f,dy in zip(images,shifts))
             if not all(_pixel_contrast(f) for f in (a,b,c)):return None,0
             pair=(_diff(a,b),_diff(b,c))
             floor=max(12,min(85,int(rect[3]*.40)))
@@ -247,6 +324,7 @@ def verify(negative,one,two,plan):
         baselineSeconds=vals[1][0],observedSeconds=vals[1][-1],
         beforeSig=sig('idle' if phase==PROBES[0] else 'advancing'),
         afterSig=sig('advancing' if phase==PROBES[0] else 'held'))
+    if t.get('transport'):surface.update(transport=t['transport'],transportKey=_transport_key(t))
     pixels=min(peak[1:]) if phase==PROBES[0] else peak[0]
     return dict(matched=[cap],visibleResult=t['display'],resultIsLiteralText=True,surface=surface,
         region=roi,effect=roi,targetROI=roi,resultROI=roi,pixels=pixels,independentReplays=2,
@@ -259,9 +337,10 @@ def shows(run,phaseIndex,surface):
     g=_group(run,s.get('key'));d=s.get('direction')
     if not g or d not in (-1,1) or phaseIndex==0:return False
     v=_vals(g)
+    if s.get('transport')!=g[0].get('transport') or s.get('transportKey')!=_transport_key(g[0]):return False
     if s.get('phase')==PROBES[0]:
-        return _trend(v)==d and abs(v[0]-s['baselineSeconds'])<=1
-    return (s.get('phase')==PROBES[1] and v[1]==v[2] and 0<=d*(v[1]-v[0])<=1 and
+        return _transition(g,PROBES[0],True) and _trend(v)==d and abs(v[0]-s['baselineSeconds'])<=1
+    return (s.get('phase')==PROBES[1] and _transition(g,PROBES[1],True) and v[1]==v[2] and 0<=d*(v[1]-v[0])<=1 and
             abs(v[0]-s['baselineSeconds'])<=5)
 
 
@@ -269,7 +348,9 @@ def linked(run,previous,nextSurface):
     a,b=_surface(previous),_surface(nextSurface)
     if (a.get('kind')!=b.get('kind') or b.get('kind')!='native-timer' or
         (a.get('phase'),b.get('phase'))!=PROBES or a.get('key')!=b.get('key') or
-        a.get('direction')!=b.get('direction') or a.get('afterSig')!=b.get('beforeSig')):
+        a.get('direction')!=b.get('direction') or a.get('transport')!=b.get('transport') or
+        a.get('transportKey')!=b.get('transportKey') or
+        a.get('afterSig')!=b.get('beforeSig')):
         return False
     g=_group(run,b['key']);d=a.get('direction')
     if not g or d not in (1,-1) or not shows(run,-1,b):return False

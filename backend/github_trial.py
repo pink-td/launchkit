@@ -12,6 +12,7 @@ from backend.evidence_reel import secure,read,sha
 from backend.github_snapshot_transfer import MAX_ZIP, TOTAL_SECONDS, Refused, exact_url
 
 from tools.media_workspace import media_headroom,enough_for
+from tools import compact_github_browser_source as compact
 from tools.job_storage import archive_dir,archive_path,job_dir,is_separate
 class GateError(ValueError):
     def __init__(self,stage,reason):super().__init__(reason);self.stage=stage;self.reason=reason
@@ -135,6 +136,54 @@ def download(repo,rev,*,acquisition=None,owner=None):
         # Only the randomly named plain partial owned by this exact call.
         if part.is_file() and not part.is_symlink() and part.resolve()==part:part.unlink()
 
+def download_browser_subset(repo,rev,*,owner=None):
+    """One secondary public acquisition, only after the whole ZIP size refusal."""
+    folder=archive_dir(new=True)
+    try:enough_for(ROOT,media_headroom()+compact.MAX_BYTES)
+    except (OSError,ValueError):raise GateError('download','disk_reserve_for_snapshot_and_browser') from None
+    folder.mkdir(exist_ok=True,parents=True)
+    part=secure(folder,'incoming-'+secrets.token_hex(12)+'.part')
+    if part.exists():raise GateError('download','compact_private_part_not_new')
+    env={k:v for k,v in os.environ.items() if k.upper() in ('SYSTEMROOT','WINDIR')}
+    try:
+        cli=secure(ROOT,'tools','compact_github_browser_source.py')
+        try:
+            proc=subprocess.run([sys.executable,'-ISB',str(cli),'--repo',repo,'--revision',rev,'--part',part.name],
+                cwd=ROOT,env=env,timeout=compact.MAX_SECONDS+4,stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+        except subprocess.TimeoutExpired:
+            raise GateError('download','compact_official_read_deadline') from None
+        if len(proc.stdout)>48000:raise ValueError('compact worker JSON bounds')
+        received=json.loads(proc.stdout)
+        if not isinstance(received,dict):raise ValueError('compact worker JSON format')
+        if proc.returncode or received.get('ok') is not True:
+            code=received.get('reason')
+            if not isinstance(code,str) or not re.fullmatch(r'compact_[a-z0-9_]{3,80}',code):
+                code='compact_worker_receipt_invalid'
+            raise GateError('download',code)
+        receipt,number=received.get('receipt'),received.get('archiveBytes')
+        digest=receipt.get('sourceArchiveSha256') if isinstance(receipt,dict) else None
+        compact.verify_zip(part,receipt,repo,rev,digest)
+        if type(number) is not int or number!=part.stat().st_size:raise ValueError('compact byte count')
+        if owner is not None:
+            dest=owner.publish(part,digest,number)
+        else:
+            dest=archive_path(digest+'.zip',new=True)
+            if not dest.is_relative_to(ROOT):
+                raise GateError('download','compact_read_only_snapshot_unavailable')
+            try:os.link(part,dest)
+            except FileExistsError:pass
+        compact.verify_zip(dest,receipt,repo,rev,digest)
+        return dest,digest,number,receipt
+    except GateError:
+        raise
+    except (OSError,ValueError,TypeError):
+        raise GateError('download','compact_worker_receipt_invalid') from None
+    finally:
+        # Touch only the fresh private partial for this attempt.
+        if part.is_file() and not part.is_symlink() and part.resolve()==part:part.unlink()
+
+
 def reports_root():
     f=secure(DATA,'diagnoses');f.mkdir(exist_ok=True);return f
 def module_status(d):
@@ -191,13 +240,13 @@ def history():
                     projected+=1
                     opens=observed_from_saved_trial(d)
                 rows.append({'projectCard':briefCard,'briefAvailable':secure(reports_root(),f.stem+'-brief.json').is_file(),
-                             'observedPreviews':opens,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','pinTransport','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth')}})
+                             'observedPreviews':opens,**{k:d.get(k) for k in ('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','pinTransport','created','updated','stage','status','reason','filmPass','proofCount','archiveSha256','nativeCandidate','stagedCandidate','capturedSteps','singleActionVerified','duration','recovery','sourceClass','parent','firstPass','automaticGapRetries','captureRetries','reusedInitialGate','recoveryMode','selectedEntry','sourceArchiveSha256','authorRelease','workflowMode','automaticRecovery','runtimeEvidence','previewHealth','sourceCoverage')}})
         except (ValueError,OSError):continue
     return sorted(rows,key=lambda x:str(x['created']),reverse=True)[:35]
 def can_try_author_release(doc):
     return (isinstance(doc,dict) and doc.get('schema')=='studio/public-github-diagnosis/v1' and
             doc.get('status')=='failed' and doc.get('stage') in ('build','startup') and
-            doc.get('sourceClass')=='public-github' and not doc.get('authorRelease') and
+            doc.get('sourceClass')=='public-github' and not doc.get('sourceCoverage') and not doc.get('authorRelease') and
             doc.get('recoveryMode')!='author-browser-release' and not doc.get('singleActionVerified') and
             bool(re.fullmatch(r'[0-9a-f]{64}',str(doc.get('archiveSha256') or ''))) and
             bool(re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or ''))))
@@ -215,10 +264,13 @@ def _remove_successful_download(doc,owner):
         folder=secure(DATA,'reels',rid)
         movie=secure(folder,'film.mp4')
         package=read(secure(folder,'review.json'))
-        if (not movie.is_file() or package.get('source')!=doc.get('id') or
+        subset=compact.for_task(doc) if doc.get('sourceCoverage')==compact.COVERAGE else None
+        provenance=compact.FILM_PROVENANCE if subset else 'native-github-single-session'
+        if (subset and (package.get('compactTree')!=subset or package.get('sourceCoverage')!=compact.COVERAGE)) or (
+                not movie.is_file() or package.get('source')!=doc.get('id') or
                 package.get('archiveSha256')!=doc.get('archiveSha256') or
                 package.get('sha256')!=doc.get('filmSha256') or sha(movie)!=doc.get('filmSha256') or
-                package.get('provenance')!='native-github-single-session' or not package.get('cut',{}).get('nativeDecodedChecks')):
+                package.get('provenance')!=provenance or not package.get('cut',{}).get('nativeDecodedChecks')):
             return False
         return owner.cleanup(archived=True,digest=doc.get('archiveSha256'),archive_name=doc.get('archiveName'))
     except (OSError,ValueError,TypeError,AttributeError):
@@ -274,7 +326,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
     if seen:doc['priorLocalRun']=seen
     if prior:doc.update(parent=prior.get('id'),firstPass=False)
     if selected_entry:
-        if not prior or prior.get('sourceClass')!='public-github' or prior.get('recoveryMode')=='author-browser-release' or not prior.get('archiveSha256'):raise GateError('input','entry_override_requires_fixed_public_snapshot')
+        if not prior or prior.get('sourceClass')!='public-github' or prior.get('sourceCoverage') or prior.get('recoveryMode')=='author-browser-release' or not prior.get('archiveSha256'):raise GateError('input','entry_override_requires_fixed_public_snapshot')
         doc.update(recoveryMode='operator-selected-entry',selectedEntry=selected_entry,firstPass=False,runClass='operator-selected-entry')
     if author_release:
         if selected_entry or not can_try_author_release(prior):
@@ -293,6 +345,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         return finalize_failure(doc,None if author_release else source_archive,announce,
                                 author=alternative if try_author else None)
     source_archive=None
+    subset=None
     stage='pin'
     try:
         if prior and prior.get('repo')==repo and prior.get('revision') is not None:
@@ -314,6 +367,11 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
             if not re.fullmatch(r'[a-zA-Z0-9_-]{1,90}\.zip',name):raise GateError('input','invalid_cached_source_reference')
             archive=archive_path(name)
             if not archive.is_file() or sha(archive)!=h:raise GateError('input','cached_snapshot_identity_mismatch')
+            if prior.get('sourceCoverage'):
+                try:subset=compact.for_task(prior,archive)
+                except compact.Refused as exc:raise GateError('input',str(exc)) from None
+                doc['snapshotAcquisition']=prior.get('snapshotAcquisition')
+                doc['browserSubsetAcquisition']={**(prior.get('browserSubsetAcquisition') or {}),'snapshotIsTaskOwned':False}
             n=archive.stat().st_size;update('download',revision=rev,reusedSnapshotFrom=prior['id'])
         else:
             def attempt(stage,fn):
@@ -335,6 +393,20 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
                 opts={'acquisition':acquisition}
                 if owner is not None:opts['owner']=owner
                 archive,h,n,zurl=download(repo,rev,**opts)
+            except GateError as exc:
+                if (author_release or selected_entry or exc.stage!='download' or
+                    exc.reason!='archive_exceeds_12_mib_budget' or acquisition.get('terminal')!=exc.reason):
+                    raise
+                doc['snapshotAcquisition']=acquisition
+                update(stage,reason='checking_same_version_browser_files')
+                try:
+                    archive,h,n,subset=download_browser_subset(repo,rev,owner=owner)
+                except GateError as failed_subset:
+                    doc['browserSubsetAcquisition']={'status':'unavailable','reason':failed_subset.reason}
+                    raise exc from None
+                zurl=subset['commitMetadata']
+                doc['browserSubsetAcquisition']={'status':'verified_browser_subset',
+                    'snapshotIsTaskOwned':owner is not None,'archiveBytes':n}
             finally:
                 if acquisition:doc['snapshotAcquisition']=acquisition
         source_archive=archive
@@ -348,20 +420,25 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
             try:archive,h,lineage=release_preview.acquire(repo,rev)
             except release_preview.P.Refuse as exc:raise GateError('release',exc.code) from None
             n=archive.stat().st_size
-        stage='research';update(stage,archiveSha256=h,archiveName=archive.name,archiveBytes=n,officialSource=zurl,sourceClass='public-github' if zurl=='https://codeload.github.com/'+repo+'/zip/'+rev else 'synthetic-local-fixture')
+        coverage={'sourceCoverage':compact.COVERAGE,'compactTree':subset} if subset else {}
+        stage='research';update(stage,archiveSha256=h,archiveName=archive.name,archiveBytes=n,officialSource=zurl,
+            sourceClass='public-github' if subset or zurl=='https://codeload.github.com/'+repo+'/zip/'+rev else 'synthetic-local-fixture',**coverage)
         if lineage:doc['authorRelease']=lineage
         from backend.product_brief import brief
         overview=brief(source_archive,repo,rev)
         from backend.repo_shape import inspect as inspect_shape
         overview['runtimeReadiness']=inspect_shape(source_archive,repo,rev)
-        if doc.get('sourceClass')=='public-github' and not lineage:
+        if doc.get('sourceClass')=='public-github' and not (lineage or subset):
             from backend.runtime_evidence import inspect_snapshot
             doc['runtimeEvidence']=inspect_snapshot(source_archive,repo=repo,revision=rev,archive_sha256=h)
         if lineage:
             overview['runtimeReadiness'].update(runtimeArtifact='exact-commit-author-browser-release',sourceBuildReproduced=False)
+        if subset:
+            overview['runtimeReadiness'].update(runtimeArtifact=compact.COVERAGE,fullRepositoryArchive=False,
+                                                sourceBuildReproduced=False)
         save(secure(reports_root(),id+'-brief.json'),overview)
         prep=None
-        if not lineage and doc.get("sourceClass")=="public-github" and (
+        if not (lineage or subset) and doc.get("sourceClass")=="public-github" and (
             "react" in overview["runtimeReadiness"].get("declaredFrontend",[]) or overview["runtimeReadiness"].get("hasEligibleNpmLock") or
             overview["runtimeReadiness"].get("possiblePinnedClassicCdn") or
             overview["runtimeReadiness"].get("possibleReviewedBrowserVendor") or
@@ -379,6 +456,8 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         if not path.is_file():raise GateError('startup','offline_trial_did_not_emit_receipt')
         gate=read(path,1000000)
         if gate.get('repo')!=repo or gate.get('revision')!=rev or gate.get('archiveSha256')!=h or gate.get('runId')!=id:raise GateError('result','trial_identity_mismatch')
+        if subset and gate.get('browserSubset')!=compact.scope_summary(subset):
+            raise GateError('startup','compact_browser_worker_source_not_verified')
         if selected_entry and gate.get('selectedEntry')!=selected_entry:raise GateError('input','reviewed_entry_did_not_reach_browser_worker')
         from tools.preview_contract import selected as select_preview, observed_previews
         naturally_verified=proc.returncode==0 and gate.get('status')=='verified' and gate.get('filmPass') is False
@@ -464,7 +543,9 @@ def finalize_failure(doc,archive,announce,*,author=None):
         doc['automaticRecovery']=progress
         doc['updated']=utc()
         recovery(doc);record(doc);announce(dict(doc))
-    if archive is None:
+    if doc.get('sourceCoverage')==compact.COVERAGE:
+        run_selected(doc,report=recovered)
+    elif archive is None:
         if run_selected(doc,report=recovered) is None:
             run_source_only(doc,report=recovered)
     elif eligible(doc):
@@ -522,12 +603,18 @@ def finish_campaign(doc,archive,update):
     package=read(secure(job_dir(did),'qa-screening',rid,'review.json')) if qa_d else read(secure(DATA,'reels',rid,'review.json'))
     operator=doc.get('recoveryMode')=='operator-selected-entry'
     author=doc.get('recoveryMode')=='author-browser-release'
-    provenance='author-browser-release' if author else 'operator-selected-entry' if operator else 'native-github-single-session' if doc.get('sourceClass')=='public-github' else 'synthetic-local-regression' 
+    subset=compact.for_task(doc) if doc.get('sourceCoverage')==compact.COVERAGE else None
+    provenance=('author-browser-release' if author else 'operator-selected-entry' if operator else
+        compact.FILM_PROVENANCE if subset else 'native-github-single-session' if doc.get('sourceClass')=='public-github'
+        else 'synthetic-local-regression')
     if package.get('source')!=did or package.get('archiveSha256')!=doc.get('archiveSha256') or package.get('provenance')!=provenance or not package.get('cut',{}).get('nativeDecodedChecks'):raise GateError('screening','output_not_bound_to_this_github_run')
     if author and (package.get('authorRelease')!=doc.get('authorRelease') or
                    package.get('sourceArchiveSha256')!=doc.get('sourceArchiveSha256') or
                    package.get('sourceBuildReproduced') is not False or package.get('automaticFirstPass') is not False):
         raise GateError('screening','author_release_lineage_not_preserved')
+    if subset and (package.get('compactTree')!=subset or package.get('sourceCoverage')!=compact.COVERAGE or
+                   package.get('sourceBuildReproduced') is not False or package.get('automaticFirstPass') is not False):
+        raise GateError('screening','compact_browser_source_lineage_not_preserved')
     if operator and (package.get('selectedEntry')!=doc.get('selectedEntry') or package.get('automaticFirstPass') is not False):raise GateError('screening','chosen_entry_lineage_not_preserved')
     update('screening',reason='encoded_frames_matched_native_result_and_tracks_verified',nativeDecodedCount=len(package['cut']['nativeDecodedChecks']))
     if qa_d:

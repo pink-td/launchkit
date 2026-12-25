@@ -10,12 +10,12 @@ def record(t):
                           for i,phase in enumerate(('start','pause'))})
 
 
-def run(*ticks, pixels=None):
+def run(*ticks, pixels=None, shifts=(0,0,0)):
     f=ImageFont.load_default(size=62)
     frames=[]
     for i,s in enumerate(pixels or ticks):
         im=Image.new('RGB',(1600,1000),'white')
-        ImageDraw.Draw(im).text((300,250),s,fill='black',font=f)
+        ImageDraw.Draw(im).text((300,250+shifts[i]),s,fill='black',font=f)
         sink=io.BytesIO()
         im.save(sink,format='JPEG',quality=90)
         frames.append((10+1.20*i,sink.getvalue()))
@@ -52,6 +52,67 @@ class TimerProof(unittest.TestCase):
         start['surfaceFrames']=[(10+i*.1,b) for i,(_,b) in enumerate(start['surfaceFrames'])]
         self.assertIsNone(timer.verify(idle,start,start,self.plan(0))[0])
 
+
+
+def switching(*ticks, phases=('start','pause','pause'), shape='shared', pixels=None, shifts=(0,0,0)):
+    trial=run(*ticks,pixels=pixels,shifts=shifts)
+    for records,active,dy in zip(trial['surfaces'],phases,shifts):
+        r=records[0]
+        r['transport']=shape
+        r['box'][1]+=dy
+        r['controls']={q:dict(key='id:transport' if shape=='shared' else 'id:'+q,
+                               box=[290,350+dy,90 if q=='pause' else 70,33] if q==active else None,
+                               enabled=q==active)
+                       for q in ('start','pause')}
+    return trial
+
+
+class NativeTransportShapes(unittest.TestCase):
+    def test_single_or_alternating_button_start_and_resume(self):
+        for shape in ('shared','alternating'):
+            idle=switching('30:00','30:00','30:00',phases=('start',)*3,shape=shape)
+            first=switching('30:00','29:59','29:58',shape=shape)
+            second=switching('30:00','29:58','29:57',shape=shape)
+            start=timer._rows(first['surfaces'][0][0])[0]
+            a,count=timer.verify(idle,first,second,[dict(op=timer.OP,row=start,value=timer.PROBES[0])])
+            self.assertGreater(count,20)
+            running=switching('29:57','29:56','29:55',phases=('pause',)*3,shape=shape)
+            hold=switching('29:57','29:57','29:57',phases=('pause','start','start'),shape=shape)
+            other=switching('29:58','29:57','29:57',phases=('pause','start','start'),shape=shape)
+            pause=timer._rows(hold['surfaces'][0][0])[0]
+            z,count=timer.verify(running,hold,other,[dict(op=timer.OP,row=pause,value=timer.PROBES[1])])
+            self.assertGreater(count,20)
+            self.assertTrue(timer.linked(hold,a,z))
+
+    def test_clock_panel_reflow_is_not_itself_a_tick(self):
+        idle=switching('30:00','30:00','30:00',phases=('start',)*3)
+        first=switching('30:00','29:59','29:58',shifts=(0,23,23))
+        alt=switching('30:00','29:58','29:57',shifts=(0,23,23))
+        row=timer._rows(first['surfaces'][0][0])[0]
+        plan=[dict(op=timer.OP,row=row,value=timer.PROBES[0])]
+        evidence,_=timer.verify(idle,first,alt,plan)
+        self.assertIsNotNone(evidence)
+        self.assertTrue(timer.shows(first,-1,evidence))
+        impostor=switching('30:00','29:59','29:58',pixels=('30:00',)*3,shifts=(0,23,23))
+        self.assertIsNone(timer.verify(idle,first,impostor,plan)[0])
+        alt['surfaces'][1][0]['controls']['pause']['box'][1]-=19
+        self.assertIsNone(timer.verify(idle,first,alt,plan)[0])
+
+    def test_reject_label_only_hover_ticks_and_unrelated_toggles(self):
+        idle=switching('30:00','30:00','30:00',phases=('start',)*3)
+        first=switching('30:00','29:59','29:58')
+        row=timer._rows(first['surfaces'][0][0])[0]
+        plan=[dict(op=timer.OP,row=row,value=timer.PROBES[0])]
+        for unsafe in (
+            switching('30:00','30:00','30:00'), # letters changed, seconds did not
+            switching('30:00','29:59','29:59'), # one tick then stops
+            switching('30:00','29:59','29:58',phases=('start',)*3),
+            switching('30:00','29:59','29:58',pixels=('30:00',)*3),
+        ):
+            self.assertIsNone(timer.verify(idle,first,unsafe,plan)[0])
+        self.assertIsNone(timer.verify(first,first,first,plan)[0])
+        first['surfaces'][2][0]['controls']['pause']['box'][0]+=220
+        self.assertIsNone(timer.verify(idle,first,first,plan)[0])
 
 if __name__=='__main__':
     unittest.main()

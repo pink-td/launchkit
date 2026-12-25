@@ -126,6 +126,13 @@ def bind(did, stream):
         raise Stop("input", "no_valid_verified_seed_take")
     stream.seek(0)
     snap = gate.Snapshot(stream, repo, rev)
+    try:
+        snap.bind_public_subset(getattr(stream,"name",None),did,rev,digest)
+        if snap.compact_scope!=receipt.get("browserSubset"):
+            raise Stop("input","source_browser_subset_witness_mismatch")
+    except (Stop,gate.Rejection):
+        snap.z.close()
+        raise
     entry = seeds[0].entry
     override=receipt.get("selectedEntry")
     if override and override!=entry or entry not in snap.entries(limit=8 if override else 3,manual=bool(override)):
@@ -133,6 +140,9 @@ def bind(did, stream):
         raise Stop("build", "seed_entry_not_available_offline")
     from tools.vue2_static_precompile import PENDING as VUE_PENDING
     issue=snap.references(entry)
+    if snap.compact_scope and (entry!="index.html" or issue or snap.generated.get(entry) or snap.virtual.get(entry)):
+        snap.z.close()
+        raise Stop("build","compact_original_committed_page_no_longer_available")
     trial_groups=[g for g in receipt.get("runs",[]) if g.get("entry")==entry]
     trial_build=trial_groups[0].get("staticBuild") if len(trial_groups)==1 else None
     trial_vue=trial_build.get("vue2StaticProjection") if isinstance(trial_build,dict) else None
@@ -153,6 +163,7 @@ def bind(did, stream):
         "seedEntry": entry, "previewContract":preview.get("schema"),
         "staticBuild":snap.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False},
     }
+    if snap.compact_scope:provenance["browserSubset"]=snap.compact_scope
     return snap, entry, seeds, provenance
 
 
@@ -167,6 +178,8 @@ def session(browser, snapshot, entry):
     intercepted = Counter()
     doc_served = False
     count, served = 0, 0
+    initial=True
+    omitted_stills=set()
     try:
         def serve(route):
             nonlocal doc_served, count, served
@@ -175,6 +188,11 @@ def session(browser, snapshot, entry):
             try:
                 u = urlsplit(req.url)
                 rel = route_path(u.path)
+                if (count<=160 and doc_served and
+                    snapshot.missing_initial_still(req,u,rel,entry,page,initial,omitted_stills)):
+                    omitted_stills.add(rel)
+                    intercepted["omitted_initial_still"]+=1
+                    return route.abort()
                 if (u.scheme != "https" or u.netloc != "preview.invalid" or req.method != "GET"
                         or count > 160 or served >= 18_000_000
                         or (req.resource_type == "document" and (doc_served or rel != page_name))
@@ -232,6 +250,10 @@ def session(browser, snapshot, entry):
             page.wait_for_timeout(360)
         except Error:
             raise Stop("startup", "document_unavailable") from None
+        finally:
+            initial=False
+        if snapshot.compact_scope and any(k.startswith("blocked_") for k in intercepted):
+            raise Stop("startup","compact_original_webpage_requires_unavailable_resource")
         try:gate.begin_preview(page,page_name,navigation,doc_served)
         except gate.Rejection as exc:raise Stop(exc.stage,exc.reason) from None
         gate.observed(page)

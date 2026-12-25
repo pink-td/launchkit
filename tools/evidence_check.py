@@ -155,9 +155,16 @@ def final_picture(reels, did, rid, task, trial_sha, narrative_sha, take_sha,
         raise Unverified("no_linked_film_for_this_task")
     folder = _safe(reels, rid)
     m, review_sha = record(_safe(folder, "review.json"))
-    need(m.get("id") == rid and m.get("source") == did and
+    from tools import compact_github_browser_source as compact
+    subset=compact.for_task(task) if task.get("sourceCoverage") else None
+    provenance=compact.FILM_PROVENANCE if subset else "native-github-single-session"
+    if subset:
+        need(m.get("compactTree")==subset and m.get("sourceCoverage")==compact.COVERAGE and
+             m.get("automaticFirstPass") is False and m.get("sourceBuildReproduced") is False,
+             "browser_subset_film_must_disclose_limited_source")
+    need(m.get("id") ==rid and m.get("source") == did and
          m.get("schema") == "studio/native-campaign/v1" and
-         m.get("provenance") == "native-github-single-session" and
+         m.get("provenance") == provenance and
          m.get("technicalCandidate") is True and m.get("operatorSupplement") is None and
          all(m.get(k) == task.get(k) for k in ("repo", "revision", "archiveSha256")) and
          m.get("trialSha256") == trial_sha and m.get("narrativeSha256") == narrative_sha and
@@ -198,8 +205,24 @@ def final_picture(reels, did, rid, task, trial_sha, narrative_sha, take_sha,
 
 def cleaned_public_archive(task, name, archive_path):
     """A missing owned ZIP can be reported, never mistaken for rehashed bytes."""
+    from tools import compact_github_browser_source as compact
     owned=task.get("snapshotAcquisition")
     did,repo,rev=task.get("id"),task.get("repo"),task.get("revision")
+    if task.get("sourceCoverage"):
+        try:compact.for_task(task)
+        except compact.Refused:return False
+        info=task.get("browserSubsetAcquisition")
+        lineage=bool(isinstance(owned,dict) and owned.get("terminal")=="archive_exceeds_12_mib_budget" and
+                     isinstance(info,dict) and info.get("status")=="verified_browser_subset" and
+                     info.get("snapshotIsTaskOwned") is True and info.get("archiveBytes")==task.get("archiveBytes") and
+                     type(task.get("archiveBytes")) is int and 0<task["archiveBytes"]<=compact.MAX_BYTES)
+    else:
+        lineage=bool(isinstance(repo,str) and isinstance(rev,str) and
+                     task.get("officialSource")=="https://codeload.github.com/"+repo+"/zip/"+rev and
+                     type(task.get("archiveBytes")) is int and 0<task["archiveBytes"]<=48*1024**2 and
+                     isinstance(owned,dict) and owned.get("snapshotIsTaskOwned") is True and
+                     owned.get("terminal")=="verified_complete_snapshot" and
+                     owned.get("archiveBytes")==task["archiveBytes"] and owned.get("partialBytesReused") is False)
     return bool(not archive_path.exists() and not archive_path.is_symlink()
                 and _validated(IDENT,did) and _validated(REPO,repo) and _validated(REV,rev)
                 and re.fullmatch(r"owned-"+re.escape(did)+r"-[0-9a-f]{24}[.]zip",name)
@@ -207,12 +230,7 @@ def cleaned_public_archive(task, name, archive_path):
                 and task.get("sourceClass")=="public-github" and task.get("status")=="candidate"
                 and task.get("stage")=="delivery" and task.get("filmPass") is True
                 and _validated(REEL,task.get("nativeCandidate")) and _validated(SHA,task.get("filmSha256"))
-                and task.get("officialSource")=="https://codeload.github.com/"+repo+"/zip/"+rev
-                and type(task.get("archiveBytes")) is int and 0<task["archiveBytes"]<=48*1024**2
-                and isinstance(owned,dict) and owned.get("snapshotIsTaskOwned") is True
-                and owned.get("terminal")=="verified_complete_snapshot"
-                and owned.get("archiveBytes")==task["archiveBytes"]
-                and owned.get("partialBytesReused") is False)
+                and lineage)
 
 
 def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=decode_patches):
@@ -247,7 +265,11 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
         need(_validated(ARCHIVE, name), "invalid_local_archive_identifier")
         holdouts = _safe(base, "holdouts")
         zipped = _safe(holdouts, "input", name)
+        from tools import compact_github_browser_source as compact
+        subset=compact.for_task(task) if task.get("sourceCoverage") else None
+        if subset:out["source"]["browserSubset"]=compact.scope_summary(subset)
         if _matches(zipped, archive, 48 * 1024**2):
+            if subset:compact.for_task(task,zipped)
             out["source"].update(status="verified", archiveSha256=archive, archiveRehashed=True)
         else:
             need(cleaned_public_archive(task,name,zipped),
@@ -266,7 +288,8 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
         need(trial_sha == task.get("receiptSha256") and _source(gate, identity, "runId") and
              gate.get("schema") == "launchkit.offline_trial/v1" and gate.get("offline") is True and
              gate.get("filmPass") is False and _validated(SHA, gate.get("runnerSha256")) and
-             gate.get("runnerSha256") == task.get("runnerSha256"),
+             gate.get("runnerSha256") == task.get("runnerSha256") and
+             gate.get("browserSubset")==out["source"].get("browserSubset"),
              "offline_trial_is_not_bound_to_this_task")
         out["source"].update(trialSha256=trial_sha, localTrial=f"/diagnosis/{did}/trial.json")
         need(gate.get("status") == "verified", "offline_trial_did_not_verify_a_native_action")
@@ -277,7 +300,8 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
         proof, narrative_sha = record(_safe(nar, "narrative.json"))
         need(narrative_sha == task["narrativeSha256"] and _source(proof, identity, "id") and
              proof.get("schema") == "launchkit.narrative_capture/v1" and proof.get("sameSession") is True and
-             proof.get("trialSha256") == trial_sha and proof.get("trialRunnerSha256") == gate["runnerSha256"],
+             proof.get("trialSha256") == trial_sha and proof.get("trialRunnerSha256") == gate["runnerSha256"] and
+             proof.get("browserSubset")==out["source"].get("browserSubset"),
              "narrative_is_not_bound_to_this_task_and_trial")
         out["source"].update(narrativeSha256=narrative_sha, localNarrative=f"/diagnosis/{did}/narrative.json")
         take_sha, count, steps, before, actions, results = raw_steps(nar, proof)
