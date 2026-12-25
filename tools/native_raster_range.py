@@ -131,6 +131,32 @@ OBSERVE_JS = r"""
   if(labels.length!==1)return null;
   return {key:identity(labels[0]),by:'visible-sibling-number',livePercent:hasPercent(labels[0],current)};
  }
+ function plainBrightness(e) {
+   if(!brightness||window!==top||e.labels.length||e.hasAttribute('aria-label')||
+      e.hasAttribute('aria-labelledby')||e.hasAttribute('aria-describedby')||
+      e.hasAttribute('title')||e.hasAttribute('aria-valuetext')||e.hasAttribute('role'))return null;
+   const p=e.parentElement;
+   if(!p||!['DIV','SECTION','FIELDSET'].includes(p.tagName)||p.children.length!==2||
+      p.children[1]!==e||p.hasAttribute('aria-label')||p.hasAttribute('aria-labelledby')||
+      p.hasAttribute('title')||[...p.childNodes].some(n=>n.nodeType===3&&text(n.nodeValue)))return null;
+   const l=p.children[0],k=identity(l);
+   if(!['P','LABEL'].includes(l.tagName)||!k||l.childElementCount||
+      l instanceof HTMLLabelElement&&(l.control||l.hasAttribute('for'))||
+      l.hasAttribute('aria-label')||l.hasAttribute('aria-labelledby')||l.hasAttribute('title')||
+      l.hasAttribute('role')||l.hasAttribute('tabindex')||!geometry(l,true)||
+      !/^brightness:?$/i.test(text(l.innerText))||text(l.innerText)!==text(l.textContent))return null;
+   if(['::before','::after'].some(s=>!['none','normal','""'].includes(getComputedStyle(l,s).content)))return null;
+   return {key:k,by:'visible-sibling-plain-brightness',livePercent:false};
+ }
+ function competingBrightness(e){
+   const p=e.parentElement;
+   return (e.labels&&[...e.labels].some(l=>/^brightness\b/i.test(text(l.innerText)))||
+      [e.getAttribute('aria-label'),e.title].some(s=>/^brightness\b/i.test(text(s)))||
+      (e.hasAttribute('aria-labelledby')&&text(e.getAttribute('aria-labelledby')).split(' ').some(id=>{
+        const n=document.getElementById(id);return n&&/^brightness\b/i.test(text(n.innerText));}))||
+      (p&&[...p.children].some(n=>n!==e&&['P','LABEL','SPAN'].includes(n.tagName)&&
+        /^brightness\b/i.test(text(n.innerText))&&geometry(n,false))));
+ }
  const entries=[...document.querySelectorAll('input[type=range]')];
  if(entries.length>32||
     document.querySelector('input[type=password],input[autocomplete="one-time-code"],input[autocomplete^="cc-"]'))return null;
@@ -146,8 +172,11 @@ OBSERVE_JS = r"""
      (brightness?(step!=='1'):!/^[0-9]{1,3}(?:\.[0-9]{1,4})?$/.test(step)))continue;
   const value=e.valueAsNumber;
   if(!Number.isFinite(value)||value<0||value>high)continue;
-  const b=bind(e,key,value);
-  if(b&&(!brightness||box[3]>=8||b.livePercent))candidates.push({key,box,kind:brightness?'native-brightness-range':'native-grayscale-range',
+  const old=bind(e,key,value);
+  const b=old||plainBrightness(e);
+  if(b?.by==='visible-sibling-plain-brightness'&&
+     entries.some(other=>other!==e&&geometry(other,true)&&competingBrightness(other)))continue;
+  if(b&&(!brightness||box[3]>=8||b.livePercent||b.by==='visible-sibling-plain-brightness'))candidates.push({key,box,kind:brightness?'native-brightness-range':'native-grayscale-range',
                         mode,stamp:performance.timeOrigin,labelKey:b.key,labelBoundBy:b.by,visibleLivePercent:b.livePercent,min:0,max:high,step,value});
  }
  return candidates.length===1?candidates[0]:null;
@@ -187,13 +216,15 @@ def _fact(r,mode="grayscale"):
     if not all(isinstance(r.get(k),str) and KEY.fullmatch(r[k]) for k in ("key","labelKey")):
         return None
     role=r.get("labelBoundBy")
-    if role not in ("aria-label","aria-labelledby","native-label","visible-sibling-number") or (
+    if role not in ("aria-label","aria-labelledby","native-label","visible-sibling-number","visible-sibling-plain-brightness") or (
        (r["key"]==r["labelKey"]) is not (role=="aria-label")):
+        return None
+    if role=="visible-sibling-plain-brightness" and (mode!="brightness" or r.get("visibleLivePercent") is not False):
         return None
     epoch,value,step=r.get("stamp"),r.get("value"),r.get("step")
     if (not _box(r.get("box"),mode) or
         (mode=="brightness" and r["box"][3]<8 and
-         (r.get("visibleLivePercent") is not True or role=="aria-label")) or type(epoch) not in (int,float) or not math.isfinite(epoch) or epoch<=0 or
+         role!="visible-sibling-plain-brightness" and (r.get("visibleLivePercent") is not True or role=="aria-label")) or type(epoch) not in (int,float) or not math.isfinite(epoch) or epoch<=0 or
         type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=high or
         type(r.get("min")) is not int or type(r.get("max")) is not int or (r["min"],r["max"])!=(0,high) or
         not isinstance(step,str) or not NUM.fullmatch(step) or (mode=="brightness" and step!="1")):
