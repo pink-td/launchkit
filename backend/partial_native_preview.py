@@ -12,10 +12,11 @@ from zipfile import ZipFile
 
 from backend import editorial_render as ed
 from backend import evidence_reel as E
-from backend.core import DATA
+from backend.core import DATA, ROOT
 from tools.job_storage import allowed_archive, allowed_job, archive_path, job_dir
 from tools.media_workspace import enough_for
 from tools.preview_contract import selected
+from tools.source_archive_reference import reference, read_owned
 
 SCHEMA = "launchkit.partial-native-preview.v1"
 RECIPE = "native-action-stills/1"
@@ -378,9 +379,16 @@ def render(did):
     try:
         doc = E.read(E.secure(DATA,"diagnoses",did+".json"),400000)
         _required_state(doc,did)
-        name = doc.get("archiveName") or doc["archiveSha256"]+".zip"
-        _require(name==doc["archiveSha256"]+".zip", "partial_fixed_archive_path_mismatch")
-        return _render(did,doc,job_dir(did),archive_path(name))
+        try:
+            name, owned = reference(doc,did,implicit_shared=True)
+        except ValueError:
+            raise PartialBlocked("partial_fixed_archive_path_mismatch") from None
+        if owned:
+            archive, _, _ = read_owned(ROOT,doc,did)
+            _require(archive_path(name)==archive, "partial_fixed_archive_path_mismatch")
+        else:
+            archive = archive_path(name)
+        return _render(did,doc,job_dir(did),archive)
     except PartialBlocked:
         raise
     except ed.EditorialBlocked as exc:

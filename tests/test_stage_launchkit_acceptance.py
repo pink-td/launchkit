@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -23,7 +24,28 @@ class LocalStage(unittest.TestCase):
             (self.root/folder/'__pycache__').mkdir()
             (self.root/folder/'__pycache__'/'x').write_bytes(b'never copied')
             (self.root/folder/'direct_url.json').write_bytes(b'never copied')
-        self.git('add','backend/main.py')
+        locks={}
+        recipes={}
+        for folder,name,names in (('vendor_local_react','INSTALLED_LOCK',launch._REACT_FILES),
+                                  ('vendor_local_react18','REACT18_LOCK',launch._REACT_FILES),
+                                  ('vendor_local_react18','REACT18_DOM_EXTENSION',launch._REACT_EXTENSION)):
+            recipes[name]={}
+            for asset in sorted(names):
+                rel='tools/'+folder+'/'+asset
+                path=self.root/rel
+                path.parent.mkdir(parents=True,exist_ok=True)
+                data=('fixture for '+rel).encode('ascii')
+                path.write_bytes(data)
+                recipes[name][asset]=locks[rel]=hashlib.sha256(data).hexdigest()
+        self.asset_paths=set(locks)
+        (self.root/'tools/vendor_local_react/not-approved.js').write_text('must not be copied')
+        (self.root/'tools/launchkit_doctor.py').write_text(
+            '_RENDER_LOCKS = '+repr({k:v for k,v in locks.items() if k in launch._RENDER_PATHS})
+            +'\nraise AssertionError("never import fixture doctor")\n',encoding='utf-8')
+        (self.root/'tools/offline_react.py').write_text(
+            ''.join(k+' = '+repr(v)+'\n' for k,v in recipes.items())
+            +'raise AssertionError("never import fixture React recipe")\n',encoding='utf-8')
+        self.git('add','backend/main.py','tools/launchkit_doctor.py','tools/offline_react.py')
         self.commit=self.commit_tree()
         (self.root/'backend/main.py').write_bytes(b'# dirty\n')
         (self.root/'dot-review.env').write_bytes(b'do not copy this secret')
@@ -52,6 +74,34 @@ class LocalStage(unittest.TestCase):
                          dict(schema='launchkit.local-acceptance/v1',workspace=str(self.root),
                               commit=self.commit,port=44329))
         self.assertFalse((dest/'.git').exists())
+
+        for asset in self.asset_paths:
+            self.assertEqual((dest/asset).read_bytes(),(self.root/asset).read_bytes())
+
+        self.assertFalse((dest/'tools/vendor_local_react/not-approved.js').exists())
+        self.assertEqual(len(self.asset_paths),14)
+
+    def test_required_lock_refuses_missing_or_wrong_bytes_before_staging(self):
+        path=self.root/sorted(self.asset_paths-launch._RENDER_PATHS)[0]
+        data=path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError,'Required locked renderer asset'):
+            launch.stage(self.root,self.commit)
+        path.write_bytes(b'x'*len(data))
+        with self.assertRaisesRegex(ValueError,'Required locked renderer asset'):
+            launch.stage(self.root,self.commit)
+        self.assertFalse((self.root/'workbench').exists())
+
+    def test_recipe_disagreement_cannot_publish(self):
+        p=self.root/'tools/launchkit_doctor.py'
+        text=p.read_text(encoding='utf-8')
+        actual=hashlib.sha256((self.root/sorted(launch._RENDER_PATHS)[0]).read_bytes()).hexdigest()
+        self.assertIn(actual,text)
+        p.write_text(text.replace(actual,'9'*64,1),encoding='utf-8')
+        self.git('add','tools/launchkit_doctor.py')
+        with self.assertRaisesRegex(ValueError,'asset locks disagree'):
+            launch.stage(self.root,self.commit_tree())
+        self.assertFalse((self.root/'workbench').exists())
 
     def test_low_space_preflight_and_existing_stage_are_not_modified(self):
         dest=launch.stage(self.root,self.commit)

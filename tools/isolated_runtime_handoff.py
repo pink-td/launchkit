@@ -10,6 +10,8 @@ from tools.local_public_resume import (
     ARCHIVE_LIMIT, COMMIT, DIGEST, RECEIPT_LIMIT, ROOT, TASK, Rejected, _matches, _read, _strict,
 )
 
+from tools.source_archive_reference import reference, read_owned
+
 
 _BLOCKING_STAGES = frozenset({'build', 'startup', 'action', 'result'})
 _TRACE_FIELDS = frozenset({
@@ -73,18 +75,24 @@ def prepare(did, expected_sha, *, root=ROOT):
         or d.get('officialSource') != url
         or d.get('authorRelease') is not None
         or not _matches(DIGEST, sha)
-        or d.get('archiveName') != sha + '.zip'
         or d.get('status') != 'failed'
         or d.get('filmPass') is not False
         or not isinstance(stage, str) or stage not in _BLOCKING_STAGES
     ):
         raise Rejected('runtime_handoff_requires_pinned_public_source')
     try:
-        archive = root / 'workbench' / 'holdouts' / 'input' / (sha + '.zip')
-        packet = _read(archive, root, ARCHIVE_LIMIT)
-    except (OSError, ValueError, RuntimeError):
+        name,owned=reference(d,did)
+    except Rejected:
+        raise Rejected('runtime_handoff_requires_pinned_public_source') from None
+    try:
+        if owned:
+            _,packet,info=read_owned(root,d,did)
+        else:
+            archive=root/'workbench'/'holdouts'/'input'/name
+            packet=_read(archive,root,ARCHIVE_LIMIT)
+            info=inspect_snapshot_bytes(packet,revision=rev,archive_sha256=sha,repo=repo)
+    except (OSError,ValueError,RuntimeError):
         raise Rejected('runtime_handoff_copy_source_missing_or_unsafe') from None
-    info = inspect_snapshot_bytes(packet, revision=rev, archive_sha256=sha, repo=repo)
     if info['stages']['metadata'] != 'observed':
         raise Rejected('runtime_handoff_source_identity_mismatch')
     if info['requiresVerifiedIsolation'] is not True:

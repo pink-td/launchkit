@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -20,6 +22,18 @@ MIN_FREE = 320*MIB
 EXTRA = 64*MIB
 PIN = re.compile(r'[a-f0-9]{40}')
 DEPENDENCIES = ('.runtime','node_modules')
+_RENDER_DOCTOR = 'tools/launchkit_doctor.py'
+_RENDER_PATHS = frozenset({
+    'tools/vendor_local_react/PROVENANCE.json',
+    'tools/vendor_local_react18/PROVENANCE.json',
+    'tools/vendor_local_react18/react-runtime-dom.mjs',
+    'tools/vendor_local_react18/react-dom.mjs',
+})
+_REACT_RECIPE = 'tools/offline_react.py'
+_REACT_FILES = frozenset({'PROVENANCE.json','LICENSE.txt','jsx-runtime.mjs','react-dom-client.mjs',
+                          'react-runtime.mjs','react.mjs'})
+_REACT_EXTENSION = frozenset({'react-runtime-dom.mjs','react-dom.mjs'})
+_LOCK_LIMIT = 4*MIB
 _RESERVED = re.compile(r'(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?',re.I)
 _BAD_NAMES = {'.git','.ssh','.aws','.npmrc','.netrc','.pypirc','credentials.json',
               'direct_url.json','debug.log','secrets.json','token.json','pip.conf','pip.ini',
@@ -95,6 +109,80 @@ def _tracked(root,commit):
     if not inventory:
         raise ValueError('Reviewed object has no files')
     return inventory
+
+
+def _recipe(root,commit,tracked,path):
+    if not 0 < tracked.get(tuple(path.split('/')),0) <= 512*1024:
+        raise ValueError('Reviewed asset lock recipe is missing: '+path)
+    try:
+        return ast.parse(_read_git(root,'show',commit+':'+path),filename=path)
+    except (SyntaxError,ValueError,TypeError,RecursionError):
+        raise ValueError('Reviewed asset lock recipe is not valid Python: '+path) from None
+
+
+def _literal_lock(tree,variable,names):
+    try:
+        assignments=[statement.value for statement in tree.body if isinstance(statement,ast.Assign)
+                     and any(isinstance(t,ast.Name) and t.id==variable for t in statement.targets)]
+        value=assignments[0] if len(assignments)==1 else None
+        if not isinstance(value,ast.Dict) or len(value.keys)!=len(names):
+            raise ValueError()
+        locks=ast.literal_eval(value)
+        if not isinstance(locks,dict) or set(locks)!=names or not all(
+                isinstance(x,str) and re.fullmatch(r'[0-9a-f]{64}',x) for x in locks.values()):
+            raise ValueError()
+        return locks
+    except (ValueError,TypeError,SyntaxError,RecursionError):
+        raise ValueError('Reviewed asset lock is not the exact approved literal: '+variable) from None
+
+
+def _locked_render_files(root,commit,tracked):
+    doctor=_recipe(root,commit,tracked,_RENDER_DOCTOR)
+    launch_locks=_literal_lock(doctor,'_RENDER_LOCKS',_RENDER_PATHS)
+    react=_recipe(root,commit,tracked,_REACT_RECIPE)
+    locks={}
+    for subdir,variable,names in (
+            ('vendor_local_react','INSTALLED_LOCK',_REACT_FILES),
+            ('vendor_local_react18','REACT18_LOCK',_REACT_FILES),
+            ('vendor_local_react18','REACT18_DOM_EXTENSION',_REACT_EXTENSION)):
+        locks.update({'tools/'+subdir+'/'+name:digest
+                      for name,digest in _literal_lock(react,variable,names).items()})
+    if any(locks.get(name)!=digest for name,digest in launch_locks.items()):
+        raise ValueError('Reviewed rendering and React asset locks disagree')
+    results=[]
+    for name,digest in sorted(locks.items()):
+        rel=_parts(name)
+        path=root.joinpath(*rel)
+        try:
+            for parent in reversed(path.parents):
+                if parent.is_relative_to(root) and parent!=root:
+                    _regular(parent,directory=True)
+            st=_regular(path)
+            if st.st_nlink!=1 or not 0 < st.st_size <= _LOCK_LIMIT:
+                raise ValueError()
+            with path.open('rb') as file:
+                opened=os.fstat(file.fileno())
+                if (opened.st_ino,opened.st_dev,opened.st_size)!=(st.st_ino,st.st_dev,st.st_size):
+                    raise ValueError()
+                contents=file.read(_LOCK_LIMIT+1)
+            if len(contents)!=st.st_size or hashlib.sha256(contents).hexdigest()!=digest:
+                raise ValueError()
+        except (ValueError,OSError):
+            raise ValueError('Required locked renderer asset absent or invalid: '+name) from None
+        results.append((rel,contents))
+    return results
+
+
+def _copy_render(dest,assets):
+    for rel,contents in assets:
+        target=dest.joinpath(*rel)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if target.exists():
+            if _regular(target).st_size!=len(contents) or target.read_bytes()!=contents:
+                raise ValueError('Reviewed archive disagrees with required locked renderer asset')
+            continue
+        with target.open('xb') as stream:
+            stream.write(contents)
 
 
 def _dependencies(root,groups):
@@ -199,8 +287,9 @@ def stage(root,commit):
     if not isinstance(commit,str) or not PIN.fullmatch(commit):
         raise ValueError('Pass the exact reviewed 40-character local commit')
     tracked=_tracked(root,commit)
+    render_assets=_locked_render_files(root,commit,tracked)
     dirs,files=_dependencies(root,DEPENDENCIES)
-    total=sum(tracked.values())+sum(x[1] for x in files)
+    total=sum(tracked.values())+sum(x[1] for x in files)+sum(len(data) for _,data in render_assets)
     # Include realistic block rounding and directory metadata, not just logical length.
     _check_space(root,total+8192*(len(tracked)+len(files)+len(dirs)))
     base=root/'workbench'/'release-builds'
@@ -210,6 +299,7 @@ def stage(root,commit):
     dest=base/('accept-'+commit[:12]+'-'+secrets.token_hex(4))
     dest.mkdir()
     _unpack(root,commit,dest,tracked)
+    _copy_render(dest,render_assets)
     _check_space(root,sum(x[1] for x in files)+8192*(len(files)+len(dirs)))
     for rel in dirs:
         dest.joinpath(*rel).mkdir()
