@@ -274,7 +274,8 @@ def audit(did, *, film=None, expected_revision=None, workspace=ROOT, decoder=dec
                 need(_validated(SHA, control) and _validated(SHA, replay) and control not in (replay, same),
                      "negative_witness_cannot_be_the_positive_outcome")
                 if phase == "negativeControl":
-                    need(p.get("negativeHoverFocusDidNotProduceResult") is True, "no_saved_negative_comparison")
+                    from tools.single_outcome_story import negative_witness
+                    need(negative_witness(p,step.get("resultKind")), "no_saved_negative_comparison")
                 else:
                     n = p.get("independentReplays")
                     need(type(n) is int and n >= 2 and p.get("separateLiveReplayMatchedContinuousTake") is True,

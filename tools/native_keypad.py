@@ -83,7 +83,16 @@ OBSERVE_JS = r"""
   if(!box||!key||!char||e.form||e.matches(':disabled')||badAttr.some(n=>e.hasAttribute(n))||
      e.querySelector('a[href],input,textarea,select,button,[contenteditable]')||
      sensitive.test([e.id,e.name,e.title,e.getAttribute('aria-label')].join(' '))||
-     box[2]<14||box[3]<14||box[2]>220||box[3]>120)return null;
+     // A physical equals key often spans multiple columns. Every digit
+     // and arithmetic operator keeps its original tighter geometry.
+     box[2]<14||box[3]<14||box[2]>(char==='='?520:220)||box[3]>120)return null;
+  if(box[2]>220){
+   const parent=e.parentElement, b=parent?.getBoundingClientRect();
+   // A wide equals must be a genuine key spanning its own nearby grid.
+   if(!b||getComputedStyle(parent).display!=='grid'||b.width>900||box[2]>.85*b.width||
+      box[0]<b.left-.5||box[0]+box[2]>b.right+.5||
+      !/^(?:=|equal|equals|calculate|calculate result)?$/i.test(norm(e.getAttribute('aria-label'))))return null;
+  }
   return {token:char,key,box};
  }
  const nodes=[...document.querySelectorAll('button')];
@@ -111,8 +120,31 @@ OBSERVE_JS = r"""
     if(e.form||e.tabIndex>=0&&!(e instanceof HTMLInputElement))continue;
     const box=geometry(e,true),key=id(e);
     const s=norm(e instanceof HTMLInputElement?e.value:e.innerText);
-    if(box&&key&&/^[0-9+\-*/.\u00d7\u00f7\u2212 ]{1,24}$/.test(s)&&box[2]<=660&&box[3]<=185)
-      out.push({key,box,shown:s});
+    if(!box||!key||!/^[0-9+\-*/.\u00d7\u00f7\u2212 ]{1,24}$/.test(s)||box[2]>660||box[3]>185)continue;
+    let readout={key,box,shown:s};
+    // A right-aligned output may size its box to the real glyphs. Bind
+    // their stable readout rail, not the initial width of the number zero.
+    const rail=e.parentElement;
+    if(!(e instanceof HTMLInputElement)&&rail&&/^(?:calculator )?(?:display|result|readout)$/i.test(norm(rail.getAttribute('aria-label')))){
+      const frame=geometry(rail,false),style=getComputedStyle(rail),textStyle=getComputedStyle(e);
+      const rk=id(rail),end=box[0]+box[2],padding=parseFloat(style.paddingRight);
+      if(!frame||!rk||rk===key||!['right','end'].includes(textStyle.textAlign)||textStyle.direction!=='ltr'||
+         style.display!=='flex'||style.flexDirection!=='column'||!['flex-end','end','flow-end'].includes(style.alignItems)||
+         frame[2]<110||!Number.isFinite(padding)||padding<0||padding>35||
+         Math.abs(end-(frame[0]+rail.clientLeft+rail.clientWidth-padding))>1.5)continue;
+      const width=Math.min(288,frame[2]-padding-6);
+      if(width<box[2]||end-width<frame[0])continue;
+      const bounds=[end-width,box[1],width,box[3]];
+      if([...rail.children].some(j=>{
+        if(j===e)return false;
+        const b=j.getBoundingClientRect(),z=getComputedStyle(j);
+        return z.display!=='none'&&z.visibility==='visible'&&b.width>=4&&b.height>=4&&
+             Math.min(b.right,end)-Math.max(b.left,bounds[0])>1&&
+             Math.min(b.bottom,bounds[1]+bounds[3])-Math.max(b.top,bounds[1])>1;
+      }))continue;
+      readout={key,box:bounds,shown:s,rightRailKey:rk};
+    }
+    out.push(readout);
    }
    return out;
  }
@@ -183,6 +215,9 @@ def _record(o):
             return None
         identity.add(value["key"])
         boxes.append(box)
+    rail=result.get("rightRailKey")
+    if rail is not None and (not _valid_key(rail) or rail in identity or not 75<=result["box"][2]<=288):
+        return None
     if any(value.get("token")!=token for token,value in keys.items()):
         return None
     if expression is not None and (not isinstance(expression.get('shown'),str) or not re.fullmatch(r'[0-9+\-*/.\u00d7\u00f7\u2212= ]{0,32}',expression['shown'])):return None
@@ -200,7 +235,8 @@ def observe(page):
 
 
 def _shape(o):
-    return o["key"],o["result"]["key"],(o.get("expression") or {}).get("key"),tuple(sorted((k,v["key"]) for k,v in o["keys"].items()))
+    ordered=(o["key"],o["result"]["key"],(o.get("expression") or {}).get("key"),tuple(sorted((k,v["key"]) for k,v in o["keys"].items())))
+    return ordered+(o["result"]["rightRailKey"],) if o["result"].get("rightRailKey") else ordered
 
 
 def _near(a,b,n=3):

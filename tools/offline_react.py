@@ -786,11 +786,40 @@ def _declared_alias_target(aliases,owner,base,value,has,declared):
     return candidate[0]
 
 
-def _generic_profile(base,files):
+def local_only_browser_manifest(root,base,has):
+    # A package-manager lock is unnecessary only when the admitted client
+    # graph is wholly in the ZIP and no declared runtime/config alters it.
+    if not isinstance(root,dict):
+        return False
+    for key in ("dependencies","optionalDependencies","peerDependencies","imports"):
+        if key in root and root[key]!={}:
+            return False
+    for key in ("bundledDependencies","bundleDependencies","workspaces"):
+        if key in root and root[key]!=[]:
+            return False
+    dev=root.get("devDependencies",{})
+    if not isinstance(dev,dict) or set(dev)-{"typescript","vite"} or any(
+            not isinstance(v,str) or not re.fullmatch(r"[~^]?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.-]+)?",v)
+            for v in dev.values()):
+        return False
+    return not any(has(posixpath.join(base,prefix+ext))
+        for prefix in ("vite.config","webpack.config","rollup.config","postcss.config","babel.config",".postcssrc",".babelrc")
+        for ext in ("",".js",".cjs",".mjs",".ts",".cts",".mts",".json",".yml",".yaml"))
+
+
+def _generic_profile(base,files,has):
     from tools.browser_vendor import LockedBrowserPackages
     manifest=posixpath.join(base,"package.json")
     lockpath=posixpath.join(base,"package-lock.json")
-    root=_mapping_json(ts._bytes(files,manifest,80*1024),"invalid_browser_client_manifest")
+    raw=ts._bytes(files,manifest,80*1024)
+    root=_mapping_json(raw,"invalid_browser_client_manifest")
+    if not has(lockpath):
+        if not local_only_browser_manifest(root,base,has):
+            raise Unsupported("local_browser_graph_requires_no_external_runtime_or_custom_build")
+        return dict(staticBrowserProfile=True,kind="plain-client-archive-only",
+                    manifestSha256=_sha(raw),lockSha256=None,
+                    lockPolicy="not-used-no-runtime-dependencies",additionalDeclaredButNotLoaded=0,
+                    projectConfigExecuted=False,declaredServerPipelineExecuted=False),None,root
     lock=ts._bytes(files,lockpath,2*1024**2)
     deps=root.get("dependencies",{})
     if (not isinstance(deps,dict) or len(deps)>180 or any(k in deps for k in
@@ -857,7 +886,9 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
             vendor={posixpath.join(base,k):v for k,v in _installed_vendor(home,locks).items()}
             if home.name=="vendor_local_react18":bare["react-dom"]="react-dom.mjs"
     else:
-        qualification,external_lock,project_manifest=_generic_profile(base,files)
+        qualification,external_lock,project_manifest=_generic_profile(base,files,has)
+        if external_lock is None:
+            registry_fetch=False
         bare={};vendor={};versions={};locks={}
         deadline=time.monotonic()+(40 if registry_fetch else SECONDS)
     local_view=_declared_local_aliases(base,files,has) if react else None
@@ -981,6 +1012,8 @@ def _compile_react(entry,files,exists=None,*,registry_fetch=False,profile="react
                 vendor_used.add(dep)
                 target=posixpath.join(base,PREFIX+bare[dep])
             else:
+                if external_lock is None:
+                    raise _link_failure_at(Unsupported("browser_runtime_dependency_requires_exact_npm_lock"),path,dep)
                 target=enrolled(dep,names=names)
                 direct_public.add(dep)
             patches.append((lo,hi,json.dumps(_rel_import(target,path))))

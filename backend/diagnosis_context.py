@@ -145,9 +145,10 @@ def _saved(base,doc,out,trial_hash,runner):
             idx[0]<end_prior or not all(_numeric(step.get(k)) and abs(seconds[j]-step[k])<=.015
             for j,k in zip(idx,('beginSec','resultSec','endSec')))):
             return 0
+        from tools.single_outcome_story import negative_witness
         proof=step.get('proof')
         if (not isinstance(proof,dict) or type(proof.get('independentReplays')) is not int or
-            proof['independentReplays']<2 or proof.get('negativeHoverFocusDidNotProduceResult') is not True or
+            proof['independentReplays']<2 or not negative_witness(proof,step.get('resultKind')) or
             type(step.get('rawCDPFrames')) is not int or step['rawCDPFrames']<1 or
             type(step.get('pixels')) is not int or step['pixels']<=0):
             return 0

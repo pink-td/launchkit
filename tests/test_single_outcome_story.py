@@ -33,6 +33,35 @@ def example():
 
 
 class SingleOutcome(unittest.TestCase):
+    def test_markdown_only_allows_real_fill_preview_and_two_cdp_moments(self):
+        from tools import native_empty_markdown as M
+        s,c=example()
+        s.update(resultKind=M.KIND,visibleResult=M.SAMPLE)
+        s['proof']['negativePlainTextInSameViewDidNotProduceHeading']=True
+        c['seconds']=[0.,.10,.66,1.15,1.61,2.]
+        s['surface']=dict(kind=M.KIND,scope=M.SCOPE,key='editor',modeKey='mode',value=M.SAMPLE,
+            probe=M.PROBE,beforeSig='1'*64,afterSig='2'*64,resultROI=s['resultROI'],literalText=True,
+            readOnly=True,plainTextControlUnformatted=True,independentPositiveReplays=2,persistenceProved=False)
+        s['actions']=[dict(op='fill',probe=M.SOURCE,atSec=.2,nativeControlROI=[.35,.42,.22,.03],setupOnly=True),
+                      dict(op=M.OP,probe=M.PROBE,atSec=.9,nativeControlROI=s['control'],setupOnly=False)]
+        q=qualify(s,c)
+        self.assertEqual(q['viewKind'],'same-pane-markdown-heading')
+        self.assertTrue(matches_contract(s,c,q))
+        for target,values in (
+            ('surface',{'readOnly':False}),('surface',{'persistenceProved':True}),
+            ('surface',{'plainTextControlUnformatted':False}),
+            ('action',{'probe':M.SAMPLE}),('action',{'op':'click'}),('step',{'visibleResult':'Automatically saved'}),
+        ):
+            t=copy.deepcopy(s)
+            (t['actions'][0] if target=='action' else t['surface'] if target=='surface' else t).update(values)
+            self.assertIsNone(qualify(t,c))
+        t=copy.deepcopy(c);t['seconds']=[0.,.05,.1,1.15,1.61,2.]
+        self.assertIsNone(qualify(s,t))
+        t=copy.deepcopy(c);t['seconds']=[0.,.24,.7,1.15,1.61,2.]
+        self.assertIsNone(qualify(s,t))
+        t=copy.deepcopy(c);t['seconds']=[0.,.10,.70,1.55,1.61,2.]
+        self.assertIsNone(qualify(s,t))
+
     def test_completed_retained_record_has_two_independent_result_glyphs(self):
         from tools.inventory_native_proof import _id, _sig
         code,name="DEMO-042","Amber notebook"

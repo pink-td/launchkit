@@ -88,6 +88,27 @@ class KeypadTests(unittest.TestCase):
             with self.subTest(mutation=mutation):
                 self.assertEqual(check(n,a,b),(None,0))
 
+    def test_stable_right_readout_rail_still_needs_same_scope_and_visible_math(self):
+        cases=[run(10,True),run(11),run(12)]
+        def with_rail(case):
+            for frame in case['surfaces']:
+                frame[0]['result']['rightRailKey']='id:rail'
+            for key in ('initial','beforeCommit'):
+                case['keypadReceipt'][key]['result']['rightRailKey']='id:rail'
+        for c in cases:
+            with_rail(c)
+        good,pixels=check(*cases)
+        self.assertEqual(good['matched'],['5'])
+        self.assertGreater(pixels,20)
+        self.assertEqual(K.claim_replay(cases[2],good['surface']),good['surface']['afterSig'])
+        for key in ('id:other-rail','id:display',None):
+            changed=copy.deepcopy(cases)
+            changed[2]['surfaces'][-1][0]['result']['rightRailKey']=key
+            self.assertEqual(check(*changed),(None,0))
+        shifted=copy.deepcopy(cases)
+        shifted[2]['surfaces'][-1][0]['result']['box'][0]+=4
+        self.assertEqual(check(*shifted),(None,0))
+
     def test_bound_real_transport_never_clicks_equals_in_control(self):
         class Page:
             url="https://preview.invalid/calculator.html"

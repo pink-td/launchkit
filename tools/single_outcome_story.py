@@ -235,10 +235,17 @@ def _terminal(surface, action):
     return terminal
 
 
-def _proof(proof):
+def negative_witness(proof,kind):
+    if not isinstance(proof,dict):return False
+    if kind=="native-markdown-heading-preview":
+        return proof.get("negativePlainTextInSameViewDidNotProduceHeading") is True
+    return proof.get("negativeHoverFocusDidNotProduceResult") is True
+
+
+def _proof(proof,kind):
     if (not isinstance(proof, dict) or type(proof.get("independentReplays")) is not int or
             proof["independentReplays"] != 2 or
-            proof.get("negativeHoverFocusDidNotProduceResult") is not True or
+            not negative_witness(proof,kind) or
             proof.get("separateLiveReplayMatchedContinuousTake") is not True):
         return False
     for key, name in (("controlFrame", "control-step00.jpg"), ("replayFrame", "replay-step00.jpg")):
@@ -490,6 +497,15 @@ def _complete(surface, actions):
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
                 used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
                 all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
+    if kind=="native-markdown-heading-preview":
+        from tools.native_empty_markdown import OP,PROBE,SCOPE,SAMPLE,SOURCE
+        return ([s.get("op") for s in setup]==["fill"] and used==[SOURCE] and op==OP and probe==PROBE
+                and surface.get("scope")==SCOPE and surface.get("probe")==PROBE and surface.get("value")==SAMPLE
+                and surface.get("literalText") is True and surface.get("readOnly") is True
+                and surface.get("plainTextControlUnformatted") is True
+                and type(surface.get("independentPositiveReplays")) is int and surface["independentPositiveReplays"]==2
+                and surface.get("persistenceProved") is False
+                and _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-empty-palette":
         return _empty_palette_witnesses(surface,actions) is not None
     if kind=="native-calculation-history":
@@ -587,7 +603,7 @@ def qualify(step, clip):
     """
     if (not isinstance(step, dict) or not isinstance(clip, dict) or
             type(step.get("id")) is not int or step["id"] != 0 or
-            step.get("linkage") != "pinned_verified_seed" or not _proof(step.get("proof")) or
+            step.get("linkage") != "pinned_verified_seed" or not _proof(step.get("proof"),step.get("resultKind")) or
             type(step.get("pixels")) is not int or step["pixels"] < 16 or
             clip.get("file") != "take00.clip" or not _sha(clip.get("sha256"))):
         return None
@@ -694,7 +710,11 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if rich_preview or paired or saved:
+    if surface["kind"]=="native-markdown-heading-preview":
+        before_setup=[i for i in native if times[i]<actions[0]["atSec"]]
+        if not before_setup or not before_main or not after_main:return None
+        witnesses=[before_setup[-1],before_main[-1],after_main[0]]
+    elif rich_preview or paired or saved:
         # Both native setup phases must have their own captured transition.
         between_open_and_type=[i for i in before_main if times[i]<actions[1]["atSec"]]
         between_type_and_preview=[i for i in before_main if times[i]>=actions[1]["atSec"]]
@@ -712,6 +732,8 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-markdown-heading-preview":
+        contract.update(viewKind="same-pane-markdown-heading")
     if surface["kind"]=="native-empty-palette":
         contract.update(viewKind="same-session-counted-native-palette",terminalWitnesses=_empty_palette_witnesses(surface,actions))
     if surface["kind"]=="native-calculation-history":
