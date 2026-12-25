@@ -72,7 +72,7 @@ def pin_selection(choice):
     except refs.Refused as exc:
         raise GateError('pin',str(exc)) from None
 
-def download(repo,rev,*,acquisition=None):
+def download(repo,rev,*,acquisition=None,owner=None):
     audit=acquisition if acquisition is not None else {}
     audit.update(deadlineSeconds=TOTAL_SECONDS,maxAttempts=2,partialBytesReused=False,outcomes=[])
     try:enough_for(ROOT,media_headroom()+65536)
@@ -118,13 +118,18 @@ def download(repo,rev,*,acquisition=None):
         except (ValueError,TypeError,OSError):
             audit.update(terminal='snapshot_transfer_worker_invalid_receipt')
             raise GateError('download','snapshot_transfer_worker_invalid_receipt') from None
-        dest=archive_path(h+'.zip',new=True)
-        if not dest.is_file():
-            if not dest.is_relative_to(ROOT):raise GateError('download','read_only_snapshot_no_longer_available')
-            try:os.link(part,dest)
-            except FileExistsError:pass
+        if owner is not None:
+            try:dest=owner.publish(part,h,n)
+            except (ValueError,OSError):raise GateError('download','owned_snapshot_could_not_be_bound') from None
+        else:
+            dest=archive_path(h+'.zip',new=True)
+            if not dest.is_file():
+                if not dest.is_relative_to(ROOT):raise GateError('download','read_only_snapshot_no_longer_available')
+                try:os.link(part,dest)
+                except FileExistsError:pass
         if sha(dest)!=h:raise GateError('download','existing_snapshot_mismatch')
         audit.update(terminal='verified_complete_snapshot',archiveBytes=n)
+        if owner is not None:audit['snapshotIsTaskOwned']=True
         return dest,h,n,zurl
     finally:
         # Only the randomly named plain partial owned by this exact call.
@@ -198,7 +203,29 @@ def can_try_author_release(doc):
             bool(re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or ''))))
 
 
-def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False,branch="",film_direction=None):
+def _remove_successful_download(doc,owner):
+    # This ordinary homepage task owns a private archive. Never retire a shared
+    # input, a failure awaiting retry, a staged movie, or an author's fallback.
+    rid=doc.get('nativeCandidate')
+    if (owner is None or doc.get('status')!='candidate' or doc.get('stage')!='delivery' or
+            doc.get('filmPass') is not True or doc.get('sourceClass')!='public-github' or
+            not isinstance(rid,str) or not re.fullmatch(r'[0-9a-f]{16}',rid)):
+        return False
+    try:
+        folder=secure(DATA,'reels',rid)
+        movie=secure(folder,'film.mp4')
+        package=read(secure(folder,'review.json'))
+        if (not movie.is_file() or package.get('source')!=doc.get('id') or
+                package.get('archiveSha256')!=doc.get('archiveSha256') or
+                package.get('sha256')!=doc.get('filmSha256') or sha(movie)!=doc.get('filmSha256') or
+                package.get('provenance')!='native-github-single-session' or not package.get('cut',{}).get('nativeDecodedChecks')):
+            return False
+        return owner.cleanup(archived=True,digest=doc.get('archiveSha256'),archive_name=doc.get('archiveName'))
+    except (OSError,ValueError,TypeError,AttributeError):
+        return False
+
+
+def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False,branch="",film_direction=None,*,temporary_source=False):
     choice=parse_source(url,branch)
     repo,rev=choice.repo,choice.revision
     if prior and (prior.get('repo')!=repo or choice.branch):
@@ -208,6 +235,10 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         kind='tree-branch' if prior.get('sourceRefKind')=='tree-branch' else 'branch'
         choice=refs.Selection(repo,branch=name,kind=kind)
     if not re.fullmatch('diag-[0-9a-f]{18}',id):raise ValueError('Invalid diagnostic ID')
+    owner=None
+    if temporary_source is True and prior is None and not selected_entry and not author_release and os.name=='nt':
+        from tools.owned_source_zip import OwnedSourceZip
+        owner=OwnedSourceZip(id)
     doc=dict(schema='studio/public-github-diagnosis/v1',id=id,repo=repo,revision=rev,created=utc(),status='working',stage='pin',filmPass=False,reason='',proofCount=0)
     doc['sourceRefKind']=choice.kind
     from backend.film_direction import validated
@@ -300,7 +331,10 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
             stage='download';update(stage,revision=rev,sourceClass='public-github',
                                     officialSource='https://codeload.github.com/'+repo+'/zip/'+rev)
             acquisition={}
-            try:archive,h,n,zurl=download(repo,rev,acquisition=acquisition)
+            try:
+                opts={'acquisition':acquisition}
+                if owner is not None:opts['owner']=owner
+                archive,h,n,zurl=download(repo,rev,**opts)
             finally:
                 if acquisition:doc['snapshotAcquisition']=acquisition
         source_archive=archive
@@ -371,6 +405,11 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
     except subprocess.TimeoutExpired:update('startup','failed','offline_trial_timeout')
     except Exception as exc:update(stage,'failed','local_'+type(exc).__name__)
     if doc['status'] not in ('candidate','author_candidate','fixture_candidate','fixture_capture_only','staged'):return wrap()
+    if _remove_successful_download(doc,owner):
+        # Cleanup must never downgrade an already archived, playable film.
+        doc['sourceCleanup']='removed-owned-source-after-delivery'
+        try:record(doc);announce(dict(doc))
+        except (OSError,ValueError):pass
     return doc
 
 def registry_preflight(archive,repo,rev,sha256,selected=None):

@@ -196,7 +196,7 @@ diag_task={'busy':False,'current':None}
 
 _LAUNCH_FIELDS=('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount',
     'nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry','automaticRecovery',
-    'archiveSha256','previewHealth','observedPreviews','duration','sourceClass','filmDirection','firstPass')
+    'archiveSha256','previewHealth','observedPreviews','duration','sourceClass','filmDirection','firstPass','sourceCleanup')
 
 
 def _launch_projection(doc):
@@ -235,10 +235,20 @@ def launch_status(did:str):
     except (OSError,ValueError,TypeError):
         return error('Not found',404)
 
+@app.post('/api/launch')
+def launch_create(data:dict):
+    return _diagnosis_create(data,temporary_source=True)
+
+
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
+    return _diagnosis_create(data,temporary_source=False)
+
+
+def _diagnosis_create(data,*,temporary_source):
     try:
-        if 'url' not in data or set(data)-{'url','branch','prompt'}:
+        allowed={'url','prompt'} if temporary_source else {'url','branch','prompt'}
+        if 'url' not in data or set(data)-allowed:
             return error('Only a public GitHub URL and optional film direction are accepted',400)
         url=data['url']
         branch=data.get('branch','')
@@ -255,6 +265,7 @@ def diagnosis_create(data:dict):
     def check():
         try:
             options={'branch':branch}
+            if temporary_source:options['temporary_source']=True
             if direction is not None:options['film_direction']=direction
             github_diagnosis.diagnose(url,did,announce,**options)
         except Exception as exc:announce(dict(id=did,repo=repo,stage='startup',status='failed',reason='local_'+type(exc).__name__,filmPass=False))

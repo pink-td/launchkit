@@ -145,7 +145,7 @@
     busy(true);
     try {
       const session = document.querySelector('meta[name="session"]').content;
-      const data = await json("/api/diagnosis",{
+      const data = await json("/api/launch",{
         method:"POST",headers:{"content-type":"application/json","x-session":session},
         body:JSON.stringify(prompt ? {url,prompt} : {url})
       });

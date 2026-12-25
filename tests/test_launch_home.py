@@ -106,6 +106,8 @@ class LaunchHomeTests(unittest.TestCase):
             headers={"x-session":api.token}
             self.assertEqual(cli.post("/api/diagnosis",headers=headers,
                     json={"url":ROOT_URL,"build":"run script"}).status_code,400)
+            self.assertEqual(cli.post("/api/launch",headers=headers,
+                    json={"url":ROOT_URL,"branch":"other"}).status_code,400)
             self.assertEqual(cli.post("/api/diagnosis",headers=headers,
                     json={"url":ROOT_URL,"prompt":{"command":"test"}}).status_code,400)
             self.assertEqual(cli.post("/api/diagnosis",headers={"x-session":api.token,"Origin":"https://other.invalid"},
@@ -164,7 +166,7 @@ class LaunchHomeBrowserTests(unittest.TestCase):
                     self.assertEqual(page.locator("#launch-video").is_visible(),False)
                     page.locator("#launch-url").fill(ROOT_URL)
                     if prompt:page.locator("#launch-prompt").fill(prompt)
-                    with page.expect_response(lambda r:r.url==ORIGIN+"/api/diagnosis" and r.request.method=="POST") as sent:
+                    with page.expect_response(lambda r:r.url==ORIGIN+"/api/launch" and r.request.method=="POST") as sent:
                         page.locator("#launch-start").click()
                     self.assertEqual(sent.value.status,202)
                     posted=sent.value.request.post_data_json
@@ -184,6 +186,7 @@ class LaunchHomeBrowserTests(unittest.TestCase):
                 released.set()
                 browser.close()
         self.assertFalse(outside)
-        self.assertEqual(submitted,[(ROOT_URL,{"branch":""}),(ROOT_URL,{"branch":"","film_direction":EXPECTED})])
+        self.assertEqual(submitted,[(ROOT_URL,{"branch":"","temporary_source":True}),
+                                    (ROOT_URL,{"branch":"","temporary_source":True,"film_direction":EXPECTED})])
         self.assertIn(("GET","/launch.css"),attended)
         self.assertTrue(any(url.startswith("/api/launch/diag-") for method,url in attended if method=="GET"))
