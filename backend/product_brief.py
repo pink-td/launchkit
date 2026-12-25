@@ -178,6 +178,8 @@ def creative_premise(research,rows):
                 'The same original rows fall into place by the selected numeric column.',r'table|sort|data|list'),
             'native-merge-grid':('move-native-grid','One move changes the board.',
                 'The original tiles slide and a new tile appears on the real board.',r'game|board|tile|puzzl'),
+            'native-empty-palette':('choose-count-and-generate-native-colors','Start with the number of colors you need.',
+                'The selected number of original color tiles appears with native HEX values.',r'palette|color|colour'),
             'native-palette':('generate-native-color-set','Give the next idea a palette.',
                 'The new color set appears with its original HEX values.',r'palette|color|colour'),
             'native-text-metrics':('measure-native-text','How much did you write?',

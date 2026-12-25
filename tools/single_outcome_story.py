@@ -378,6 +378,40 @@ def _note_sidebar_witnesses(surface,actions):
     return witnesses if _same_roi(witnesses[-1]["roi"],surface.get("resultROI")) else None
 
 
+def _empty_palette_witnesses(surface,actions):
+    from tools.native_empty_palette import OP,PROBES,SCOPE
+    if len(actions)!=2:
+        return None
+    setup,commit=actions
+    n=PROBES.get(commit.get("probe"))
+    box=surface.get("resultROI")
+    if (n is None or surface.get("scope")!=SCOPE or commit.get("op")!=OP or
+            setup.get("op")!="fill" or setup.get("probe")!=str(n) or surface.get("probe")!=commit["probe"] or
+            any(type(surface.get(k)) is not int or surface[k]!=n for k in ("requestedCount","observedCount","count")) or
+            surface.get("beforeCount")!=0 or surface.get("literalText") is not False or
+            surface.get("independentPositiveReplays")!=2 or not all(surface.get(k) is True for k in (
+                "nativePaintMatchesVisibleHex","hoverStayedEmpty","randomColorsNotCompared")) or
+            not _roi(box) or any(not _disjoint(box,a["nativeControlROI"]) for a in actions)):
+        return None
+    entries=surface.get("swatchWitnesses")
+    if not isinstance(entries,list) or len(entries)!=n:
+        return None
+    spans=[]
+    colors=set()
+    for item in entries:
+        if not isinstance(item,dict) or not isinstance(item.get("hex"),str) or not _HEX.fullmatch(item["hex"]):
+            return None
+        colors.add(item["hex"])
+        for r in (item.get("colorROI"),item.get("labelROI")):
+            if not _inside(box,r) or any(not _disjoint(a,r) for a in spans):
+                return None
+            spans.append(r)
+    if len(colors)<2:
+        return None
+    return [dict(role="palette-native-colors",roi=list(box),literalText=False,value=""),
+            dict(role="palette-labels",roi=list(box),literalText=False,value="")]
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
@@ -456,6 +490,8 @@ def _complete(surface, actions):
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
                 used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
                 all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
+    if kind=="native-empty-palette":
+        return _empty_palette_witnesses(surface,actions) is not None
     if kind=="native-calculation-history":
         return _calculation_history_witnesses(surface,actions) is not None
     if kind=="native-local-keypad":
@@ -676,6 +712,8 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-empty-palette":
+        contract.update(viewKind="same-session-counted-native-palette",terminalWitnesses=_empty_palette_witnesses(surface,actions))
     if surface["kind"]=="native-calculation-history":
         contract.update(viewKind="same-session-calculation-history",terminalWitnesses=_calculation_history_witnesses(surface,actions))
     if paired:
