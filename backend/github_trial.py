@@ -198,7 +198,7 @@ def can_try_author_release(doc):
             bool(re.fullmatch(r'[0-9a-f]{40}',str(doc.get('revision') or ''))))
 
 
-def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False,branch=""):
+def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False,branch="",film_direction=None):
     choice=parse_source(url,branch)
     repo,rev=choice.repo,choice.revision
     if prior and (prior.get('repo')!=repo or choice.branch):
@@ -210,6 +210,17 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
     if not re.fullmatch('diag-[0-9a-f]{18}',id):raise ValueError('Invalid diagnostic ID')
     doc=dict(schema='studio/public-github-diagnosis/v1',id=id,repo=repo,revision=rev,created=utc(),status='working',stage='pin',filmPass=False,reason='',proofCount=0)
     doc['sourceRefKind']=choice.kind
+    from backend.film_direction import validated
+    try:
+        direction=validated(film_direction)
+        if prior is not None:
+            previous_direction=validated(prior.get('filmDirection'))
+            if direction is not None and direction!=previous_direction:
+                raise ValueError('retry_must_keep_film_direction')
+            direction=previous_direction
+    except ValueError as exc:
+        raise GateError('input',str(exc)) from None
+    if direction is not None:doc['filmDirection']=direction
     if choice.branch:doc['requestedBranch']=choice.branch
     def update(stage,status='working',reason='',**extra):
         now=utc();past=doc.get('stageLog') or []

@@ -1,0 +1,30 @@
+:root{color-scheme:dark;--bg:#101512;--panel:#17211b;--edge:#37483c;--text:#f2f5ef;--muted:#bcc9be;--accent:#baf3ac;font-family:system-ui,"Microsoft YaHei UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);line-height:1.55}
+main{max-width:840px;margin:auto;padding:12px clamp(18px,5vw,42px) 56px}
+.masthead{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:62px;border-bottom:1px solid var(--edge);font-weight:730}
+.masthead a{font-size:.85rem;font-weight:500;color:var(--muted)}
+.hero{margin:clamp(30px,8vw,74px) 0 28px}
+.eyebrow{color:var(--accent);font-size:.82rem;font-weight:680;letter-spacing:.08em}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.9rem,6vw,3.65rem);line-height:1.15;letter-spacing:-.04em;margin:.25em 0}
+h2{font-size:clamp(1.25rem,4vw,1.75rem);margin:.2em 0 .45em}
+.hero>p:last-child,#launch-detail{color:var(--muted);max-width:46ch}
+form,#launch-result{border:1px solid var(--edge);background:var(--panel);border-radius:18px;padding:clamp(18px,5vw,32px);overflow-wrap:anywhere}
+#launch-result{margin-top:18px}
+label{display:block;margin:0 0 6px;font-weight:650}
+label span,.hint{font-size:.83rem;font-weight:400;color:var(--muted)}
+input,textarea{display:block;width:100%;border:1px solid var(--edge);border-radius:9px;background:var(--bg);color:inherit;font:inherit;padding:11px 13px}
+input{margin-bottom:18px}
+textarea{resize:vertical;min-height:85px}
+.hint{margin-top:8px}
+button{border:1px solid transparent;border-radius:9px;padding:10px 18px;font:inherit;font-weight:710;background:var(--accent);color:#142216;cursor:pointer;min-height:44px}
+button:disabled{opacity:.65;cursor:wait}
+form button{margin-top:20px}
+a{color:var(--accent);text-underline-offset:3px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#launch-error{color:#ffb7a9;margin-top:12px}
+video{width:100%;max-height:430px;margin-top:18px;border-radius:10px;background:#080d0a}
+.links{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin-top:16px;font-size:.92rem}
+[hidden]{display:none!important}
+@media(max-width:420px){form button{width:100%}}

@@ -80,7 +80,7 @@ def restore(page,selector,row,expected):
 def _overlay(page,selector,opened):
     from tools.modal_record_scene import OVERLAY_JS
     q=page.locator(selector).evaluate_all(OVERLAY_JS,opened)
-    keys=("modalKey","fieldKey","commitKey","cancelKey")
+    keys=("modalKey","titleKey","fieldKey","commitKey","cancelKey")
     if (not isinstance(q,dict) or q.get("ownerKey")!=opened["ownerKey"] or
             q.get("openerKey")!=opened["openerKey"] or q.get("stamp")!=opened["stamp"] or
             q.get("witness") not in ("native-dialog","aria-dialog","fixed-backdrop") or
@@ -137,7 +137,7 @@ def perform(page,selector,row,probe,*,negative,strict_observed):
     page.wait_for_timeout(160)
     strict_observed(page)
     live=_overlay(page,selector,opening)
-    if (any(live.get(k)!=modal.get(k) for k in ("modalKey","fieldKey","commitKey","cancelKey","witness","ignoredChoiceDefaults")) or
+    if (any(live.get(k)!=modal.get(k) for k in ("modalKey","titleKey","fieldKey","commitKey","cancelKey","witness","ignoredChoiceDefaults")) or
             live.get("commitEnabled") is not True or
             not field.evaluate("(e, sample) => e.isConnected && e.value===sample",PROBE)):
         raise Rejected("local_record_dialog_ownership_changed_before_commit")
@@ -147,7 +147,7 @@ def perform(page,selector,row,probe,*,negative,strict_observed):
         target.hover(timeout=1500)
         page.wait_for_timeout(100)
         again=_overlay(page,selector,opening)
-        if any(again.get(k)!=live.get(k) for k in ("modalKey","commitKey","cancelKey","ignoredChoiceDefaults")):
+        if any(again.get(k)!=live.get(k) for k in ("modalKey","titleKey","commitKey","cancelKey","ignoredChoiceDefaults")):
             raise Rejected("local_record_control_changed_modal")
         cancel,_=_handle(page,again["cancelKey"],tag="button")
         cancel.click(timeout=1500)

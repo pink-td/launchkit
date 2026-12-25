@@ -98,6 +98,27 @@ out([first,bad,changed]);
         self.assertTrue(changed["ignoredChoiceDefaults"].endswith(":high"))
         self.assertIsNone(bad)
 
+    def test_fixed_modal_with_explicit_local_text_title(self):
+        good, unnamed, duplicate, conflicting, interactive, outside=self.evaluate("""
+const s=scenario(), p=op(s.nodes)[0], d=addDialog(s,{attributes:{"aria-labelledby":"title"}});
+const h=d.host.children[0];h.tagName="DIV";h.attrs.id="title";
+const good=overlay(d.nodes,p);
+delete d.host.attrs["aria-labelledby"];
+const unnamed=overlay(d.nodes,p);
+d.host.attrs["aria-labelledby"]="title";
+const duplicateTitle=new Elem(s.b,"div",25,800,175,30,{id:"title"},"New project");
+const duplicate=overlay(d.nodes,p);delete duplicateTitle.attrs.id;
+d.host.attrs["aria-label"]="Edit project";const conflicting=overlay(d.nodes,p);
+delete d.host.attrs["aria-label"];
+h.attrs.contenteditable="true";const interactive=overlay(d.nodes,p);delete h.attrs.contenteditable;
+delete h.attrs.id; duplicateTitle.attrs.id="title";
+const outside=overlay(d.nodes,p);
+out([good,unnamed,duplicate,conflicting,interactive,outside]);
+""")
+        self.assertEqual(good["witness"],"fixed-backdrop")
+        self.assertTrue(good["titleKey"])
+        self.assertTrue(all(x is None for x in (unnamed,duplicate,conflicting,interactive,outside)))
+
     def test_roleless_requires_actual_painted_blocker_and_no_unsafe_field(self):
         good,unpainted,uncovered,blocked,unstamped=self.evaluate("""
 const a=scenario(), p=op(a.nodes)[0], d=addDialog(a);

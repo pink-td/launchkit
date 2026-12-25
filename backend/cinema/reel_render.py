@@ -189,6 +189,10 @@ def edit(j,intent,rows,*,video_only=False):
     from backend.cinema.linked_native_lens import select as linked_select,tighten as linked_tighten,verified_frame
     if video_only and j.get("nativeProduction") and (family:=linked_select(rows)):
         linked_tighten(seg,family,FPS)
+    if video_only and j.get("nativeProduction") and j.get("filmDirection"):
+        # An approved existing soundtrack has its own clock; do not re-time it here.
+        from backend.film_direction import apply_timing
+        apply_timing(seg,j["filmDirection"],FPS)
     pos=0
     for s in seg:
         s.update(start=pos/FPS,end=(pos+s['frames'])/FPS);pos+=s['frames']

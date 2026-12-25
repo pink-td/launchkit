@@ -104,7 +104,7 @@ def make_asset(*, standalone=False):
 @unittest.skipUnless(os.name=="nt" and os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_E2E")=="1",
                      "opt in on Windows; uses the actual local isolated Edge runner")
 class AuthorReleaseE2ETest(unittest.TestCase):
-    def _case(self, tampered, *, encode=False, standalone=False):
+    def _case(self, tampered, *, encode=False, standalone=False, prompt=""):
         token=token_hex(5)
         repo="example-lab/author-fixture-"+token
         name=repo.split("/")[1]
@@ -179,7 +179,9 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                 with TestClient(api.app,base_url="http://127.0.0.1:44328") as cli:
                     html=cli.get("/").text
                     session=re.search('name="session" content="([0-9a-f]+)"',html)[1]
-                    submit=cli.post("/api/diagnosis",headers={"x-session":session},json={"url":"https://github.com/"+repo})
+                    payload={"url":"https://github.com/"+repo}
+                    if prompt:payload["prompt"]=prompt
+                    submit=cli.post("/api/diagnosis",headers={"x-session":session},json=payload)
                     self.assertEqual(submit.status_code,202,submit.text)
                     parent_id=submit.json()["id"]
                     expires=time.monotonic()+310
@@ -194,6 +196,10 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                     if standalone:
                         parent_trial=json.loads((job_dir(parent_id)/"trial.json").read_bytes())
                         self.assertEqual([r["entry"] for r in parent_trial["runs"]],["index.html"])
+                    if prompt:
+                        self.assertEqual(parent["filmDirection"],dict(schema="launchkit/film-direction/v1",
+                            palette="warm",pacing="result-hold"))
+                        self.assertNotIn(prompt,json.dumps(parent,ensure_ascii=False))
                     self.assertFalse(parent["singleActionVerified"])
                     self.assertFalse(parent["filmPass"])
                     self.assertEqual(parent["archiveSha256"],digest)
@@ -225,6 +231,7 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                         self.assertFalse(child["authorRelease"]["sourceBuildReproduced"])
                         self.assertFalse(child["authorRelease"]["hostExecutedProjectCode"])
                         self.assertEqual(child["authorRelease"]["sourceFormat"],"single-html" if standalone else "browser-zip")
+                        if prompt:self.assertEqual(child["filmDirection"],parent["filmDirection"])
                         if standalone:
                             self.assertEqual(child["authorRelease"]["sourceEntry"],wire.asset_name)
                         self.assertEqual(child["sourceArchiveSha256"],digest)
@@ -244,6 +251,10 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                                 self.assertIs(manifest[key],False)
                             self.assertEqual(manifest["audioMode"],"video-only")
                             self.assertEqual(manifest["sha256"],child["filmSha256"])
+                            if prompt:
+                                self.assertEqual(manifest["filmDirection"],parent["filmDirection"])
+                                self.assertGreater(manifest["duration"],16.45)
+                                self.assertNotIn(prompt,json.dumps(manifest,ensure_ascii=False))
                             self.assertEqual(manifest["sha256"],recovery["filmSha256"])
                             film=isolated_reels/rid/"film.mp4"
                             self.assertEqual(manifest["sha256"],sha(film))
@@ -298,6 +309,11 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                          "also opt in to the explicit temporary silent encode QA")
     def test_standalone_release_silent_encode_and_range(self):
         self._case(False,standalone=True,encode=True)
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_ENCODE")=="1",
+                         "also opt in to the explicit temporary silent encode QA")
+    def test_standalone_release_film_direction_survives_into_real_export(self):
+        self._case(False,standalone=True,encode=True,prompt="\u6696\u8272\uff0c\u628a\u6210\u54c1\u7559\u4e45\u4e00\u70b9")
 
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_ENCODE")=="1",

@@ -50,11 +50,13 @@ async def access(r:Incoming,call_next):
     res.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     return res
 @app.get('/')
-def home():return HTMLResponse((ROOT/'frontend/review.html').read_text('utf-8-sig').replace('SESSION_TOKEN',token))
+def home():return HTMLResponse((ROOT/'frontend/launch.html').read_text('utf-8-sig').replace('SESSION_TOKEN',token))
 @app.get('/{name}')
 def static(name:str):
     if name=='studio':return HTMLResponse((ROOT/'frontend/index.html').read_text('utf-8-sig').replace('SESSION_TOKEN',token))
-    path={'app.js':'frontend/dist/app.js','app.css':'frontend/dist/app.css','reel-ui.js':'frontend/reel-ui.js'}.get(name)
+    if name=='review':return HTMLResponse((ROOT/'frontend/review.html').read_text('utf-8-sig').replace('SESSION_TOKEN',token))
+    path={'app.js':'frontend/dist/app.js','app.css':'frontend/dist/app.css','reel-ui.js':'frontend/reel-ui.js',
+          'launch-ui.js':'frontend/launch-ui.js','launch.css':'frontend/launch.css'}.get(name)
     if not path:return error('文件不存在',404)
     return FileResponse(ROOT/path)
 @app.get('/listen/{key}')
@@ -192,11 +194,17 @@ from backend import github_trial as github_diagnosis
 from backend import local_checkpoint
 diag_task={'busy':False,'current':None}
 
+_LAUNCH_FIELDS=('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount',
+    'nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry','automaticRecovery',
+    'archiveSha256','previewHealth','observedPreviews','duration','sourceClass','filmDirection','firstPass')
+
+
+def _launch_projection(doc):
+    return {k:doc.get(k) for k in _LAUNCH_FIELDS}
+
+
 def _announce_diagnosis(doc):
-    keys=('id','repo','revision','sourceBranch','requestedBranch','sourceRefKind','stage','status','reason','proofCount',
-          'nativeCandidate','stagedCandidate','filmPass','recoveryMode','selectedEntry','automaticRecovery',
-          'archiveSha256','previewHealth','observedPreviews')
-    with lock:diag_task['current']={k:doc.get(k) for k in keys}
+    with lock:diag_task['current']=_launch_projection(doc)
 
 @app.get('/api/qualification')
 def quality_summary():
@@ -208,21 +216,47 @@ def diagnosis_status():
     history=github_diagnosis.history()
     with lock:task=copy.deepcopy(diag_task)
     return dict(task=task,features={'githubBranchSelection':True,'automaticRecovery':True,'editorialMaterialStill':True,'selectedDocumentary':True},history=[local_checkpoint.project(row,task) for row in history])
+@app.get('/api/launch/{did}')
+def launch_status(did:str):
+    if not re.fullmatch(r'diag-[0-9a-f]{18}',did):return error('Not found',404)
+    with lock:
+        current=diag_task.get('current')
+        if isinstance(current,dict) and current.get('id')==did:
+            return dict(busy=diag_task.get('busy') is True,current=copy.deepcopy(current))
+    try:
+        path=github_diagnosis.secure(DATA,'diagnoses',did+'.json')
+        report=github_diagnosis.read(path,500000)
+        if not isinstance(report,dict) or report.get('id')!=did or report.get('schema')!='studio/public-github-diagnosis/v1':
+            return error('Not found',404)
+        current=_launch_projection(report)
+        if current['status'] in ('working','running','queued'):
+            current.update(status='interrupted',reason='previous_run_interrupted')
+        return dict(busy=False,current=current)
+    except (OSError,ValueError,TypeError):
+        return error('Not found',404)
+
 @app.post('/api/diagnosis')
 def diagnosis_create(data:dict):
     try:
-        if set(data) not in ({'url'},{'url','branch'}):return error('Only a public GitHub URL and optional branch are accepted',400)
+        if 'url' not in data or set(data)-{'url','branch','prompt'}:
+            return error('Only a public GitHub URL and optional film direction are accepted',400)
+        url=data['url']
         branch=data.get('branch','')
-        selection=github_diagnosis.parse_source(data['url'],branch)
+        selection=github_diagnosis.parse_source(url,branch)
+        from backend.film_direction import from_prompt
+        direction=from_prompt(data.get('prompt',''))
         repo=selection.repo
     except (TypeError,ValueError,KeyError) as exc:return error(str(exc)[:110],400)
     with lock:
         if reel_task['busy'] or diag_task['busy']:return error('Another local render or diagnosis is running',409)
         did='diag-'+secrets.token_hex(9);diag_task.update(busy=True,current=dict(
-            id=did,repo=repo,requestedBranch=selection.branch,sourceRefKind=selection.kind,stage='pin',status='working'))
+            id=did,repo=repo,requestedBranch=selection.branch,sourceRefKind=selection.kind,stage='pin',status='working',filmDirection=direction))
     announce=_announce_diagnosis
     def check():
-        try:github_diagnosis.diagnose(data['url'],did,announce,branch=branch)
+        try:
+            options={'branch':branch}
+            if direction is not None:options['film_direction']=direction
+            github_diagnosis.diagnose(url,did,announce,**options)
         except Exception as exc:announce(dict(id=did,repo=repo,stage='startup',status='failed',reason='local_'+type(exc).__name__,filmPass=False))
         finally:
             with lock:diag_task['busy']=False

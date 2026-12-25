@@ -165,11 +165,20 @@ _OVER=r"""
    if(box[2]<180||box[3]<105||box[2]>r.clientWidth*.88||box[3]>r.clientHeight*.90||
      host.querySelector("a[href],form,input[type=hidden],input[type=password],input[type=file],input[type=url],input[type=email],input[type=tel],iframe,object,embed,script,video,audio,[contenteditable]:not([contenteditable=false]),[role=link]"))return null;
    const heads=Array.from(host.querySelectorAll("h1,h2,h3,h4,[role=heading]")).filter(visible);
-   if(heads.length<1||heads.length>2)return null;
-   const matching=heads.filter(h=>newRE.exec(txt(h.innerText))?.[1]?.toLowerCase()===args.kind);
-   if(matching.length!==1)return null;
-   const h=matching[0], ref=host.getAttribute("aria-labelledby"),label=txt(host.getAttribute("aria-label"));
-   if(ref&&ids.get(ref)!==h||label&&label.toLowerCase()!==txt(h.innerText).toLowerCase())return null;
+   if(heads.length>2)return null;
+   const matchesKind=h=>newRE.exec(txt(h.innerText))?.[1]?.toLowerCase()===args.kind;
+   const matching=heads.filter(matchesKind);
+   const ref=host.getAttribute("aria-labelledby"),label=txt(host.getAttribute("aria-label"));
+   const namedTitle=ref?ids.get(ref):null;
+   let h=matching.length===1?matching[0]:null;
+   if(!h&&matching.length===0&&namedTitle&&host.contains(namedTitle)&&namedTitle!==host&&
+      namedTitle.matches("div,span,p,strong")&&!namedTitle.children.length&&visible(namedTitle)&&
+      !namedTitle.closest("button,input,textarea,select,[role=button],[contenteditable]")&&matchesKind(namedTitle)){
+     // An author-linked, visible text-only title is equivalent to a heading.
+     // Never infer it from CSS names or match text outside this window.
+     h=namedTitle;
+   }
+   if(!h||!key(h)||ref&&namedTitle!==h||label&&label.toLowerCase()!==txt(h.innerText).toLowerCase())return null;
    const set=host.querySelectorAll("input,select,textarea,button,[role=button],[role=combobox]");
    if(set.length<3||set.length>17)return null;
    const f=[],c=[],k=[],extras=[],passive=new Map();
@@ -242,7 +251,7 @@ _OVER=r"""
      !enabled(f[0])||f[0].readOnly||!hit(f[0])||!enabled(k[0])||!hit(k[0])||enabled(c[0])&&!hit(c[0]))return null;
    const controls=[f[0],c[0],k[0]], i=controls.map(z=>items.indexOf(z)), paths=controls.map(key), boxes=controls.map(rect);
    if(i.some(n=>n<0)||paths.some(n=>!n)||boxes.some(n=>!n))return null;
-   return {modalKey:key(host),fieldIndex:i[0],commitIndex:i[1],cancelIndex:i[2],fieldKey:paths[0],commitKey:paths[1],cancelKey:paths[2],
+   return {modalKey:key(host),titleKey:key(h),fieldIndex:i[0],commitIndex:i[1],cancelIndex:i[2],fieldKey:paths[0],commitKey:paths[1],cancelKey:paths[2],
         fieldBox:boxes[0],commitBox:boxes[1],cancelBox:boxes[2],fieldEmpty:f[0].value==="",commitEnabled:enabled(c[0]),
         ignoredChoiceDefaults:Array.from(passive.values()).sort().join("|")};
  }

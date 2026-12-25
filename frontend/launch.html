@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="session" content="SESSION_TOKEN">
+<title>LaunchKit · 产品视频</title>
+<link rel="stylesheet" href="/launch.css">
+<script src="/launch-ui.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="masthead"><span>LaunchKit</span></header>
+  <section class="hero" aria-labelledby="page-title">
+    <p class="eyebrow">产品视频</p>
+    <h1 id="page-title">把 GitHub 项目拍成视频</h1>
+    <p>贴上公开仓库链接。LaunchKit 会尝试打开产品、完成真实操作，再把过程和结果剪成片。</p>
+  </section>
+  <form id="launch-form" aria-label="制作产品视频">
+    <label for="launch-url">GitHub 链接</label>
+    <input id="launch-url" name="url" type="url" required maxlength="230" placeholder="https://github.com/owner/repo" autocomplete="off" spellcheck="false">
+    <label for="launch-prompt">成片提示词 <span>可选</span></label>
+    <textarea id="launch-prompt" name="prompt" maxlength="240" rows="3" placeholder="例如：节奏快一点，把成品多留几秒" aria-describedby="prompt-hint"></textarea>
+    <p id="prompt-hint" class="hint">只写想要的成片效果。不用填启动方法，留空也能开始。</p>
+    <button id="launch-start" type="submit">开始制作</button>
+    <p id="launch-error" role="alert" hidden></p>
+  </form>
+  <section id="launch-result" aria-labelledby="launch-phase" hidden>
+    <p id="launch-repository" class="eyebrow"></p>
+    <h2 id="launch-phase" role="status" aria-live="polite"></h2>
+    <p id="launch-detail"></p>
+    <p id="launch-version" class="hint" hidden></p>
+    <video id="launch-video" controls playsinline preload="metadata" aria-label="本次制作的视频" hidden></video>
+    <div id="launch-links" class="links" hidden>
+      <a id="launch-film-link" hidden>打开视频文件</a>
+      <a id="launch-receipt" hidden>查看本次记录</a>
+      <button id="launch-refresh" type="button" hidden>重新读取进度</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>
