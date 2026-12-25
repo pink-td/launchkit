@@ -35,4 +35,23 @@ class EntryPolicyTest(unittest.TestCase):
         self.assertEqual(r["public/terms-of-service.html"]["allow"],"blocked")
 
 
+    def test_public_asset_localized_reference_is_not_a_product_start(self):
+        records={
+            "index.html":"<title>Workspace</title><script src='./app.js'></script>",
+            "public/404.html":"<title>Page introuvable | Workspace</title><a href='../index.html'>Accueil</a>",
+            "public/privacy.en.html":"<title>Privacy | Workspace</title><a href='../index.html'>Back</a>",
+            "static/terms.pt-BR.html":"<title>Termos | Workspace</title><p>Terms text</p>",
+            "public/terms.html":"<title>Make a document</title><textarea></textarea><button>Generate</button>",
+            "public/privacy.html":"<title>Document reader</title><script>void 0</script>",
+            "public/legal.html":"<h1>Our documented simple reader</h1>",
+            "README.md":"Open the [reader](public/legal.html) for local use",
+        }
+        rows={r["path"]:r for r in scan(inventory(records))["rows"]}
+        self.assertEqual(rows["public/404.html"]["reason"],"error_document_is_not_product_entry")
+        for path in ("public/privacy.en.html","static/terms.pt-BR.html"):
+            self.assertEqual(rows[path]["reason"],"legal_reference_is_not_product_entry")
+        for path in ("index.html","public/terms.html","public/privacy.html","public/legal.html"):
+            self.assertEqual(rows[path]["allow"],"automatic",path)
+
+
 if __name__=="__main__":unittest.main()

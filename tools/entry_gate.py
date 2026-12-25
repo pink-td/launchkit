@@ -15,6 +15,10 @@ DEPLOY = re.compile(r'(?:^|/)(?:compose|docker-compose)(?:\.[a-z0-9_-]+)?\.ya?ml
 LOCK = {'package-lock.json','npm-shrinkwrap.json','pnpm-lock.yaml','yarn.lock','bun.lock','bun.lockb'}
 SERVER = {'manage.py','asgi.py','wsgi.py','Gemfile','composer.json','pom.xml','Dockerfile','Procfile'}
 OUTPUT = {'dist','build','out','_site','site','www'}
+PUBLIC_ASSETS = OUTPUT | {'public','static'}
+PUBLIC_REFERENCE = re.compile(
+    r'^(?P<status>400|401|403|404|410|500|503)(?:[._-][a-z]{2,3}(?:[-_][a-z]{2,8})?)?$|'
+    r'^(?:privacy|terms|tos|legal)(?:[._-][a-z]{2,3}(?:[-_][a-z]{2,8})?)?$', re.I)
 SOFT = {'demo','demos','example','examples','sample','samples','playground','doc','docs','documentation','guide','guides'}
 HARD = re.compile(r'^(?:proto(?:type)?(?:s|[-_.]?(?:ui|page|site))?|mock-?up(?:s)?|story-?book|design-mock)(?:[-_.][a-z0-9-]+)?$',re.I)
 LITERATE = {'code','pre','textarea','samp','kbd','template','style','script','noscript','xmp'}
@@ -157,6 +161,12 @@ def scan(snapshot):
         reason=None
         if parser.meta_refresh:
             reason='redirect_shell_is_not_product_entry'
+        elif (folders and folders[-1] in PUBLIC_ASSETS and path not in docs and
+              not parser.input_surface and not parser.script and (reference:=PUBLIC_REFERENCE.fullmatch(stem))):
+            # Localized public-asset reference pages can have arbitrary titles and
+            # a few ordinary links, but are not product starts or action failures.
+            kind='reference-public-assets-document'
+            reason='error_document_is_not_product_entry' if reference['status'] else 'legal_reference_is_not_product_entry'
         elif leaf in ('400.html','401.html','403.html','404.html','410.html','500.html','503.html') and re.search(
             r'<title(?:\s[^>]*)?>\s*(?:\d{3}\s*[:|\-]?\s*)?(?:page\s+not\s+found|not\s+found|forbidden|unauthorized|server\s+error|service\s+unavailable|error\s*\d{3})\s*</title\s*>',html[:16384],re.I):
             reason='error_document_is_not_product_entry'

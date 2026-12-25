@@ -1,4 +1,4 @@
-"""Conservative discovery and normalization of an already-published browser ZIP.
+"""Conservative discovery and normalization of a published browser artifact.
 
 No network or source execution here. The trusted caller owns official REST/asset
 transport, the sandbox, and all release and user-facing qualification decisions.
@@ -28,6 +28,7 @@ SAFE_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,126}")
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.I)
 BROWSER_LABEL = re.compile(r"(?:^|[-_.])(?:browser|web|static|client|frontend)(?=[-_.]|$)", re.I)
 NOT_BROWSER_LABEL = re.compile(r"(?:^|[-_.])(?:source|src|server|backend|linux|windows|macos|darwin|win32|symbols|debug)(?=[-_.]|$)", re.I)
+NONPRODUCT_HTML = re.compile(r"(?:^|[-_.])(?:readme|docs?|documentation|changelog|license|notices?|manual)(?=[-_.]|$)", re.I)
 SOURCE_SUFFIX = {".ts", ".tsx", ".jsx", ".vue", ".svelte", ".astro", ".php", ".py", ".rb", ".go",
                  ".java", ".cs", ".sh", ".ps1", ".exe", ".dll", ".node", ".wasm", ".mjs.map"}
 SOURCE_FILES = {"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "dockerfile",
@@ -92,6 +93,17 @@ def tagged_commit(base, tag, get_json):
     raise Refuse("release_tag_unverified")
 
 
+def artifact_format(name):
+    if not (isinstance(name, str) and SAFE_SEGMENT.fullmatch(name) and not DEVICE.fullmatch(name)
+            and not NOT_BROWSER_LABEL.search(name)):
+        return None
+    if name.lower().endswith(".zip") and BROWSER_LABEL.search(name):
+        return "browser-zip"
+    if name.lower().endswith(".html") and not NONPRODUCT_HTML.search(name):
+        return "single-html"
+    return None
+
+
 def assets_for(base, release):
     # GitHub's release representation embeds assets. Bound and reject truncated/no-list
     # results on the conservative path; the trusted call must return the full REST object.
@@ -102,16 +114,17 @@ def assets_for(base, release):
         need(isinstance(a, dict) and obj_id(a.get("id")) and a["id"] not in seen, "release_asset_list_unverified")
         seen.add(a["id"])
         name, size, digest = a.get("name"), a.get("size"), a.get("digest")
-        if not (isinstance(name, str) and SAFE_SEGMENT.fullmatch(name) and name.lower().endswith(".zip")
-                and BROWSER_LABEL.search(name) and not NOT_BROWSER_LABEL.search(name)):
+        form = artifact_format(name)
+        if not form:
             continue
-        if not (a.get("state") == "uploaded" and type(size) is int and 0 < size <= MAX_ZIP
+        limit = MAX_HTML if form == "single-html" else MAX_ZIP
+        if not (a.get("state") == "uploaded" and type(size) is int and 0 < size <= limit
                 and isinstance(digest, str) and DIGEST.fullmatch(digest)):
             continue
         aid = a["id"]
         p = f"{base}/releases/assets/{aid}"
         need(a.get("url") in (None, "https://api.github.com" + p), "release_asset_url_unverified")
-        result.append(dict(assetId=aid, name=name, size=size, digest=digest, downloadPath=p))
+        result.append(dict(assetId=aid, name=name, size=size, digest=digest, downloadPath=p, sourceFormat=form))
     return result
 
 
@@ -214,13 +227,86 @@ def validate_html(files, name):
              "release_entry_not_built_browser_html")
 
 
+def _verified_digest(data, expected, limit):
+    need(isinstance(expected, str) and DIGEST.fullmatch(expected), "release_digest_unverified")
+    need(type(data) is bytes and 0 < len(data) <= limit, "release_asset_size_budget")
+    actual = "sha256:" + hashlib.sha256(data).hexdigest()
+    need(hmac.compare_digest(actual, expected), "release_asset_digest_mismatch")
+    return actual
+
+
+class StandaloneHTML(HTMLParser):
+    """Check the file shape. The offline browser still owns all isolation and proof."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.document = self.bad = self.in_script = self.inline_script = False
+        self.scripts = 0
+
+    def handle_decl(self, decl):
+        self.document |= decl.strip().casefold() == "doctype html"
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if (tag in ("base", "iframe", "frame", "object", "embed", "portal", "fencedframe") or
+            tag == "meta" and (fields.get("http-equiv") or "").strip().lower() == "refresh"):
+            self.bad = True
+        if tag == "script":
+            kind = (fields.get("type") or "").strip().lower()
+            if "src" in fields or len(fields) != len(attrs) or kind in ("importmap", "speculationrules"):
+                self.bad = True
+            self.in_script = kind in SCRIPT_TYPE
+            self.scripts += int(self.in_script)
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.in_script = False
+
+    def handle_data(self, data):
+        if self.in_script and data.strip():
+            self.inline_script = True
+
+
+def _normalized_archive(repo_name, revision, files):
+    dest = io.BytesIO()
+    # Stored deterministic ZIP: enclose exact bytes, do not extract or rewrite.
+    with zipfile.ZipFile(dest, "w", allowZip64=False) as out:
+        for name, data in sorted(files.items()):
+            i = zipfile.ZipInfo(f"{repo_name}-{revision}/" + name, (1980, 1, 1, 0, 0, 0))
+            i.create_system = 3
+            i.external_attr = (stat.S_IFREG | 0o644) << 16
+            out.writestr(i, data)
+    made = dest.getvalue()
+    need(len(made) <= MAX_ZIP, "release_derived_size_budget")
+    return made
+
+
+def normalize_html(asset_bytes, repo, revision, expected_digest, name):
+    """Bind an official standalone HTML to the existing exact-entry worker."""
+    repo_name = identity(repo, revision)
+    need(artifact_format(name) == "single-html", "release_html_name_invalid")
+    actual = _verified_digest(asset_bytes, expected_digest, MAX_HTML)
+    page = StandaloneHTML()
+    try:
+        need(b"\x00" not in asset_bytes, "release_html_not_standalone")
+        page.feed(asset_bytes.decode("utf-8-sig"))
+        page.close()
+    except (ValueError, UnicodeError, AssertionError) as err:
+        raise Refuse("release_html_not_standalone") from err
+    need(page.document and not page.bad and page.inline_script and 1 <= page.scripts <= 20,
+         "release_html_not_standalone")
+    made = _normalized_archive(repo_name, revision, {"index.html": asset_bytes})
+    return made, {
+        "kind": "official-release-html-derived-snapshot", "repo": repo, "revision": revision,
+        "sourceDigest": actual, "sourceBytes": len(asset_bytes), "derivedSha256": hashlib.sha256(made).hexdigest(),
+        "derivedBytes": len(made), "sourceEntry": name, "entry": "index.html",
+        "memberCount": 1, "reproducedSourceBuild": False, "hostExecutedProjectCode": False,
+    }
+
+
 def normalize(asset_bytes, repo, revision, expectedDigest):
     """Return (derived Snapshot ZIP, provenance). It is not a source rebuild."""
     repo_name = identity(repo, revision)
-    need(isinstance(expectedDigest, str) and DIGEST.fullmatch(expectedDigest), "release_digest_unverified")
-    need(type(asset_bytes) is bytes and 0 < len(asset_bytes) <= MAX_ZIP, "release_asset_size_budget")
-    asset_digest = "sha256:" + hashlib.sha256(asset_bytes).hexdigest()
-    need(hmac.compare_digest(asset_digest, expectedDigest), "release_asset_digest_mismatch")
+    asset_digest = _verified_digest(asset_bytes, expectedDigest, MAX_ZIP)
     files, seen, total = {}, {}, 0
     try:
         need(asset_bytes.startswith(b"PK\x03\x04"), "release_zip_unreadable")
@@ -272,16 +358,7 @@ def normalize(asset_bytes, repo, revision, expectedDigest):
     # No unrelated second package; only a bounded index's one containing folder.
     need(all(n.startswith(prefix) for n in files), "release_zip_mixed_root")
     validate_html(files, name)
-    dest = io.BytesIO()
-    # Stored deterministic ZIP: no extraction and no rewriting application files.
-    with zipfile.ZipFile(dest, "w", allowZip64=False) as out:
-        for old, data in sorted(files.items()):
-            i = zipfile.ZipInfo(f"{repo_name}-{revision}/" + old[len(prefix):], (1980, 1, 1, 0, 0, 0))
-            i.create_system = 3
-            i.external_attr = (stat.S_IFREG | 0o644) << 16
-            out.writestr(i, data)
-    made = dest.getvalue()
-    need(len(made) <= MAX_ZIP, "release_derived_size_budget")
+    made = _normalized_archive(repo_name, revision, {old[len(prefix):]: data for old, data in files.items()})
     return made, {
         "kind": "official-release-zip-derived-snapshot", "repo": repo, "revision": revision,
         "sourceDigest": asset_digest, "sourceBytes": len(asset_bytes), "derivedSha256": hashlib.sha256(made).hexdigest(),

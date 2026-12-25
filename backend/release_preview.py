@@ -115,13 +115,17 @@ def acquire(repo,revision,*,_open=None,_save=_store):
     except (error.URLError,TimeoutError,OSError):raise P.Refuse("official_release_download_unavailable") from None
     with response:
         asset=_read(response,q["size"],deadline,exact=q["size"])
-    normalized,details=P.normalize(asset,repo,revision,q["digest"])
+    form=q["sourceFormat"]
+    if form=="single-html":
+        normalized,details=P.normalize_html(asset,repo,revision,q["digest"],q["name"])
+    else:
+        normalized,details=P.normalize(asset,repo,revision,q["digest"])
     h=hashlib.sha256(normalized).hexdigest()
     if h!=details.get("derivedSha256"):raise P.Refuse("normalized_release_digest_mismatch")
     out=_save(normalized,h)
     lineage={"schema":"studio/author-browser-release/v1","repository":repo,"revision":revision,
              "assetId":q["assetId"],"releaseId":q["releaseId"],"assetName":q["name"],
-             "assetBytes":q["size"],"tag":q["tag"],"immutableRelease":True,
+             "assetBytes":q["size"],"tag":q["tag"],"immutableRelease":True,"sourceFormat":form,
              "sourceDigest":q["digest"],"derivedSha256":h,"sourceEntry":details["sourceEntry"],
              "sourceBuildReproduced":False,"hostExecutedProjectCode":False}
     return out,h,lineage
@@ -139,6 +143,10 @@ def verify_lineage(doc,repo,revision,derived):
             P.DIGEST.fullmatch(str(d.get("sourceDigest",""))) and P.obj_id(d.get("assetId")) and
             P.obj_id(d.get("releaseId")) and d.get("sourceBuildReproduced") is False and
             d.get("hostExecutedProjectCode") is False):
+        return False
+    form=d.get("sourceFormat","browser-zip")  # Earlier receipts were ZIP only.
+    if (form not in ("browser-zip","single-html") or P.artifact_format(d.get("assetName"))!=form or
+        form=="single-html" and d.get("sourceEntry")!=d["assetName"]):
         return False
     try:
         parent=read(secure(DATA,"diagnoses",doc["parent"]+".json"),500000)

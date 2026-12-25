@@ -62,9 +62,10 @@ class Reply(io.BytesIO):
 
 class Wire:
     """Zero-network transport: exact public URL shape or refuse."""
-    def __init__(self, repo, revision, blob, tampered):
+    def __init__(self, repo, revision, blob, tampered, *, standalone=False):
         self.repo, self.revision, self.blob = repo, revision, blob
         self.tampered = tampered
+        self.asset_name = "grid-portable-v1.html" if standalone else "grid-browser.zip"
         self.calls = []
         self.root = "https://api.github.com/repos/"+repo
         self.dest = "https://release-assets.githubusercontent.com/github-production-release-asset/123456/08d42111-aabf-42a6-bc77-aa4771882211?fixture=1"
@@ -76,7 +77,7 @@ class Wire:
         if q==self.root+"/releases?per_page=30&page=1":
             return Reply(json.dumps([dict(id=123456, tag_name="v1", immutable=True,
                 draft=False, prerelease=False, assets=[dict(id=123457,state="uploaded",
-                name="grid-browser.zip",size=len(self.blob),digest="sha256:"+sha256(self.blob).hexdigest(),
+                name=self.asset_name,size=len(self.blob),digest="sha256:"+sha256(self.blob).hexdigest(),
                 url=self.root+"/releases/assets/123457")])]).encode("utf8"))
         if q==self.root+"/git/ref/tags/v1":
             return Reply(json.dumps(dict(ref="refs/tags/v1",
@@ -90,7 +91,9 @@ class Wire:
         raise AssertionError("Unexpected official transport path")
 
 
-def make_asset():
+def make_asset(*, standalone=False):
+    if standalone:
+        return HTML.replace('<script src="app.js"></script>', "<script>"+JS+"</script>").encode("utf-8")
     f=io.BytesIO()
     with ZipFile(f,"w") as z:
         z.writestr("dist/index.html",HTML)
@@ -101,19 +104,23 @@ def make_asset():
 @unittest.skipUnless(os.name=="nt" and os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_E2E")=="1",
                      "opt in on Windows; uses the actual local isolated Edge runner")
 class AuthorReleaseE2ETest(unittest.TestCase):
-    def _case(self, tampered, *, encode=False):
+    def _case(self, tampered, *, encode=False, standalone=False):
         token=token_hex(5)
         repo="example-lab/author-fixture-"+token
         name=repo.split("/")[1]
         rev=token*4
-        blob=make_asset()
+        blob=make_asset(standalone=standalone)
         source=archive_dir(new=True)/("author-fixture-"+token+".zip")
         with source.open("xb") as out, ZipFile(out,"w") as z:
             z.writestr(f"{name}-{rev}/Dockerfile","FROM scratch\n")
             z.writestr(f"{name}-{rev}/README.md","# Synthetic recovery test; the source has no browser build.\n")
+            if standalone:
+                z.writestr(f"{name}-{rev}/index.html",'<title>Grid</title><script src="missing.js"></script>')
+                z.writestr(f"{name}-{rev}/public/404.html", "<title>Page introuvable | Grid</title><a href='/'>Accueil</a>")
+                z.writestr(f"{name}-{rev}/public/terms.en.html", "<title>Terms | Grid</title><p>Usage policy.</p>")
         digest=sha(source)
         official=f"https://codeload.github.com/{repo}/zip/{rev}"
-        wire=Wire(repo,rev,blob,tampered)
+        wire=Wire(repo,rev,blob,tampered,standalone=standalone)
         saved={}
         ordinary_reels=E.REELS
         def real_replay_without_publication(doc, archive, update):
@@ -183,7 +190,10 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                     else:self.fail("fixture diagnosis timeout")
                     parent=cli.get("/diagnosis/"+parent_id+"/receipt.json").json()
                     self.assertEqual((parent["stage"],parent["status"],parent["reason"]),
-                                     ("build","failed","no_offline_html_entry"))
+                                     ("build","failed","unbuilt_or_missing_script" if standalone else "no_offline_html_entry"))
+                    if standalone:
+                        parent_trial=json.loads((job_dir(parent_id)/"trial.json").read_bytes())
+                        self.assertEqual([r["entry"] for r in parent_trial["runs"]],["index.html"])
                     self.assertFalse(parent["singleActionVerified"])
                     self.assertFalse(parent["filmPass"])
                     self.assertEqual(parent["archiveSha256"],digest)
@@ -214,6 +224,9 @@ class AuthorReleaseE2ETest(unittest.TestCase):
                         self.assertEqual(recovery["status"],"candidate" if encode else "unavailable")
                         self.assertFalse(child["authorRelease"]["sourceBuildReproduced"])
                         self.assertFalse(child["authorRelease"]["hostExecutedProjectCode"])
+                        self.assertEqual(child["authorRelease"]["sourceFormat"],"single-html" if standalone else "browser-zip")
+                        if standalone:
+                            self.assertEqual(child["authorRelease"]["sourceEntry"],wire.asset_name)
                         self.assertEqual(child["sourceArchiveSha256"],digest)
                         self.assertNotEqual(child["archiveSha256"],digest)
                         if encode:
@@ -274,6 +287,17 @@ class AuthorReleaseE2ETest(unittest.TestCase):
 
     def test_tampered_release_never_reaches_browser(self):
         self._case(True)
+
+    def test_standalone_release_rescues_a_failed_main_page_not_a_reference(self):
+        self._case(False,standalone=True)
+
+    def test_tampered_standalone_release_never_reaches_browser(self):
+        self._case(True,standalone=True)
+
+    @unittest.skipUnless(os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_ENCODE")=="1",
+                         "also opt in to the explicit temporary silent encode QA")
+    def test_standalone_release_silent_encode_and_range(self):
+        self._case(False,standalone=True,encode=True)
 
 
     @unittest.skipUnless(os.environ.get("STUDIO_TEST_AUTHOR_RELEASE_ENCODE")=="1",
