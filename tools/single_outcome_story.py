@@ -419,11 +419,32 @@ def _empty_palette_witnesses(surface,actions):
             dict(role="palette-labels",roi=list(box),literalText=False,value="")]
 
 
+def body_note_witnesses(surface,actions):
+    from tools.native_body_only_note import KIND,OP,PROBE,TEXT
+    if (surface.get("kind")!=KIND or surface.get("scope")!="body-only-local-note-reopened" or
+        surface.get("value")!=TEXT or not _native_id(surface.get("key")) or
+        any(surface.get(k) is not True for k in ("literalText","negativeNoCommit","persistedAfterIndependentReopens","preservedOtherItems")) or
+        any(type(surface.get(k)) is not int or surface[k]!=2 for k in ("independentReplays","separateReopenWitnesses")) or
+        len(actions)!=2 or [a.get("op") for a in actions]!=["fill",OP] or
+        [a.get("probe") for a in actions]!=[TEXT,PROBE]):
+        return None
+    facts=surface.get("witnesses")
+    if not isinstance(facts,list) or len(facts)!=2:return None
+    for p,role in zip(facts,("saved-native-note-body","reopened-native-note-body")):
+        if (not isinstance(p,dict) or p.get("role")!=role or type(p.get("pixels")) is not int or p["pixels"]<12 or
+            not _roi(p.get("roi")) or any(not _disjoint(p["roi"],a.get("nativeControlROI")) for a in actions)):
+            return None
+    if not _same_roi(facts[1]["roi"],surface.get("resultROI")):return None
+    return [dict(role="reopened-native-note-body",roi=list(facts[1]["roi"]),literalText=True,value=TEXT)]
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-body-only-note":
+        return body_note_witnesses(surface,actions) is not None
     if kind=="native-note-sidebar":
         return _note_sidebar_witnesses(surface,actions) is not None
     if kind=="native-note-collection":
@@ -665,7 +686,8 @@ def qualify(step, clip):
         return None
     paired=surface["kind"]=="native-paired-table-compare"
     note_card=surface["kind"]=="native-note-collection"
-    saved=surface["kind"] in ("native-saved-document","native-note-collection","native-note-sidebar")
+    body_note=surface["kind"]=="native-body-only-note"
+    saved=body_note or surface["kind"] in ("native-saved-document","native-note-collection","native-note-sidebar")
     if saved:
         readback=step.get("nativeSaveReadback")
         if (not isinstance(readback,dict) or readback.get("sameEntry") is not True or readback.get("sameBrowserContext") is not True or
@@ -674,6 +696,7 @@ def qualify(step, clip):
                 type(step["proof"].get("separateReopenWitnesses")) is not int or step["proof"]["separateReopenWitnesses"]!=2):
             return None
         terminal=(_note_sidebar_witnesses(surface,actions) if sidebar else _note_witnesses(surface,actions[-1]) if note_card else
+                  body_note_witnesses(surface,actions) if body_note else
                   [dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)])
     if paired:
         revealed=step.get("pairedResultRevealSec")
@@ -714,6 +737,17 @@ def qualify(step, clip):
         before_setup=[i for i in native if times[i]<actions[0]["atSec"]]
         if not before_setup or not before_main or not after_main:return None
         witnesses=[before_setup[-1],before_main[-1],after_main[0]]
+    elif body_note:
+        saved_frame=readback.get("savedFrame")
+        if (not terminal or not isinstance(saved_frame,dict) or set(saved_frame)!={"index","sec","sha256"} or
+            type(saved_frame.get("index")) is not int or not start<saved_frame["index"]<stop or
+            sources[saved_frame["index"]]!="screenshot" or saved_frame.get("sec")!=times[saved_frame["index"]] or
+            not main<saved_frame["sec"]<readback["reopenAtSec"] or not _sha(saved_frame.get("sha256"))):
+            return None
+        after_save=[i for i in after_main if times[i]<readback["reopenAtSec"]]
+        after_reopen=[i for i in after_main if times[i]>readback["reopenAtSec"]]
+        if not after_save or not after_reopen:return None
+        witnesses=[before_main[-1],after_save[0],after_reopen[-1]]
     elif rich_preview or paired or saved:
         # Both native setup phases must have their own captured transition.
         between_open_and_type=[i for i in before_main if times[i]<actions[1]["atSec"]]
@@ -742,6 +776,7 @@ def qualify(step, clip):
         contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
         if revealed is not None:contract["revealedAt"]=revealed
     if saved:contract.update(viewKind="local-saved-document-readback",terminalWitnesses=terminal,reopenedAt=readback["reopenAtSec"])
+    if body_note:contract["savedBeforeReopenFrame"]=readback["savedFrame"]
     if surface["kind"]=="inventory":contract.update(viewKind="retained-record-creation",terminalWitnesses=terminal)
     if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
         role="native-preserved-heading-format" if rich_preview else "native-document-neighbor"

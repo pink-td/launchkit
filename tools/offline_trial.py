@@ -812,6 +812,8 @@ def markdown_drop_rows(page):
     except ImportError:return []
     return candidate_rows(page)
 
+from tools import native_body_only_note as body_note
+
 def available_controls(page):
     drops=markdown_drop_rows(page)
     try:
@@ -958,7 +960,7 @@ def available_controls(page):
     if sample:
         from tools.committed_sort_import_action import candidate_rows as sort_import_rows
         jobs += sort_import_rows(page,sample)
-    jobs+=saved_document.candidate_rows(page)+note_collection.candidate_rows(page)+note_sidebar.candidate_rows(page)
+    jobs+=saved_document.candidate_rows(page)+note_collection.candidate_rows(page)+note_sidebar.candidate_rows(page)+body_note.candidate_rows(page)
     pair=paired_table.candidate_rows(page)
     if pair:
         # A verified two-input binding supersedes unpaired generic file imports.
@@ -967,7 +969,7 @@ def available_controls(page):
     return rows+pickers+ink+drops+boards+timers+rasters+quizzes+calendars+native_editors+numeric+routes+date_actions+pixels+jobs+workspaces
 
 def actual_locator(page,row):
-    if row.get("nestedArticleKey") or row.get("pairedTableKey") or row.get("savedDocumentKey") or row.get("noteCollectionKey") or row.get("calculationHistoryKey") or row.get("noteSidebarKey"):return None
+    if row.get("nestedArticleKey") or row.get("pairedTableKey") or row.get("savedDocumentKey") or row.get("noteCollectionKey") or row.get("calculationHistoryKey") or row.get("noteSidebarKey") or row.get("bodyNoteScope"):return None
     if row.get("emptyPaletteKey") or row.get("svgKey") or row.get("workspaceKey") or row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
@@ -1232,6 +1234,18 @@ def add_note_action(page,row,probe,*,control,checkpoint=None):
     except note_collection.Rejected as e:raise Rejection("action",str(e)) from None
 
 
+def body_note_action(page,row,probe,*,control,checkpoint=None):
+    if probe!=body_note.PROBE:raise Rejection("action","body_note_probe_not_allowed")
+    try:return body_note.perform_one(page,row,control=control,checkpoint=checkpoint)
+    except body_note.Rejected as e:raise Rejection("action",str(e)) from None
+
+
+def check_body_note(page,receipt):
+    got=body_note.retained(page,receipt)
+    if not got:raise Rejection("result","body_note_same_document_not_retained")
+    return got
+
+
 def check_note_collection(page,receipt):
     result=note_collection.retained(page,receipt)
     if result is None:
@@ -1422,9 +1436,12 @@ def plans(rows):
     articles=[]
     from tools.native_calendar_scene import plans as calendar_plans
     calendars=calendar_plans(rows)
-    compared=[];saved=[];notes=[];side_notes=[]
+    compared=[];saved=[];notes=[];side_notes=[];body_notes=[]
     for c in rows:
         if c.get("form") or c.get("quizKey") or c.get("calendarKey"):continue
+        if c.get("bodyNoteScope"):
+            body_notes.append([{"row":c,"op":body_note.OP,"value":body_note.PROBE}])
+            continue
         if c.get("noteSidebarKey"):
             side_notes.append([{"row":c,"op":note_sidebar.OP,"value":note_sidebar.PROBE}])
             continue
@@ -1607,14 +1624,14 @@ def plans(rows):
         possibilities=[p for b in apply_buttons[:8] if (p:=bound_combination(plan+[{"row":b,"op":"click","value":""}]))]
         if len(possibilities)==1:scoped_samples.extend(possibilities)
     samples=authored_clean_samples[:1]+samples[:2]+scoped_samples
-    return (side_notes[:1]+notes[:1]+saved[:1]+compared[:2]+articles[:1]+svg_series[:1]+calculated[:2]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+empty_markdowns[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+empty_palettes[:1]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (side_notes[:1]+notes[:1]+body_notes[:1]+saved[:1]+compared[:2]+articles[:1]+svg_series[:1]+calculated[:2]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+empty_markdowns[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+empty_palettes[:1]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
              **({"workflowScope":p["workflowScope"]} if workflow_scope(p.get("workflowScope")) else {}),
-             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","emptyPaletteKey","markdownEditorId","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey","nestedArticleKey","nestedArticleColumn","pairedTableKey","pairedTableMode","savedDocumentKey","noteCollectionKey","calculationHistoryKey","noteSidebarKey","noteSidebarList","noteSidebarUrl") if k in p["row"]}} for p in plan]
+             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","emptyPaletteKey","markdownEditorId","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey","nestedArticleKey","nestedArticleColumn","pairedTableKey","pairedTableMode","savedDocumentKey","noteCollectionKey","calculationHistoryKey","noteSidebarKey","noteSidebarList","noteSidebarUrl","bodyNoteScope","bodyNoteOwner","bodyNoteButton","url") if k in p["row"] and (k!="url" or p["op"]==body_note.OP)}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1804,6 +1821,8 @@ def surface_samples(page):
         return items
     except ImportError:return []
 def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=None,calendar_prior=None,pixel_prior=None,interval_prior=None,palette_prior=None,live_numeric_prior=None,live_text_prior=None,text_metrics_prior=None,shadow_prior=None,filter_prior=None):
+    if any(p.get("op")==body_note.OP for p in plan):
+        return body_note.verify(negative,one,two,plan)
     if any(p.get("op")==note_sidebar.OP for p in plan):
         return note_sidebar.verify(negative,one,two,plan)
     if any(p.get("op")==note_collection.OP for p in plan):
@@ -2110,7 +2129,7 @@ def install_reopen(page,base_url,arm):
     page._studio_check_retained_state=perform
 
 def retention_if_needed(page,states,plan):
-    if any(s.get("op") in (saved_document.OP,note_collection.OP,note_sidebar.OP,"document_title_preview","rich_heading_preview","svg_series") for s in plan):
+    if any(s.get("op") in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,"document_title_preview","rich_heading_preview","svg_series") for s in plan):
         return []  # A read-only viewer state is not a saved document.
     return page._studio_check_retained_state() if may_need_reopen(states,plan) else []
 
@@ -2517,7 +2536,7 @@ def observe(browser, snapshot, entry, plan, mode):
             except Error:
                 cdp = None
         native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;empty_markdown_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
-        record_execution=None;record_observations=[];paired_table_receipt=None;saved_document_receipt=None;note_collection_receipt=None;note_sidebar_receipt=None
+        record_execution=None;record_observations=[];paired_table_receipt=None;saved_document_receipt=None;note_collection_receipt=None;note_sidebar_receipt=None;body_note_receipt=None
         from tools import nested_article_action as A
         article=None;article_states=[]
         from tools.local_named_collection_flow import start as named_start,Unverified as NamedUnverified
@@ -2528,7 +2547,7 @@ def observe(browser, snapshot, entry, plan, mode):
             if len(plan)!=1:raise Rejection("action","native_svg_series_requires_one_control")
             from tools.native_svg_series import observe as observed_svg_series
             svg_series_states.append(observed_svg_series(page))
-        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or any(p["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP) for p in plan) or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or any(p["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP) for p in plan) or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2636,6 +2655,10 @@ def observe(browser, snapshot, entry, plan, mode):
                         record_execution=M.perform(page,SELECT,live,p["value"],negative=mode=="control",strict_observed=observed)
                     except M.Rejected as e:raise Rejection("action",str(e)) from None
                     record_observations=[record_execution["before"]]
+                elif p["op"]==body_note.OP:
+                    if len(plan)!=1 or any(c.get(k)!=live.get(k) for k in ("bodyNoteScope","bodyNoteOwner","bodyNoteButton","url")):
+                        raise Rejection("action","body_note_candidate_identity_changed")
+                    body_note_receipt=body_note_action(page,live,p["value"],control=mode=="control",checkpoint=snap)
                 elif p["op"]==note_sidebar.OP:
                     if len(plan)!=1 or not c.get("noteSidebarKey") or c["noteSidebarKey"]!=live.get("noteSidebarKey"):
                         raise Rejection("action","note_sidebar_candidate_identity_changed")
@@ -2758,6 +2781,17 @@ def observe(browser, snapshot, entry, plan, mode):
         if remote_form_attempt:raise Rejection("action","local_form_attempted_service_or_navigation")
         final_health = settled_preview(page)
         restored_doc=None;restored_note=None;restored_sidebar=None;sidebar_frames=[];sidebar_save_frames=[]
+        body_note_saved=[];body_note_reopened=[];restored_body_note=None
+        if body_note_receipt:
+            snap()
+            body_note_saved=[frames[0],frames[-1]]
+            restored_body_note=check_body_note(page,body_note_receipt)
+            snap()
+            page.wait_for_timeout(145)
+            if not body_note.stable_after_reopen(page,restored_body_note):
+                raise Rejection("result","body_note_changed_after_reopen")
+            snap()
+            body_note_reopened=[frames[0],frames[-1]]
         if note_sidebar_receipt:
             sidebar_save_frames=list(frames)
             def sidebar_checkpoint():
@@ -2785,7 +2819,7 @@ def observe(browser, snapshot, entry, plan, mode):
             snap()
         from tools.verified_seed_handoff import scout as scout_followup
         try:
-            followup = None if saved_document_receipt or note_collection_receipt or note_sidebar_receipt else scout_followup(page,plan)
+            followup = None if saved_document_receipt or note_collection_receipt or note_sidebar_receipt or body_note_receipt else scout_followup(page,plan)
         except (Error,ValueError):
             followup = None  # Missing hints cannot reject a verified seed or widen the action plan.
         nested_proof={}
@@ -2806,14 +2840,14 @@ def observe(browser, snapshot, entry, plan, mode):
         record_retained=M.retained(page,live,record_execution) if record_execution and mode!="control" else None
         card_saved=inventory_retained(page,plan) if mode!="control" and inventory_actions(plan) else None
         retained=retention_if_needed(page,surface_states,plan) if mode!="control" and not inventory_actions(plan) and not record_execution and not nested and not article else []
-        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested and not article and not saved_document_receipt and not note_collection_receipt and not note_sidebar_receipt else None
+        alt=alternate_fields(page,plan) if mode!="control" and not retained and not inventory_actions(plan) and not record_execution and not nested and not article and not saved_document_receipt and not note_collection_receipt and not note_sidebar_receipt and not body_note_receipt else None
         return {"previewHealth": details["previewHealth"], "previewSettled": final_health,"nativeFollowupHint":followup,
                 "frames": frames, "stream": stream, "visible": visible, "surfaces":surface_states, "retained":retained, "alternate":alt,"inventoryRetained":card_saved, "intercepted": dict(intercepted),
                 "errors": dict(errors), "target": target,
                 **({"recordExecution":record_execution,"recordObservations":record_observations,
                     "recordRetained":record_retained,"surfaceFrames":[frames[0],frames[-2],frames[-1]]} if record_execution else {}),
                 **nested_proof,**article_proof,**({"svgSeriesStates":svg_series_states} if svg_series_mode else {}),
-                "calculationHistoryReceipt":calculation_history_receipt,"noteSidebarReceipt":note_sidebar_receipt,"noteSidebarRetained":restored_sidebar,"noteSidebarRetainedFrames":sidebar_frames,"noteSidebarSaveFrames":sidebar_save_frames,"noteCollectionReceipt":note_collection_receipt,"noteCollectionRetained":restored_note,"savedDocumentReceipt":saved_document_receipt,"savedDocumentRetained":restored_doc,"pairedTableReceipt":paired_table_receipt,"workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
+                "calculationHistoryReceipt":calculation_history_receipt,"bodyNoteReceipt":body_note_receipt,"bodyNoteRetained":restored_body_note,"bodyNoteSaveFrames":body_note_saved,"bodyNoteRetainedFrames":body_note_reopened,"noteSidebarReceipt":note_sidebar_receipt,"noteSidebarRetained":restored_sidebar,"noteSidebarRetainedFrames":sidebar_frames,"noteSidebarSaveFrames":sidebar_save_frames,"noteCollectionReceipt":note_collection_receipt,"noteCollectionRetained":restored_note,"savedDocumentReceipt":saved_document_receipt,"savedDocumentRetained":restored_doc,"pairedTableReceipt":paired_table_receipt,"workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
@@ -3032,7 +3066,7 @@ def handle_browser(args, out, snapshot, report):
                     if matched:guidance['testHint']=matched
                     priority.append((plan,guidance))
                 def typed_workflow(plan):
-                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP,paired_table.OP,"nested_article","record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
+                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP,paired_table.OP,"nested_article","record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                 def priority_key(row):
                     plan,hint=row
                     return (-int(typed_workflow(plan)),-hint["score"],not bool(hint.get("testHint")))
@@ -3096,7 +3130,7 @@ def handle_browser(args, out, snapshot, report):
                         if transition:
                             group["verifiedSeedHandoff"]={**transition,"retainedTake":row["id"],"deferredCandidates":len(remaining)}
                             break
-                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,paired_table.KIND,empty_palette.KIND,empty_markdown.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
+                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,paired_table.KIND,empty_palette.KIND,empty_markdown.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
                         break
                 if takes:
                     break

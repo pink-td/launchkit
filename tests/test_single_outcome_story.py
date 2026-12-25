@@ -62,6 +62,40 @@ class SingleOutcome(unittest.TestCase):
         t=copy.deepcopy(c);t['seconds']=[0.,.10,.70,1.55,1.61,2.]
         self.assertIsNone(qualify(s,t))
 
+    def test_body_only_note_binds_pre_reload_screenshot_and_reopened_body(self):
+        from tools import native_body_only_note as N
+        s,c=example()
+        c.update(seconds=[0.,.43,1.02,1.12,1.37,1.55,2.],
+                 frameSources=["screenshot","cdp","cdp","screenshot","cdp","screenshot","screenshot"],
+                 totalNativeIntermediateFrames=3)
+        s.update(resultKind=N.KIND,visibleResult=N.TEXT,resultFrameIndex=6,endFrameIndex=6,
+                 firstResultSec=1.55,rawCDPFrames=3)
+        s["actions"]=[dict(op="fill",probe=N.TEXT,atSec=.2,nativeControlROI=[.30,.38,.18,.035],setupOnly=True),
+                      dict(op=N.OP,probe=N.PROBE,atSec=.9,nativeControlROI=s["control"],setupOnly=False)]
+        s["proof"]["separateReopenWitnesses"]=2
+        s["nativeSaveReadback"]=dict(sameEntry=True,sameBrowserContext=True,reopenAtSec=1.22,
+                                     savedFrame=dict(index=3,sec=1.12,sha256="a"*64))
+        s["surface"]=dict(kind=N.KIND,scope="body-only-local-note-reopened",key="dom:0/0",
+            beforeSig="1"*64,afterSig="2"*64,value=N.TEXT,resultROI=s["resultROI"],literalText=True,
+            independentReplays=2,separateReopenWitnesses=2,negativeNoCommit=True,
+            persistedAfterIndependentReopens=True,preservedOtherItems=True,
+            witnesses=[dict(role=role,roi=s["resultROI"],pixels=83) for role in
+                    ("saved-native-note-body","reopened-native-note-body")])
+        q=qualify(s,c)
+        self.assertEqual(q["terminalWitnesses"][0]["role"],"reopened-native-note-body")
+        self.assertEqual(q["savedBeforeReopenFrame"]["index"],3)
+        self.assertTrue(matches_contract(s,c,q))
+        for bad in (
+            lambda x:x["nativeSaveReadback"]["savedFrame"].update(index=5,sec=1.55),
+            lambda x:x["nativeSaveReadback"]["savedFrame"].update(sha256="wrong"),
+            lambda x:x["nativeSaveReadback"].update(reopenAtSec=.8),
+            lambda x:x["surface"].update(preservedOtherItems=False),
+            lambda x:x["surface"]["witnesses"][1].update(roi=s["control"]),
+            lambda x:x["proof"].update(separateReopenWitnesses=1),
+        ):
+            t=copy.deepcopy(s);bad(t)
+            self.assertIsNone(qualify(t,c))
+
     def test_completed_retained_record_has_two_independent_result_glyphs(self):
         from tools.inventory_native_proof import _id, _sig
         code,name="DEMO-042","Amber notebook"
