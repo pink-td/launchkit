@@ -311,11 +311,36 @@ def _paired_table_witnesses(surface, action):
     return terminal
 
 
+def _note_witnesses(surface,action):
+    from tools.native_note_collection import SAMPLES,KIND,SCOPE
+    title,body=SAMPLES[0]
+    if (surface.get("kind")!=KIND or surface.get("scope")!=SCOPE or not _native_id(surface.get("key")) or
+            not _native_id(surface.get("collectionKey")) or surface.get("title")!=title or surface.get("value")!=body or
+            not all(surface.get(k) is True for k in ("literalText","negativeNoCommit","persistedAfterIndependentReopens","priorCardsPreserved")) or
+            not all(type(surface.get(k)) is int and surface[k]==2 for k in ("independentReplays","separateReopenWitnesses"))):
+        return None
+    entries=surface.get("witnesses")
+    if not isinstance(entries,list) or len(entries)!=2:return None
+    terminal=[]
+    for entry,role,value in zip(entries,("note-title","note-body"),(title,body)):
+        if not isinstance(entry,dict) or entry.get("role")!=role or type(entry.get("pixels")) is not int or entry["pixels"]<16:
+            return None
+        roi=entry.get("roi")
+        if not _disjoint(roi,action["nativeControlROI"]) or any(not _disjoint(roi,w["roi"]) for w in terminal):
+            return None
+        terminal.append(dict(role=role,roi=list(roi),literalText=True,value=value))
+    return terminal if _same_roi(terminal[1]["roi"],surface.get("resultROI")) else None
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-note-collection":
+        from tools.native_note_collection import OP,PROBE,SAMPLES
+        return ([s["op"] for s in setup]==["fill","fill"] and used==list(SAMPLES[0]) and op==OP and probe==PROBE and
+                _note_witnesses(surface,action) is not None)
     if kind=="native-saved-document":
         from tools.native_saved_document import BODY,KEY,OP,PROBE,SCOPE,TITLE
         key=surface.get("key")
@@ -533,14 +558,16 @@ def qualify(step, clip):
     elif not _complete(surface,actions):
         return None
     paired=surface["kind"]=="native-paired-table-compare"
-    saved=surface["kind"]=="native-saved-document"
+    note_card=surface["kind"]=="native-note-collection"
+    saved=surface["kind"] in ("native-saved-document","native-note-collection")
     if saved:
         readback=step.get("nativeSaveReadback")
         if (not isinstance(readback,dict) or readback.get("sameEntry") is not True or readback.get("sameBrowserContext") is not True or
                 not _finite(readback.get("reopenAtSec")) or not main<readback["reopenAtSec"]<observed or
                 type(step["proof"].get("separateReopenWitnesses")) is not int or step["proof"]["separateReopenWitnesses"]!=2):
             return None
-        terminal=[dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)]
+        terminal=(_note_witnesses(surface,actions[-1]) if note_card else
+                  [dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)])
     if paired:
         revealed=step.get("pairedResultRevealSec")
         if revealed is not None and (not _finite(revealed) or not main<revealed<observed):

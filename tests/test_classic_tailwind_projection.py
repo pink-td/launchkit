@@ -68,3 +68,43 @@ class Project(TestCase):
                                side_effect=project.offline_tailwind.Refuse('tailwind_compiler_hash_mismatch')):
             with self.assertRaisesRegex(project.ProjectionRefused,'tailwind_compiler_hash_mismatch'):
                 project.project('index.html',wrap(CDN),mock.Mock())
+
+
+
+class BrowserArchiveAsset(TestCase):
+    def snapshot(self, *, collision=False):
+        from io import BytesIO
+        from zipfile import ZipFile
+        from tools.offline_trial import Snapshot
+        z=BytesIO()
+        rev="a"*40
+        leaf="__studio_tailwind_classic_"+sha256(CSS).hexdigest()[:20]+".css"
+        with ZipFile(z,"w") as output:
+            output.writestr("tool-"+rev+"/index.html",wrap(CDN))
+            output.writestr("tool-"+rev+"/other.html",wrap(b""))
+            output.writestr("tool-"+rev+"/style.css",b".note{margin:2px}")
+            if collision:output.writestr("tool-"+rev+"/"+leaf.upper(),CSS)
+        snap=Snapshot(z,"owner/tool",rev)
+        self.addCleanup(snap.z.close)
+        return snap,leaf
+
+    def test_only_hash_bound_style_of_this_entry_is_routable(self):
+        s,path=self.snapshot()
+        facts=dict(classes=["grid"],projectCodeExecuted=False,unresolved=[])
+        result=dict(version="3.4.19",outputSha256=sha256(CSS).hexdigest(),
+                    projectConfigExecuted=False,projectScriptsExecuted=False,projectPluginsLoaded=False)
+        self.assertIsNone(s.route_asset("index.html",path))
+        with mock.patch.object(project.tailwind_class_facts,"extract",return_value=facts), \
+             mock.patch.object(project.offline_tailwind,"compile_tailwind",return_value=(CSS,result)):
+            self.assertIsNone(s.references("index.html"))
+        self.assertEqual(s.route_asset("index.html",path),path)
+        self.assertEqual(s.content_type(path,"index.html"),"text/css")
+        self.assertEqual(s.read(path,"index.html"),CSS)
+        self.assertEqual(s.route_asset("index.html","style.css"),"style.css")
+        for route in ("pages/"+path,path.upper(),path.replace(".css",".js")):
+            self.assertIsNone(s.route_asset("index.html",route))
+        self.assertIsNone(s.route_asset("other.html",path))
+        s.generated["index.html"][path]=CSS+b" changed"
+        self.assertIsNone(s.route_asset("index.html",path))
+        other,_=self.snapshot(collision=True)
+        self.assertIsNone(other.route_asset("index.html",path.upper()))

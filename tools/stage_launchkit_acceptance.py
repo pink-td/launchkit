@@ -34,6 +34,9 @@ _REACT_FILES = frozenset({'PROVENANCE.json','LICENSE.txt','jsx-runtime.mjs','rea
                           'react-runtime.mjs','react.mjs'})
 _REACT_EXTENSION = frozenset({'react-runtime-dom.mjs','react-dom.mjs'})
 _LOCK_LIMIT = 4*MIB
+_TAILWIND_RECIPE='tools/offline_tailwind.py'
+_TAILWIND_ON_DISK='tools/vendor_tailwind/tailwindcss-v3.4.19-windows-x64.exe'
+_TAILWIND_LIMIT=56*MIB
 _RESERVED = re.compile(r'(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?',re.I)
 _BAD_NAMES = {'.git','.ssh','.aws','.npmrc','.netrc','.pypirc','credentials.json',
               'direct_url.json','debug.log','secrets.json','token.json','pip.conf','pip.ini',
@@ -136,6 +139,50 @@ def _literal_lock(tree,variable,names):
         raise ValueError('Reviewed asset lock is not the exact approved literal: '+variable) from None
 
 
+def _read_approved_asset(root,rel,digest,limit,*,optional=False):
+    path=root.joinpath(*rel)
+    for parent in reversed(path.parents):
+        if parent.is_relative_to(root) and parent!=root:
+            try:_regular(parent,directory=True)
+            except FileNotFoundError:
+                if optional:return None
+                raise
+    try:st=_regular(path)
+    except FileNotFoundError:
+        if optional:return None
+        raise
+    if st.st_nlink!=1 or not 0 < st.st_size <= limit:
+        raise ValueError()
+    with path.open('rb') as file:
+        opened=os.fstat(file.fileno())
+        if (opened.st_ino,opened.st_dev,opened.st_size)!=(st.st_ino,st.st_dev,st.st_size):
+            raise ValueError()
+        contents=file.read(limit+1)
+    if len(contents)!=st.st_size or hashlib.sha256(contents).hexdigest()!=digest:
+        raise ValueError()
+    return contents
+
+
+def _optional_css_compiler(root,commit,tracked):
+    if tuple(_TAILWIND_RECIPE.split('/')) not in tracked:
+        return []
+    rel=_parts(_TAILWIND_ON_DISK)
+    if any(tuple(x.casefold() for x in k)==tuple(x.casefold() for x in rel) for k in tracked):
+        raise ValueError('CSS compiler must not be committed as part of the project')
+    recipe=_recipe(root,commit,tracked,_TAILWIND_RECIPE)
+    def constant(name):
+        rows=[statement.value for statement in recipe.body if isinstance(statement,ast.Assign) and
+              any(isinstance(t,ast.Name) and t.id==name for t in statement.targets)]
+        return rows[0].value if len(rows)==1 and isinstance(rows[0],ast.Constant) else None
+    digest=constant('EXE_SHA')
+    if constant('VERSION')!='3.4.19' or not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):
+        raise ValueError('Reviewed CSS compiler lock is invalid')
+    try:contents=_read_approved_asset(root,rel,digest,_TAILWIND_LIMIT,optional=True)
+    except (ValueError,OSError):
+        raise ValueError('Local CSS compiler present but does not match the exact reviewed release') from None
+    return [(rel,contents)] if contents is not None else []
+
+
 def _locked_render_files(root,commit,tracked):
     doctor=_recipe(root,commit,tracked,_RENDER_DOCTOR)
     launch_locks=_literal_lock(doctor,'_RENDER_LOCKS',_RENDER_PATHS)
@@ -152,21 +199,7 @@ def _locked_render_files(root,commit,tracked):
     results=[]
     for name,digest in sorted(locks.items()):
         rel=_parts(name)
-        path=root.joinpath(*rel)
-        try:
-            for parent in reversed(path.parents):
-                if parent.is_relative_to(root) and parent!=root:
-                    _regular(parent,directory=True)
-            st=_regular(path)
-            if st.st_nlink!=1 or not 0 < st.st_size <= _LOCK_LIMIT:
-                raise ValueError()
-            with path.open('rb') as file:
-                opened=os.fstat(file.fileno())
-                if (opened.st_ino,opened.st_dev,opened.st_size)!=(st.st_ino,st.st_dev,st.st_size):
-                    raise ValueError()
-                contents=file.read(_LOCK_LIMIT+1)
-            if len(contents)!=st.st_size or hashlib.sha256(contents).hexdigest()!=digest:
-                raise ValueError()
+        try:contents=_read_approved_asset(root,rel,digest,_LOCK_LIMIT)
         except (ValueError,OSError):
             raise ValueError('Required locked renderer asset absent or invalid: '+name) from None
         results.append((rel,contents))
@@ -287,7 +320,7 @@ def stage(root,commit):
     if not isinstance(commit,str) or not PIN.fullmatch(commit):
         raise ValueError('Pass the exact reviewed 40-character local commit')
     tracked=_tracked(root,commit)
-    render_assets=_locked_render_files(root,commit,tracked)
+    render_assets=_locked_render_files(root,commit,tracked)+_optional_css_compiler(root,commit,tracked)
     dirs,files=_dependencies(root,DEPENDENCIES)
     total=sum(tracked.values())+sum(x[1] for x in files)+sum(len(data) for _,data in render_assets)
     # Include realistic block rounding and directory metadata, not just logical length.

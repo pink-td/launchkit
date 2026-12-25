@@ -114,6 +114,28 @@ class LocalStage(unittest.TestCase):
                 launch.stage(self.root,self.commit)
         self.assertEqual((dest/launch.MARKER).read_bytes(),before)
 
+    def test_already_installed_pinned_css_compiler_is_local_only(self):
+        data=b'owned binary-shaped fixture, not an executable'
+        recipe=self.root/launch._TAILWIND_RECIPE
+        recipe.write_text('VERSION = "3.4.19"\nEXE_SHA = '+repr(hashlib.sha256(data).hexdigest())+
+                          '\nraise AssertionError("must not import the reviewed lock")\n',encoding='ascii')
+        self.git('add',launch._TAILWIND_RECIPE)
+        rev=self.commit_tree()
+        dest=launch.stage(self.root,rev)
+        self.assertFalse((dest/launch._TAILWIND_ON_DISK).exists())
+        binary=self.root/launch._TAILWIND_ON_DISK
+        binary.parent.mkdir()
+        binary.write_bytes(data)
+        second=launch.stage(self.root,rev)
+        self.assertEqual((second/launch._TAILWIND_ON_DISK).read_bytes(),data)
+        binary.write_bytes(b'unknown')
+        with self.assertRaisesRegex(ValueError,'exact reviewed release'):
+            launch.stage(self.root,rev)
+        self.assertEqual((second/launch._TAILWIND_ON_DISK).read_bytes(),data)
+        self.git('add',launch._TAILWIND_ON_DISK)
+        with self.assertRaisesRegex(ValueError,'must not be committed'):
+            launch.stage(self.root,self.commit_tree())
+
     def test_links_and_tracked_private_names_are_refused_before_staging(self):
         (self.root/'.env').write_bytes(b'sensitive fixture')
         self.git('add','.env')
