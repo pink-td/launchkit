@@ -104,7 +104,7 @@ def prepare(did):
     last_begin=-1;result_seen=set();actions_seen=set()
     for i,s in enumerate(st[:3]):
         a=s.get('actions') or []
-        if not 1<=len(a)<=8 or any(p.get('op') not in ('fill','click','select','choose','press','enter','seedfile','choose_sample','paste_sample','fill_markup','ink','drag','adjust','toggle','check','highlight','drop_markup','workspace_markup','board_play','timer_transport','raster_scene','quiz_step','calendar_step','fill_native_markup','numeric_panel','local_tab','dated_record','pixel_grid','interval_task','palette_step','live_numeric_step','live_text_step','text_metrics_step','data_reduction','shadow_step','filter_step','merge_grid_step','table_sort_step','table_import_step','typing_complete','document_title_preview','rich_heading_preview','keypad_calculate','record_create','svg_series','nested_article','paired_csv_input','paired_csv_key','paired_table_compare','save_document_local','local_note_create','calculation_history','local_note_sidebar_create','local_note_sidebar_readback') for p in a):raise Blocked('director','unsupported_recorded_operation')
+        if not 1<=len(a)<=8 or any(p.get('op') not in ('fill','click','select','choose','press','enter','seedfile','choose_sample','paste_sample','fill_markup','ink','drag','adjust','toggle','check','highlight','drop_markup','workspace_markup','board_play','timer_transport','raster_scene','quiz_step','calendar_step','fill_native_markup','numeric_panel','local_tab','dated_record','pixel_grid','interval_task','palette_step','live_numeric_step','live_text_step','text_metrics_step','data_reduction','shadow_step','filter_step','merge_grid_step','table_sort_step','table_import_step','typing_complete','document_title_preview','rich_heading_preview','keypad_calculate','record_create','svg_series','nested_article','paired_csv_input','paired_csv_key','paired_table_compare','save_document_local','local_note_create','calculation_history','local_note_sidebar_create','local_note_sidebar_readback','empty_palette_generate') for p in a):raise Blocked('director','unsupported_recorded_operation')
         if any(p.get('op')=='nested_article' for p in a) and not (existing and existing.get('kind')=='native-workspace-article' and
                 a[-1].get('op')=='nested_article' and sum(p.get('op')=='nested_article' for p in a)==1):
             raise Blocked('director','unbound_local_workspace_record')
@@ -124,6 +124,11 @@ def prepare(did):
                 existing and existing.get('kind')=='native-calculation-history' and
                 [p.get('op') for p in a]==['click','click','click','calculation_history']):
             raise Blocked('director','unbound_calculator_history')
+        if any(p.get('op')=='empty_palette_generate' for p in a) and not (
+                existing and existing.get('viewKind')=='same-session-counted-native-palette' and
+                s.get('resultKind')=='native-empty-palette' and
+                [p.get('op') for p in a]==['fill','empty_palette_generate']):
+            raise Blocked('director','unbound_empty_palette_operations')
         if any(p.get('op') in ('local_note_sidebar_create','local_note_sidebar_readback') for p in a) and not (
                 existing and existing.get('kind')=='native-note-sidebar' and
                 [p.get('op') for p in a]==['fill','fill','local_note_sidebar_create','local_note_sidebar_readback']):
