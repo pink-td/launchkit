@@ -364,7 +364,8 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
         if not lineage and doc.get("sourceClass")=="public-github" and (
             "react" in overview["runtimeReadiness"].get("declaredFrontend",[]) or overview["runtimeReadiness"].get("hasEligibleNpmLock") or
             overview["runtimeReadiness"].get("possiblePinnedClassicCdn") or
-            overview["runtimeReadiness"].get("possibleReviewedBrowserVendor")) and archive.suffix==".zip":
+            overview["runtimeReadiness"].get("possibleReviewedBrowserVendor") or
+            overview["runtimeReadiness"].get("possibleExactVue2")) and archive.suffix==".zip":
             stage='build';update(stage,reason='checking_pinned_browser_dependencies',understanding=overview)
             prep=registry_preflight(archive,repo,rev,h,selected_entry)
         stage='startup';update(stage,understanding=overview,researchScope=overview['confidence'],publicBrowserDependencyPreflight=prep)

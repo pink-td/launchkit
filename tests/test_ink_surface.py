@@ -96,6 +96,48 @@ class AuthoredRibbonBrowser(unittest.TestCase):
                 browser.close()
 
 
+    def test_separate_brush_size_and_color_can_bind_a_plain_sketchpad(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(channel='msedge',headless=True,chromium_sandbox=True,
+                args=['--disable-background-networking','--disable-sync','--disable-extensions',
+                      '--no-first-run','--host-resolver-rules=MAP * ~NOTFOUND',
+                      '--proxy-server=http://preview-deny.invalid:9','--proxy-bypass-list=<-loopback>'])
+            try:
+                cases=[('Sketchpad','brushSize',True,'crosshair',True),
+                       ('Dashboard','brushSize',True,'crosshair',False),
+                       ('Sketchpad','speed',True,'crosshair',False),
+                       ('Sketchpad','brushSize',False,'crosshair',False),
+                       ('Sketchpad','brushSize',True,'auto',False)]
+                for name,field,color,cursor,wanted in cases:
+                    with self.subTest(title=name,field=field,color=color,cursor=cursor):
+                        doc=('<!doctype html><html><head><title>'+name+'</title><style>'
+                             'body{margin:0;display:flex}.rail{width:90px;height:700px}'
+                             'canvas{width:1200px;height:720px;cursor:'+cursor+'}'
+                             'input{width:64px;margin:6px}input[type=color]{height:25px}'
+                             '</style></head><body><div class="rail">'
+                             '<input type="range" min="1" max="30" value="4" id="'+field+'">'
+                             +('<input type="color">' if color else '')+
+                             '</div><div><canvas width="1200" height="720"></canvas></div></body></html>')
+                        ctx=browser.new_context(viewport=dict(width=1600,height=1000),accept_downloads=False,
+                                                permissions=[],service_workers='block')
+                        try:
+                            ctx.route('**/*',lambda route:route.fulfill(body=doc,content_type='text/html',
+                                headers={'content-security-policy':"default-src 'none'; style-src 'unsafe-inline'"})
+                                if route.request.url=='https://preview.invalid/scene.html' else route.abort())
+                            page=ctx.new_page()
+                            page.goto('https://preview.invalid/scene.html',wait_until='domcontentloaded')
+                            result=ink.candidate_rows(page)
+                            self.assertEqual(bool(result),wanted)
+                            if wanted:
+                                self.assertNotIn('cameraBasis',result[0])
+                                self.assertEqual(result[0]['box'],[90,0,1200,720])
+                        finally:
+                            ctx.close()
+            finally:
+                browser.close()
+
+
 class InkFixture(unittest.TestCase):
     def test_two_real_paths_and_reject_nonlocal_pretence(self):
         empty=art();a=art('ink-a');both=art('ink-a','ink-b')

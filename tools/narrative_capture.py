@@ -123,9 +123,19 @@ def bind(did, stream):
     snap = gate.Snapshot(stream, repo, rev)
     entry = seeds[0].entry
     override=receipt.get("selectedEntry")
-    if (override and override!=entry or entry not in snap.entries(limit=8 if override else 3,manual=bool(override)) or snap.references(entry)):
+    if override and override!=entry or entry not in snap.entries(limit=8 if override else 3,manual=bool(override)):
         snap.z.close()
         raise Stop("build", "seed_entry_not_available_offline")
+    from tools.vue2_static_precompile import PENDING as VUE_PENDING
+    issue=snap.references(entry)
+    trial_groups=[g for g in receipt.get("runs",[]) if g.get("entry")==entry]
+    trial_build=trial_groups[0].get("staticBuild") if len(trial_groups)==1 else None
+    trial_vue=trial_build.get("vue2StaticProjection") if isinstance(trial_build,dict) else None
+    if issue==VUE_PENDING and isinstance(trial_vue,dict) and trial_vue.get("entry")==entry:
+        snap.vue_seed_projection=trial_vue
+    elif issue or trial_vue is not None:
+        snap.z.close()
+        raise Stop("build", "seed_vue_compilation_not_bound" if issue==VUE_PENDING or trial_vue else "seed_entry_not_available_offline")
     provenance = {
         "selectedEntry":override,"entrySelection":"operator-selected-entry" if override else "automatic",
         "repo": repo, "revision": rev, "archiveSha256": digest,
@@ -1615,6 +1625,12 @@ def build(did, archive, out, report):
                 try:
                     report["browser"] = {"version": browser.version, "sandboxRequested": True,
                                          "archiveRoutingOnly": True}
+                    if getattr(snap,"vue_seed_projection",None):
+                        issue=snap.references(entry,browser=browser)
+                        build_proof=snap.build_receipts.get(entry) or {}
+                        if issue or build_proof.get("vue2StaticProjection")!=snap.vue_seed_projection:
+                            raise Stop("build",issue or "seed_vue_projection_changed_between_isolated_runs")
+                        report["staticBuild"]=build_proof
                     old_runs=recover_seed_history(out,report)
                     first_seed=seeds[0]
                     def probe(bound, *, exploration_deadline, followup_limit):

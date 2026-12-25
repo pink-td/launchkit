@@ -6,10 +6,13 @@ sys.path.insert(0,str(ROOT))
 from tools.offline_trial import Snapshot,digest
 from tools.job_storage import allowed_archive
 from tools.reviewed_vendor_projection import possible as possible_reviewed
+from tools import vue2_static_precompile as vue
+from tools import vue2_static_cache as vue_cache
+from tools.locked_cdn_assets import Refuse as CacheRefused
 
 def run(path,repo,rev,expected,selected=None):
     doc={"mode":"locked-browser-dependency-preflight","attempts":[],"npmRegistry":"registry.npmjs.org",
-         "pinnedClassicScriptSources":["api.cdnjs.com","cdnjs.cloudflare.com"],"reviewedVendorProfiles":["reviewed-bootstrap-5-3-7-v1"],"sameBytesOfficialFallbackSources":["registry.npmjs.org","api.github.com","official cdnjs/packages mapping"],"ranRepositoryScripts":False}
+         "pinnedClassicScriptSources":["api.cdnjs.com","cdnjs.cloudflare.com"],"reviewedVendorProfiles":["reviewed-bootstrap-5-3-7-v1",vue.PROFILE],"sameBytesOfficialFallbackSources":["registry.npmjs.org","api.github.com","official cdnjs/packages mapping"],"ranRepositoryScripts":False}
     if not allowed_archive(path) or not (0<path.stat().st_size<=12*1024**2):
         raise ValueError('official_snapshot_not_in_copy_cache')
     with path.open('rb') as stream:
@@ -25,6 +28,23 @@ def run(path,repo,rev,expected,selected=None):
                 base=member.rpartition('/')[0]
                 key=(base+'/package-lock.json').lstrip('/')
                 html=snap.raw(member)
+                # Only this exact static entry shape has a Vue dependency
+                # preparation path. A package-cache hit is not a startup claim.
+                if not base and vue.possible(html):
+                    try:
+                        ready=vue_cache.prepare_original(html,deadline=end)
+                    except (vue.Rejected,CacheRefused,OSError,ValueError,TypeError) as exc:
+                        code=str(getattr(exc,"code",exc))
+                        if not re.fullmatch(r"(?:vue|cdnjs|official)_[a-z0-9_]{2,100}",code):
+                            code="vue_official_dependency_preflight_unavailable"
+                        doc["attempts"].append(dict(entry=member,status="blocked",reason=code,
+                                                    moduleLocation=None,ranRepositoryScripts=False))
+                    else:
+                        if ready:
+                            doc["attempts"].append(dict(entry=member,status="prepared",reason=None,
+                                                        moduleLocation=None,officialVuePreparation=ready))
+                            break
+                    continue
                 if (key not in snap.files and not possible_reviewed(html) and
                     not (html and b"https://cdnjs.cloudflare.com/ajax/libs/" in html and b"integrity" in html.lower())):
                     continue

@@ -79,6 +79,37 @@ OBSERVE_JS = r"""
      }
      return null;
  }
+ function visibleBrushRail(e,b) {
+    if(getComputedStyle(e).cursor!=='crosshair'||danger.test(document.title)||
+       !/\b(?:drawing|sketch ?pad|paint ?pad|whiteboard|handwriting)\b/i.test(document.title))return false;
+    const fields=[...document.querySelectorAll('input[type=range],input[type=color]')];
+    if(fields.length<2||fields.length>22)return false;
+    function valid(x){
+       const r=x.getBoundingClientRect();
+       return visible(x)&&!x.disabled&&!x.form&&!x.closest('nav,a[href],form,dialog')&&
+           r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&
+           x.contains(document.elementFromPoint(r.x+r.width*.5,r.y+r.height*.5));
+    }
+    const matches=fields.filter(x=>{
+       if(x.type!=='range'||!valid(x)||!x.hasAttribute('min')||!x.hasAttribute('max')||
+          !x.validity.valid||!Number.isFinite(x.valueAsNumber)||x.valueAsNumber<.7||x.valueAsNumber>28)return false;
+       const n=clip(x.getAttribute('aria-label')||x.title||[...x.labels||[]].map(y=>y.innerText).join(' ')||x.id||x.name)
+          .replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' ');
+       return /^(?:pen|brush|stroke) (?:size|width)$/i.test(n);
+    });
+    if(matches.length!==1)return false;
+    for(let rail=matches[0].parentElement,k=0;rail&&rail!==document.body&&k<3;rail=rail.parentElement,k++){
+       if(rail.contains(e))return false;
+       const colors=fields.filter(x=>x.type==='color'&&rail.contains(x)&&valid(x));
+       if(colors.length>1)return false;
+       if(colors.length!==1)continue;
+       if(rail.querySelectorAll('input:not([type=range],[type=color]),textarea,select,[contenteditable=true]').length)return false;
+       const q=rail.getBoundingClientRect();
+       return (q.right<=b.x+2&&b.x-q.right<=45&&Math.min(q.bottom,b.bottom)-Math.max(q.y,b.y)>80&&q.width<=180)||
+              (q.bottom<=b.y+2&&b.y-q.bottom<=90&&Math.min(q.right,b.right)-Math.max(q.x,b.x)>130&&q.height<=130);
+    }
+    return false;
+ }
  function ribbonStatus(header){
     if(!header)return [];
     const out=[];
@@ -156,7 +187,7 @@ OBSERVE_JS = r"""
     }
     return directed || painted || (headed && getComputedStyle(e).cursor==='crosshair') || (skill.test(label) && candidates.some(c=>visible(c) &&
       c.matches('h1,h2,h3,legend') && skill.test(clip(c.innerText)) && !danger.test(clip(c.innerText)) &&
-      Math.abs(c.getBoundingClientRect().bottom-b.y)<155)) || !!ribbon;
+      Math.abs(c.getBoundingClientRect().bottom-b.y)<155)) || !!ribbon || visibleBrushRail(e,b);
  }
  let result=[];
  for (let i=0;i<cs.length;i++) {

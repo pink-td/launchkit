@@ -157,6 +157,7 @@ class Snapshot:
         self.build_receipts = {}
         self.build_failures = {}
         self.module_preflights = {}
+        self.vue_static_plans = {}
         self._entry_triage = None
         names = set()
         root = (repo.split("/")[1] + "-" + rev).casefold()
@@ -168,7 +169,7 @@ class Snapshot:
             if name.partition("/")[0].casefold() != root:
                 raise Rejection("input", "archive_root_not_revision_bound")
             p = name.partition("/")[2]
-            if any(part.casefold() in ("__studio_vendor__","__studio_cdn__") or
+            if any(part.casefold() in ("__studio_vendor__","__studio_cdn__","__launchkit_vue2","__launchkit_vue2_compile") or
                    part.casefold().startswith("__studio_tailwind_classic_") for part in p.split("/")):
                 self.reserved_collisions.add(p.casefold())
             if not p or info.is_dir() or not path_ok(p):
@@ -239,6 +240,16 @@ class Snapshot:
         # selected HTML directory. No host files or external origins are used.
         if not isinstance(route,str):return None
         generated=self.generated.get(entry,{})
+        if any(p.casefold() in ("__launchkit_vue2","__launchkit_vue2_compile") for p in route.split("/")):
+            from tools.vue2_static_precompile import PROFILE,RUNTIME_ROUTE,PACKAGES
+            proof=(self.build_receipts.get(entry) or {}).get("vue2StaticProjection")
+            item=generated.get(route)
+            if (route!=RUNTIME_ROUTE or not isinstance(entry,str) or "/" in entry or not path_ok(entry) or
+                self.vue_reserved_collision() or not isinstance(proof,dict) or proof.get("schema")!=PROFILE or
+                proof.get("entry")!=entry or not isinstance(item,bytes) or
+                hashlib.sha256(item).hexdigest()!=PACKAGES["vue"][-1]):
+                return None
+            return route
         leaf=route.rsplit("/",1)[-1]
         if leaf.casefold().startswith("__studio_tailwind_classic_"):
             # A browser may see only the exact CSS already generated for this
@@ -283,7 +294,56 @@ class Snapshot:
         if not path_ok(rel):return None
         return p if p in self.virtual.get(entry,{}) or p in self.files and PurePosixPath(rel).suffix.lower() in TYPES else None
 
-    def references(self, entry, *, registry_fetch=False):
+    def vue_reserved_collision(self):
+        from tools.vue2_static_precompile import RESERVED_DIRS
+        return any(RESERVED_DIRS.intersection(p.split("/")) for p in self.reserved_collisions)
+
+    def _project_vue2(self, entry, raw, browser):
+        from tools import vue2_static_precompile as vue,vue2_static_cache
+        from tools.locked_cdn_assets import Refuse
+        if self.vue_reserved_collision():
+            return "vue_reserved_archive_asset_collision"
+        if entry in self.build_receipts:
+            proof=self.build_receipts[entry].get("vue2StaticProjection")
+            return None if isinstance(proof,dict) and proof.get("entry")==entry else "vue_combined_projection_not_supported"
+        try:
+            original_hash=hashlib.sha256(raw).hexdigest()
+            bound=self.vue_static_plans.get(entry)
+            if bound is None:
+                bound=vue.plan(raw,source_sha256=original_hash)
+                self.vue_static_plans[entry]=bound
+            elif bound.source_sha256!=original_hash:
+                return "vue_original_html_integrity"
+            hard_assets=vue2_static_cache.cached() # never download from browser/narrative workers
+            if hard_assets is None:return "vue_fixed_release_not_preflighted"
+            if browser is None:return vue.PENDING
+            projected=vue.compile_original(browser,bound,hard_assets)
+            proof=projected.receipt
+            resources=projected.resources
+            if (not isinstance(proof,dict) or proof.get("schema")!=vue.PROFILE or
+                proof.get("sourceSha256")!=original_hash or
+                proof.get("templateSha256")!=hashlib.sha256(bound.template.encode()).hexdigest() or
+                proof.get("reconstructedHtmlSha256")!=hashlib.sha256(projected.html).hexdigest() or
+                proof.get("version")!=vue.VERSION or proof.get("compilerDiagnostics")!=0 or
+                proof.get("ranRepositoryCodeDuringCompile") is not False or
+                proof.get("independentSyntaxParser") is not True or proof.get("unmappedSourceBytesUnchanged") is not True or
+                not re.fullmatch(r"[a-f0-9]{64}",str(proof.get("generatedSha256"))) or
+                proof.get("lockedMembers")!={k:v[-1] for k,v in vue.PACKAGES.items()} or
+                resources!={"/"+vue.RUNTIME_ROUTE:hard_assets["vue"]}):
+                return "vue_projection_receipt_unverified"
+            self.virtual[entry]={entry:projected.html}
+            self.generated[entry]={vue.RUNTIME_ROUTE:hard_assets["vue"]}
+            self.build_receipts[entry]={"mode":"browser-static-with-official-vue2-precompile",
+                "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,
+                "vue2StaticProjection":dict(proof,entry=entry)}
+            return None
+        except (vue.Rejected,Refuse) as exc:
+            reason=str(getattr(exc,"code",exc))
+            return reason if re.fullmatch(r"vue_[a-zA-Z0-9_]{2,98}",reason) else "vue_static_precompile_rejected"
+        except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+            return "vue_static_precompile_unavailable"
+
+    def references(self, entry, *, registry_fetch=False, browser=None):
         from tools.archive_route import referenced_path
         rec=self.entry_record(entry)
         if rec is None:return "entry_not_preflighted"
@@ -316,6 +376,13 @@ class Snapshot:
             page=self.read(entry,entry)
             h=ScriptRefs()
             h.feed(page.decode("utf8",errors="replace"))
+        from tools import vue2_static_precompile as vue
+        if "/" not in entry and vue.possible(self.raw(entry)):
+            issue=self._project_vue2(entry,self.raw(entry),browser)
+            if issue:return issue
+            page=self.read(entry,entry)
+            h=ScriptRefs()
+            h.feed(page.decode("utf8"))
         if "https://cdn.tailwindcss.com" in h.refs:
             from tools.classic_tailwind_projection import project as classic_css, ProjectionRefused
             if entry not in self.build_receipts:
@@ -2845,10 +2912,15 @@ def handle_browser(args, out, snapshot, report):
             report["runs"].append({"entry":row["path"],"stage":"build","reason":row["reason"]})
         why="project_requires_declared_offline_build" if triage["requiresLockedBuild"] else "project_requires_isolated_service" if triage["declaresService"] else "only_reference_pages_not_product" if triage["rows"] else "no_offline_html_entry"
         raise Rejection("build",why)
+    from tools.vue2_static_precompile import PENDING as VUE_PENDING
     candidates = []
+    vue_pending=set()
     for entry in entries:
         issue = snapshot.references(entry)
-        if issue:
+        if issue==VUE_PENDING:
+            candidates.append(entry)
+            vue_pending.add(entry)
+        elif issue:
             report["runs"].append({"entry": entry, "stage": "build", "reason": issue, "moduleLocation":snapshot.build_failures.get(entry),
                                    "staticModulePreflight":snapshot.module_preflights.get(entry)})
         else:
@@ -2858,7 +2930,7 @@ def handle_browser(args, out, snapshot, report):
         one=next(iter(reasons)) if len(reasons)==1 else None
         precise=isinstance(one,str) and (
             one in ("external_script_required","unbuilt_or_missing_script","unsupported_script_reference") or
-            re.fullmatch(r"(?:tailwind|theme|class|offline_typescript|cdn)_[a-z0-9 _-]{1,96}",one))
+            re.fullmatch(r"(?:tailwind|theme|class|offline_typescript|cdn|vue)_[a-zA-Z0-9 _-]{1,98}",one))
         if one and (precise or all(snapshot.module_preflights.get(e,{}).get("status")=="blocked" for e in entries)):
             why=one
         else:
@@ -2897,6 +2969,12 @@ def handle_browser(args, out, snapshot, report):
                 if entry in visited:
                     continue
                 visited.add(entry)
+                if entry in vue_pending:
+                    issue=snapshot.references(entry,browser=browser)
+                    if issue:
+                        report["runs"].append({"entry":entry,"stage":"build","reason":issue})
+                        if deepest=="startup" and why=="no_eligible_entry_started":why=issue
+                        continue
                 group = {"entry": entry, "entrySource":snapshot.entry_record(entry)["kind"], "stage": "startup", "attempts": [], "staticBuild": snapshot.build_receipts.get(entry) or {"mode":"committed-static-assets","hostExecutedProjectCode":False}}
                 group["staticModulePreflight"]=snapshot.module_preflights.get(entry)
                 if author_handoff and author_handoff["to"]==entry:
@@ -3019,7 +3097,7 @@ def handle_browser(args, out, snapshot, report):
                 author_handoff={"from":entry,"to":dest,"intent":hint["intent"],"status":"preflight"}
                 report["entryHandoff"] = author_handoff
                 previous_build=next((r for r in report["runs"] if r.get("entry")==dest and r.get("stage")=="build"),None)
-                issue=previous_build["reason"] if previous_build else None if dest in pending else snapshot.references(dest)
+                issue=previous_build["reason"] if previous_build else None if dest in pending else snapshot.references(dest,browser=browser)
                 if issue:
                     author_handoff.update(status="blocked",reason=issue)
                     if not any(r.get("entry")==dest for r in report["runs"]):
