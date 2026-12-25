@@ -32,7 +32,7 @@ def valid_repo_name(value):
     # GitHub allows ASCII letters/digits and -_. anywhere in a repository
     # name. Keep the URL canonical: no dot segments or ambiguous dot suffix.
     return (isinstance(value,str) and bool(REPO.fullmatch(value)) and
-            not value.endswith(".") and ".." not in value)
+            not value.endswith(".") and not value.casefold().endswith(".git") and ".." not in value)
 
 
 def valid_repo_slug(value):
@@ -64,6 +64,10 @@ def parse(raw, branch=""):
     if s.endswith("/"):
         s = s[:-1]
     path = s.split("/")
+    if len(path)==2 and path[1].casefold().endswith(".git"):
+        # GitHub's Code > HTTPS button copies a root clone URL with this
+        # suffix. The public source identity remains owner/repository.
+        path[1]=path[1][:-4]
     if len(path) < 2 or not valid_repo_slug("/".join(path[:2])):
         raise Refused("invalid_repository_name")
     repo = "/".join(path[:2])

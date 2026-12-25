@@ -202,6 +202,11 @@ def perform_one(page,row,*,control,checkpoint=None):
             live(state)
             setup.append(dict(phase=kind,op="fill",at=at,box=box,label="Enter note "+kind,probe=text))
             if checkpoint:checkpoint()
+            # Keep the actual first edit on screen long enough for Chromium's
+            # frame delivery before the next input. A still cannot substitute
+            # for the missing live transition from a cold workstation.
+            page.wait_for_timeout(230)
+            live(state)
         page.wait_for_timeout(130)
         now=live("expected");button=_locator(page,now["editor"]["save"])
         at=monotonic(); (button.hover if control else button.click)(timeout=1300)
@@ -250,6 +255,9 @@ def retained(page,receipt,*,checkpoint=None):
             after_hover=current(reopened=reopened["stamp"])
             if after_hover["sample"]!=row:raise Rejected("note_sidebar_hover_changed_item")
             if checkpoint:checkpoint()
+            page.wait_for_timeout(230)
+            if current(reopened=reopened["stamp"])["sample"]!=row:
+                raise Rejected("note_sidebar_hover_changed_item")
             at=monotonic();target.click(timeout=1300)
             page.wait_for_timeout(160)
             finish=current(editor_state="expected",edit=True,reopened=reopened["stamp"])

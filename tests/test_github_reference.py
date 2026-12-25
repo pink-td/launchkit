@@ -61,6 +61,16 @@ class Sources(TestCase):
                 with self.assertRaises(R.Refused):R.parse("https://github.com/"+slug)
                 with self.assertRaises(Refused):exact_url("https://codeload.github.com/"+slug+"/zip/"+SHA)
 
+    def test_root_github_https_clone_link_uses_the_same_repository(self):
+        from backend.github_snapshot_transfer import exact_url,Refused
+        self.assertEqual(R.parse(WEB+".git"),R.Selection(REPO))
+        self.assertEqual(R.parse(WEB+".git/", "review/next"),R.Selection(REPO,branch="review/next",kind="branch"))
+        for link in (WEB+".git.git", WEB+".git/tree/main", "https://github.com/fixture/.git",
+                     "https://github.com.evil.invalid/"+REPO+".git"):
+            with self.subTest(link=link),self.assertRaises(R.Refused):R.parse(link)
+        with self.assertRaises(Refused):
+            exact_url("https://codeload.github.com/"+REPO+".git/zip/"+SHA)
+
     def test_bad_syntax_does_not_enter_metadata_lookup(self):
         for url, name in [(WEB + "/tree/" + SHA + "/src", ""), (WEB + "/tree/feature%2Fr1", ""),
                           (WEB + "/commit/main", ""), (WEB + "/tree/main", "other"),

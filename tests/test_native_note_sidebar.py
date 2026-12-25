@@ -102,6 +102,8 @@ class SidebarEdge(unittest.TestCase):
         before=self.shot(p)
         a=N.perform_one(p,row,control=control)
         self.assertEqual(len(a["setup"]),2)
+        self.assertGreaterEqual(a["setup"][1]["at"]-a["setup"][0]["at"],.20)
+        self.assertGreaterEqual(a["at"]-a["setup"][1]["at"],.32)
         after=self.shot(p)
         self.assertIsNone(N.retained(p,a))
         retained_frames=[]
@@ -112,6 +114,7 @@ class SidebarEdge(unittest.TestCase):
         r=N.retained(p,a,checkpoint=lambda:None)
         self.assertIsNotNone(r)
         self.assertEqual(len(r["prior"]),0 if alternate else 2)
+        if not control:self.assertGreaterEqual(r["at"]-r["hoverAt"],.32)
         retained_frames.append(self.shot(p))
         return row,dict(noteSidebarReceipt=a,noteSidebarRetained=r,frames=[before,after],noteSidebarRetainedFrames=retained_frames)
 

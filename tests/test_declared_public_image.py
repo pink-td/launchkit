@@ -47,6 +47,41 @@ class PublicImageBindings(TestCase):
             docs=self.docs();docs[path]=body
             self.assertFalse(B.candidates('index.html',HTML,docs.get,docs.__contains__))
 
+    def test_static_default_vite_config_allows_normal_react_setup(self):
+        docs=self.docs()
+        docs['package.json']=b'{"devDependencies":{"vite":"^6.1.1","@vitejs/plugin-react":"^4.3.4"}}'
+        for config in (
+                b"import react from '@vitejs/plugin-react'; import {defineConfig} from 'vite'; export default defineConfig({plugins:[react()],base:'/Notes-App/'})",
+                b'import { defineConfig } from "vite"\n// no override\nexport default defineConfig({base:"./",})',
+                b'export default {"publicDir":"public", "base":"/"};'):
+            docs['vite.config.ts']=config
+            assets=B.candidates('index.html',HTML,docs.get,docs.__contains__)
+            self.assertEqual(set(assets),{'seed.png'})
+            self.assertEqual(assets['seed.png']['scope'],'frozen-source-image-bytes-only')
+
+    def test_config_indirection_or_directory_override_cannot_mount_wrong_icon(self):
+        docs=self.docs()
+        docs['other.config.js']=b"export default {publicDir:'assets'}"
+        for config in (
+                b"export {default} from './other.config.js'",
+                b"import loaded from './other.config.js'; export default loaded",
+                b"import {defineConfig} from 'vite'; export default defineConfig(() => ({base:'/app/'}))",
+                b"import {defineConfig} from 'vite'; export default defineConfig({root:'app'})",
+                b"import {defineConfig} from 'vite'; export default defineConfig({publicDir:'assets'})",
+                b"import {defineConfig} from 'vite'; export default defineConfig({base:getBase()})",
+                b"import {defineConfig} from 'vite'; export default defineConfig({plugins:[unknown()]})"):
+            with self.subTest(config=config):
+                docs['vite.config.js']=config
+                self.assertFalse(B.candidates('index.html',HTML,docs.get,docs.__contains__))
+
+    def test_png_with_intact_envelope_but_corrupt_idat_is_not_served(self):
+        docs=self.docs()
+        raw=bytearray(docs['public/seed.png'])
+        raw[raw.index(b'IDAT') + 4] ^= 0xff
+        docs['public/seed.png']=bytes(raw)
+        self.assertTrue(docs['public/seed.png'].endswith(b'IEND\xaeB`\x82'))
+        self.assertFalse(B.candidates('index.html',HTML,docs.get,docs.__contains__))
+
     def test_preview_route_uses_frozen_archive_only(self):
         from tools.offline_trial import Snapshot
         b=BytesIO()
