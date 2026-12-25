@@ -201,7 +201,7 @@ def edit(j,intent,rows,*,video_only=False):
         s.update(start=pos/FPS,end=(pos+s['frames'])/FPS);pos+=s['frames']
         if j.get('nativeProduction') and s['role'] not in ('hook','end'):
             from backend.cinema.action_clock import markers
-            s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS)
+            s['actionClock']=markers(rows[s['row']],s,j['finalPlan'].get('bpm',100),FPS,video_only=video_only)
             if s.get("linkedNativeReveal"):
                 first=verified_frame(rows[s["row"]],s)
                 if first is None:raise ValueError("Linked original result has no readable first-frame and hold coverage")

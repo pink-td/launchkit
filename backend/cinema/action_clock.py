@@ -5,7 +5,33 @@ def clamp(v,l,h):return min(h,max(l,v))
 def ease(z):
     z=clamp(z,0.,1.);return z*z*(3-2*z)
 
-def markers(row,segment,bpm,fps=30):
+def _file_arrival(ref,segment,action,reveal,fps,silent):
+    """Remove editorial stretch, not observed wait or genuine source frames."""
+    if (not silent or fps!=30 or segment.get("role")!="setup" or
+        segment.get("visibleStoryPacing")!="object-journey"):
+        return reveal, []
+    samples=ref.get("verifiedFileArrivalSamples")
+    if not isinstance(samples,list) or not 1<=len(samples)<=19:return reveal,[]
+    if not all(type(v) in (int,float) and math.isfinite(v) for v in samples):return reveal,[]
+    a,b=ref["act"],ref["settle"]
+    if not a<samples[0]<=samples[-1]<b or samples!=sorted(set(samples)):return reveal,[]
+    seconds=(b-a)*float(ref.get("recordedSeconds",0.))
+    if not .30<=seconds<=1.15:return reveal,[]
+    # Never show an artificially shorter response than the measured recording.
+    # Prefer leaving eight added editorial frames for reading the click.
+    clear=max(24,math.ceil(seconds*fps)+5,len(samples)+1)
+    target=max(action+clear,reveal-23)
+    if reveal-target<9:return reveal,[]
+    knots=[(action,a)]
+    for i, p in enumerate(samples):
+        at=round(action+(p-a)*(target-action)/(b-a))
+        at=max(knots[-1][0]+1,min(at,target-(len(samples)-i)))
+        knots.append((at,p))
+    knots.append((target,b))
+    return target,knots
+
+
+def markers(row,segment,bpm,fps=30,*,video_only=False):
     frames=segment['frames'];start=segment['start'];duration=frames/fps
     ref=row.get('sourceClock')
     if not ref:return None
@@ -120,9 +146,13 @@ def markers(row,segment,bpm,fps=30):
     action=int(clamp(round((when-start)*fps),4,frames*.34))
     reveal=int(clamp(round(frames*(.50+.10*min(1,y-x))),action+6,frames*.65))
     locked=int(clamp(round(frames*.725),reveal+2,frames*.74))
+    original_reveal=reveal
+    reveal,arrival=_file_arrival(ref,segment,action,reveal,fps,video_only)
     clock=dict(actionFrame=action,revealFrame=reveal,lockedFrame=locked,actionSource=x,firstStableSource=y,
                 actionSec=round(start+action/fps,6),resultSec=round(start+reveal/fps,6),lockedSec=round(start+locked/fps,6),
                 role="editorial mapping of observed input and first stable native result",fps=fps)
+    if arrival:
+        clock.update(originalFileArrivalKnots=arrival,removedEditorialWaitFrames=original_reveal-reveal)
     cues=[]
     for setup in ref.get("setup",[])[:3]:
         fraction=setup["fraction"]
@@ -149,6 +179,10 @@ def position(mark,k):
         if k<=r:return q
         return q+(a-q)*ease((k-r)/max(1,t-r))
     if k<=t:return a*ease(k/max(1,t))
-    if k<r:return a+(b-a)*ease((k-t)/max(1,r-t))
+    if k<r:
+        if (knots:=mark.get("originalFileArrivalKnots")):
+            for (lo,x),(hi,y) in zip(knots,knots[1:]):
+                if k<=hi:return x+(y-x)*(k-lo)/(hi-lo)
+        return a+(b-a)*ease((k-t)/max(1,r-t))
     if k<end:return b+(1-b)*ease((k-r)/max(1,end-r))
     return 1.

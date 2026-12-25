@@ -37,6 +37,16 @@ def joined(a,b,seed):
             y["beforeSig"]!=y.get("afterSig") and y.get("after")=={"matchingRows":1})
 
 
+def scene(check,run,control,replay,*,operation,label,probe,target,time,frames,cameras,link):
+    x,y,w,h=target["box"]
+    box=[(x+w/2)/1600,(y+h/2)/1000,w/1600,h/1000]
+    region=list(check.get("resultROI") or check["targetROI"])
+    return dict(actual=dict(frames=frames,actions=[dict(op=operation,label=label,probe=probe,at=time,
+                 setupOnly=False,nativeControlROI=box)],plan=[dict(row=target)],surfaces=run.get("surfaces",[]),visible=run.get("visible",[])),
+                text=check["matched"][0],surface=check["surface"],roi=region,effect=region,
+                pixels=check["pixels"],linkage=link,control=dict(frames=control),replica=replay[-1][1],routing=cameras)
+
+
 def capture(browser,snapshot,entry,take,identity,*,deadline,session,restore,camera,routing_clean):
     if not matches(take) or identity!=L.dataset(opened.KEY)["identity"]:return None
     _,specs,surface=take.payload
@@ -89,14 +99,6 @@ def capture(browser,snapshot,entry,take,identity,*,deadline,session,restore,came
             all(x["surface"]==y["surface"] for x,y in ((open_a,open_m),(filter_a,filter_m)))):
         raise Unverified("result","same_csv_import_and_filter_not_independently_reproduced")
 
-    def scene(check,run,control,replay,*,operation,label,probe,target,time,frames,cameras,link):
-        x,y,w,h=target["box"]
-        box=[(x+w/2)/1600,(y+h/2)/1000,w/1600,h/1000]
-        region=list(check.get("resultROI") or check["targetROI"])
-        return dict(actual=dict(frames=frames,actions=[dict(op=operation,label=label,probe=probe,at=time,
-                     setupOnly=False,nativeControlROI=box)],plan=[dict(row=target)],surfaces=run["surfaces"],visible=run["visible"]),
-                    text=check["matched"][0],surface=check["surface"],roi=region,effect=region,
-                    pixels=check["pixels"],linkage=link,control=dict(frames=control),replica=replay[-1][1],routing=cameras)
     import_step=scene(open_m,main[1],hover_import[1]["frames"],second[1]["frames"],operation="choose_sample",
                       label=main[0]["label"],probe=opened.KEY,target=main[0],time=main[1]["actionAt"],frames=main[1]["frames"],
                       cameras=[x[3] for x in (hover_import,first,second,main)],link="pinned_verified_seed")

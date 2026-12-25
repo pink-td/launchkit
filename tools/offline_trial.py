@@ -2173,6 +2173,19 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
         if op=="data_reduction":return dedup(negative,one,two,plan,expected())
         if op=="choose_sample":return verify_import(negative,one,two,plan,expected())
         return None,0
+    observed_import=[run.get("rebuiltCsvImport") for run in (negative,one,two)]
+    if any(x is not None for x in observed_import):
+        from tools import replaced_csv_grid_probe as Rebuilt
+        if len(plan)!=1 or plan[0].get("op")!="choose_sample" or plan[0].get("value")!=Rebuilt.KEY:
+            return None,0
+        checked=Rebuilt.verify_import(*observed_import)
+        if not checked:return None,0
+        # This identity is derived from the independently observed original
+        # start and the actual complete imported grid, not from a project name.
+        scope=checked["surface"]
+        key="native-csv-editor:"+hashlib.sha256((scope["beforeSig"]+scope["afterSig"]).encode("ascii")).hexdigest()[:24]
+        scope["key"]=key
+        return checked,checked["pixels"]
     if any(s.get("op") in SAMPLE_OPS for s in plan):
         from dataset_proof import verify as verify_dataset
         return verify_dataset(negative,one,two,plan)
@@ -2440,6 +2453,7 @@ def settled_preview(page):
 
 def observe(browser, snapshot, entry, plan, mode):
     from playwright.sync_api import Error
+    from tools import replaced_csv_grid_probe as rebuilt_csv
     ctx = browser.new_context(viewport={"width": W, "height": H}, locale="en-US",
                               accept_downloads=False, permissions=[], service_workers="block",
                               device_scale_factor=1, ignore_https_errors=False)
@@ -2648,6 +2662,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 cdp = None
         native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;fragment_palette_receipt=None;gradient_position_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;fixed_task_receipt=None;categorized_note_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
         record_execution=None;record_observations=[];paired_table_receipt=None;saved_document_receipt=None;note_collection_receipt=None;note_sidebar_receipt=None;body_note_receipt=None
+        rebuilt_csv_import=None
         from tools import nested_article_action as A
         article=None;article_states=[]
         from tools.local_named_collection_flow import start as named_start,Unverified as NamedUnverified
@@ -2850,6 +2865,13 @@ def observe(browser, snapshot, entry, plan, mode):
                         picture=time.monotonic(),page.screenshot(type="jpeg",quality=92,caret="hide",timeout=3000)
                         typing_progress={"fact":fact,"frame":picture}
                     native=typing_completion_action(page,live,p["value"],control=mode=="control",checkpoint=typing_checkpoint)
+                elif len(plan)==1 and p["op"]=="choose_sample" and p["value"]==rebuilt_csv.KEY and (
+                       rebuilt_csv.can_bind_import(page,live)):
+                    rebuilt_csv_import=rebuilt_csv.perform_import(page,live,control=mode=="control")
+                    if not rebuilt_csv_import:
+                        raise Rejection("result","original_csv_editor_transition_not_verified")
+                    frames[:]=rebuilt_csv_import["frames"][:]
+                    native=None
                 elif i == len(plan) - 1 and mode == "control":
                     native=hover_action(page,live,el,p["op"],p["value"])
                     if p["op"]=="numeric_panel":numeric_receipt=native
@@ -2996,6 +3018,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"fragmentPaletteReceipt":fragment_palette_receipt,"gradientPositionReceipt":gradient_position_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"taskLanesReceipt":task_lanes_receipt,"fixedTaskReceipt":fixed_task_receipt,"categorizedNoteReceipt":categorized_note_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
+                "rebuiltCsvImport":rebuilt_csv_import,
                 **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else
                    {"surfaceFrames":[pixel_start,frames[-2],frames[-1]]} if pixel_start else {})}
     finally:
@@ -3281,7 +3304,7 @@ def handle_browser(args, out, snapshot, report):
                         if transition:
                             group["verifiedSeedHandoff"]={**transition,"retainedTake":row["id"],"deferredCandidates":len(remaining)}
                             break
-                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,paired_table.KIND,empty_palette.KIND,fragment_palette.KIND,gradient_position.KIND,empty_markdown.KIND,task_lanes.KIND,fixed_task.KIND,categorized_note.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
+                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,paired_table.KIND,empty_palette.KIND,fragment_palette.KIND,gradient_position.KIND,empty_markdown.KIND,task_lanes.KIND,fixed_task.KIND,categorized_note.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-rebuilt-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
                         break
                 if takes:
                     break

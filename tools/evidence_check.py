@@ -77,25 +77,30 @@ def raw_steps(nar, proof):
     need(isinstance(steps, list) and 1 <= len(steps) <= 3, "no_recorded_step")
     csv=proof.get("nativeCsvWorkflow")
     if csv is not None:
-        from tools import local_samples, native_csv_empty_baseline, seeded_csv_narrative
+        from tools import local_samples, native_csv_empty_baseline, seeded_csv_narrative, rebuilt_csv_narrative
         sample=local_samples.dataset(native_csv_empty_baseline.KEY)["identity"]
-        need(isinstance(csv,dict) and csv.get("scope")==seeded_csv_narrative.SCOPE and csv.get("sameDocument") is True
-             and csv.get("syntheticInput")==sample and len(steps)==2,
-             "csv_workflow_must_be_one_original_table_and_one_known_input")
+        need(isinstance(csv,dict) and csv.get("scope") in (seeded_csv_narrative.SCOPE,rebuilt_csv_narrative.SCOPE)
+             and csv.get("sameDocument") is True and csv.get("syntheticInput")==sample and len(steps)==2,
+             "csv_workflow_must_be_one_original_document_and_one_known_input")
         first,second=steps
         a,b=first["surface"],second["surface"]
-        empty=csv["originalEmptyPrompt"]
         need(csv.get("csvSurfaceKey")==a.get("key")==b.get("key") and
-             a.get("beforeBaselineKind")==native_csv_empty_baseline.SCOPE and a.get("originalWorkspaceTransition") is True
-             and a.get("beforeSig")==empty.get("signature")==csv.get("initialSignature")
-             and a.get("afterSig")==b.get("beforeSig")==csv.get("importSignature")
-             and b.get("afterSig")==csv.get("filteredSignature") and
+             a.get("beforeSig")==csv.get("initialSignature") and
+             a.get("afterSig")==b.get("beforeSig")==csv.get("importSignature") and
+             b.get("afterSig")==csv.get("filteredSignature") and
              all(_validated(SHA,csv.get(k)) for k in ("initialSignature","importSignature","filteredSignature")) and
              a.get("before")=={"matchingRows":0} and a.get("after")==b.get("before")=={"matchingRows":4}
-             and b.get("after")=={"matchingRows":1} and
-             first.get("demoInputs")==[sample] and not second.get("demoInputs") and
-             second.get("linkage")=="same_unchanged_native_csv_table_filtered_after_import",
+             and b.get("after")=={"matchingRows":1} and first.get("demoInputs")==[sample] and not second.get("demoInputs"),
              "csv_workflow_cannot_substitute_another_table_or_input_after_import")
+        if csv["scope"]==seeded_csv_narrative.SCOPE:
+            empty=csv["originalEmptyPrompt"]
+            need(a.get("beforeBaselineKind")==native_csv_empty_baseline.SCOPE and a.get("originalWorkspaceTransition") is True
+                 and a["beforeSig"]==empty.get("signature") and
+                 second.get("linkage")=="same_unchanged_native_csv_table_filtered_after_import",
+                 "csv_workflow_empty_state_or_original_table_mismatch")
+        else:
+            need(rebuilt_csv_narrative.audit_link(csv,first,second),
+                 "rebuilt_table_not_bound_to_the_same_original_editor_after_import")
     baselines, actions, results, end_prior = [], [], [], -1
     with zipfile.ZipFile(take) as bundle:
         for i, step in enumerate(steps):

@@ -1859,15 +1859,16 @@ def build(did, archive, out, report):
                         report["staticBuild"]=build_proof
                     old_runs=recover_seed_history(out,report)
                     first_seed=seeds[0]
-                    from tools import seeded_csv_narrative as csv_flow
-                    if csv_flow.matches(first_seed):
+                    from tools import seeded_csv_narrative as csv_flow, rebuilt_csv_narrative as rebuilt_flow
+                    csv_route=rebuilt_flow if rebuilt_flow.matches(first_seed) else csv_flow
+                    if csv_route.matches(first_seed):
                         seed_trial=gate.job_storage.job_dir(did)/"trial.json"
                         record=read_json(seed_trial)
                         if hash_path(seed_trial)!=first_seed.trial_sha256:
                             raise Stop("input","source_trial_identity_mismatch")
                         seed_sample=record["evidence"][first_seed.take_id].get("syntheticInput")
                         try:
-                            proven=csv_flow.capture(browser,snap,entry,first_seed,seed_sample,deadline=deadline,
+                            proven=csv_route.capture(browser,snap,entry,first_seed,seed_sample,deadline=deadline,
                                                     session=session,restore=restore_step,camera=Continuity,
                                                     routing_clean=routing_clean)
                         except csv_flow.Unverified as why:
