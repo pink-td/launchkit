@@ -162,6 +162,8 @@ def creative_premise(research,rows):
         if actions<2 and not (single_palette or single_metrics or single_grid or single_typing or single_series or
                               (actions==1 and table_sort_roles(roles,s))):return None
         stories={
+            'native-fixed-lane-task':('native-original-board-task','Give the next task a place.',
+                'The original board puts the new card in its starting column.',r'kanban|task|board|workflow'),
             'native-persisted-record':('native-local-record-created','Turn a thought into a real record.',
                 'The new title appears in its original workspace.',r'task|list|project|note|record'),
             'inventory':('native-first-item-created','Give the new item a place.',

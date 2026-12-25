@@ -33,6 +33,52 @@ def example():
 
 
 class SingleOutcome(unittest.TestCase):
+    def test_fixed_board_opening_uses_original_opener_not_modal_commit(self):
+        from types import SimpleNamespace
+        from backend.cinema.complete_workflow_lens import _control_roi
+        from tools import native_fixed_lane_task as F
+        roi=[.94,.034,.072,.034]
+        commit=[.5,.54,.10,.03]
+        a=[dict(op="click",nativeControlROI=roi,setupOnly=True,probe=""),
+           dict(op="fill",setupOnly=True),dict(op="fill",setupOnly=True),
+           dict(op=F.OP,nativeControlROI=commit,setupOnly=False)]
+        row=dict(proved=True,resultKind=F.KIND,controlROI=commit,actions=a)
+        self.assertEqual(_control_roi(row,SimpleNamespace(row=copy.deepcopy(row))),tuple(roi))
+        altered=copy.deepcopy(row)
+        altered["actions"][0]["nativeControlROI"]=commit
+        self.assertIsNone(_control_roi(row,SimpleNamespace(row=altered)))
+
+    def test_fixed_lane_requires_original_destination_and_separate_setups(self):
+        from tools import native_fixed_lane_task as F
+        s,c=example()
+        s.update(resultKind=F.KIND,visibleResult=F.SAMPLE[0],rawCDPFrames=6,resultFrameIndex=7,endFrameIndex=7)
+        s["proof"]["separateReopenWitnesses"]=2
+        c.update(seconds=[0.,.27,.56,.8,1.11,1.34,1.61,2.],totalNativeIntermediateFrames=6,
+                 frameSources=["screenshot"]+["cdp"]*6+["screenshot"])
+        s["surface"]=dict(kind=F.KIND,scope=F.SCOPE,key="new:To Do:In Progress:Done",
+            lane="To Do",laneROI=[.71,.43,.09,.034],value=F.SAMPLE[0],description=F.SAMPLE[1],
+            probe=F.PROBE,beforeSig="1"*64,afterSig="2"*64,resultROI=s["resultROI"],literalText=True,
+            destinationInferred=True,independentPositiveReplays=2,independentPositiveReloads=2)
+        s["actions"]=[
+            dict(op="click",probe="",atSec=.2,nativeControlROI=[.8,.12,.1,.04],setupOnly=True),
+            dict(op="fill",probe=F.SAMPLE[0],atSec=.4,nativeControlROI=[.3,.33,.18,.04],setupOnly=True),
+            dict(op="fill",probe=F.SAMPLE[1],atSec=.69,nativeControlROI=[.3,.44,.18,.04],setupOnly=True),
+            dict(op=F.OP,probe=F.PROBE,atSec=.9,nativeControlROI=s["control"],setupOnly=False),
+        ]
+        out=qualify(s,c)
+        self.assertEqual(out["viewKind"],"fixed-task-in-verified-original-column")
+        self.assertEqual(out["terminalWitnesses"][0]["value"],"To Do")
+        self.assertTrue(matches_contract(s,c,out))
+        for key in ("missing_reopen","invented_destination","wrong_description","unfilmed_body","wrong_roi"):
+            with self.subTest(key=key):
+                t,d=copy.deepcopy(s),copy.deepcopy(c)
+                if key=="missing_reopen":t["proof"]["separateReopenWitnesses"]=1
+                if key=="invented_destination":t["surface"]["destinationInferred"]=False
+                if key=="wrong_description":t["actions"][2]["probe"]="Different content"
+                if key=="unfilmed_body":del t["actions"][2]
+                if key=="wrong_roi":t["surface"]["laneROI"]=t["surface"]["resultROI"]
+                self.assertIsNone(qualify(t,d))
+
     def test_native_category_requires_selected_value_and_reopened_record(self):
         from tools import native_categorized_note as N
         s,c=example()

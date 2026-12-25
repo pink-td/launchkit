@@ -559,6 +559,16 @@ def _complete(surface, actions):
                 [x["op"] for x in setup]==["fill","select"] and used==[SAMPLE,surface["categoryKey"]] and
                 _roi(surface.get("categoryROI")) and _disjoint(surface["categoryROI"],surface["resultROI"]) and
                 all(_disjoint(surface["resultROI"],x["nativeControlROI"]) and _disjoint(surface["categoryROI"],x["nativeControlROI"]) for x in actions))
+    if kind=="native-fixed-lane-task":
+        from tools.native_fixed_lane_task import OP,PROBE,SCOPE,SAMPLE
+        return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
+                surface.get("literalText") is True and surface.get("destinationInferred") is True and
+                (surface.get("value"),surface.get("description"))==SAMPLE and
+                surface.get("independentPositiveReplays")==surface.get("independentPositiveReloads")==2 and
+                isinstance(surface.get("lane"),str) and 1<=len(surface["lane"])<=24 and
+                [x["op"] for x in setup]==["click","fill","fill"] and used==["",*SAMPLE] and
+                _roi(surface.get("laneROI")) and _disjoint(surface["resultROI"],surface["laneROI"]) and
+                _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-local-task-card":
         from tools.native_task_lanes import OP,PROBE,SCOPE,SAMPLE
         return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
@@ -795,7 +805,7 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if surface["kind"] in ("native-local-task-card","native-local-categorized-note"):
+    if surface["kind"] in ("native-local-task-card","native-local-categorized-note","native-fixed-lane-task"):
         if step["proof"].get("separateReopenWitnesses")!=2:return None
         cuts=[a["atSec"] for a in actions]
         windows=[[i for i in native if lo<times[i]<hi] for lo,hi in zip(cuts,cuts[1:]+[observed])]
@@ -834,6 +844,9 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if surface["kind"]=="native-fixed-lane-task":
+        contract.update(viewKind="fixed-task-in-verified-original-column",terminalWitnesses=[
+            dict(role="native-fixed-task-column",roi=surface["laneROI"],literalText=True,value=surface["lane"])])
     if surface["kind"]=="native-local-task-card":
         contract.update(viewKind="local-task-in-original-column",terminalWitnesses=[
             dict(role="native-task-column-name",roi=surface["laneROI"],literalText=True,value=surface["lane"])])

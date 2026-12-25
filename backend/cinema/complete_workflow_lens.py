@@ -257,6 +257,19 @@ def _opening_ground(palette):
 
 
 def _control_roi(row,clip):
+    if row.get('resultKind')=='native-fixed-lane-task':
+        # The commit button only exists after opening the editor. Ground the
+        # authentic pre-action shot in the board's recorded native opener.
+        def opener(x):
+            a=x.get('actions')
+            if (x.get('proved') is not True or x.get('resultKind')!='native-fixed-lane-task' or
+                not isinstance(a,list) or not all(isinstance(v,dict) for v in a) or
+                [v.get('op') for v in a]!=['click','fill','fill','fixed_lane_task_create'] or
+                [v.get('setupOnly') for v in a]!=[True,True,True,False] or a[0].get('probe')!=''):
+                return None
+            return _safe_roi(a[0].get('nativeControlROI'))
+        anchor=opener(row)
+        return anchor if anchor and opener(clip.row)==anchor else None
     control=_safe_roi(row.get('controlROI'))
     return control if control and _safe_roi(clip.row.get('controlROI'))==control else None
 
@@ -745,7 +758,12 @@ def opening(clip,row,plan,u,product='',*,matte=None):
     context=workspace[1] if workspace else _union_roi(control,basis[1]) if full_state(row) else control
     crop,rect=_opening_placement(before.size,context,progress)
     layer=_record(before,0,row,fr,crop,rect,1.,control=control)
-    sr,dr=_context(before,crop,rect,control)
+    if row.get('resultKind')=='native-fixed-lane-task':
+        sr=control
+        dr=_strictly_mapped(_bbox_px(sr,before.size),crop,rect) if sr else None
+        if not dr:raise ValueError('original fixed-board opener was lost')
+    else:
+        sr,dr=_context(before,crop,rect,control)
     layer.update(sourceNativeContextROI=sr,nativeContextROI=dr)
     x,y,_,_=rect
     if matte:
