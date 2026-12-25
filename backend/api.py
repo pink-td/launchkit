@@ -33,7 +33,9 @@ async def lifespan(_):
             from tools.frozen_product import inventory
             fingerprint,_inputs=inventory()
             _loaded_build={'instance':BRANCH_ID,'launchBuildId':secrets.token_hex(12),'productFingerprint':fingerprint}
-            if _SOURCE_PREVIEW:_loaded_build.update(sourceCommit=_ACCEPTANCE.commit,sourceOnly=True)
+            if _SOURCE_PREVIEW:
+                from backend.product_campaign import signature
+                _loaded_build.update(sourceCommit=_ACCEPTANCE.commit,sourceOnly=True,filmRecipeFingerprint=signature())
         except Exception:
             _loaded_build=None  # Do not attest a partial install as a frozen build.
             if _SOURCE_PREVIEW:
