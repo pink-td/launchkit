@@ -385,6 +385,37 @@ def _note_sidebar_witnesses(surface,actions):
     return witnesses if _same_roi(witnesses[-1]["roi"],surface.get("resultROI")) else None
 
 
+def _fragment_palette_witnesses(surface,actions):
+    from tools.native_fragment_palette import OP,PROBE,SCOPE
+    if len(actions)!=2:
+        return None
+    setup,click=actions
+    box=surface.get("resultROI")
+    if (surface.get("scope")!=SCOPE or surface.get("probe")!=PROBE or surface.get("literalText") is not False or
+            setup.get("op")!="adjust" or setup.get("probe")!="ArrowLeft" or click.get("op")!=OP or click.get("probe")!=PROBE or
+            any(type(surface.get(k)) is not int or surface[k]!=v for k,v in (("value",4),("beforeCount",5),("afterCount",4),("independentPositiveReplays",2))) or
+            not all(surface.get(k) is True for k in ("sameDocument","zeroSideEffects","hoverStayedFive","canonicalOrderedHexState")) or
+            not _roi(box) or any(not _disjoint(box,a["nativeControlROI"]) for a in actions)):
+        return None
+    entries=surface.get("swatchWitnesses")
+    if not isinstance(entries,list) or len(entries)!=4:
+        return None
+    spans=[]
+    values=set()
+    for w in entries:
+        if not isinstance(w,dict) or not isinstance(w.get("hex"),str) or not _HEX.fullmatch(w["hex"]):
+            return None
+        values.add(w["hex"])
+        for r in (w.get("colorROI"),w.get("labelROI")):
+            if not _inside(box,r) or any(not _disjoint(x,r) for x in spans):
+                return None
+            spans.append(r)
+    if len(values)<2:
+        return None
+    return [dict(role="palette-native-colors",roi=list(box),literalText=False,value=""),
+            dict(role="palette-labels",roi=list(box),literalText=False,value="")]
+
+
 def _empty_palette_witnesses(surface,actions):
     from tools.native_empty_palette import OP,PROBES,SCOPE
     if len(actions)!=2:
@@ -518,6 +549,16 @@ def _complete(surface, actions):
         return (bool(anchors) and len(setup)==2 and [a["op"] for a in setup]==["fill","fill"] and
                 used==[surface["sampleCode"],surface["sampleName"]] and op=="click" and probe=="" and
                 all(_disjoint(w["roi"],a["nativeControlROI"]) for w in anchors for a in actions))
+    if kind=="native-local-categorized-note":
+        from tools.native_categorized_note import OP,PROBE,SCOPE,SAMPLE
+        return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
+                surface.get("literalText") is True and surface.get("value")==SAMPLE and
+                surface.get("independentPositiveReplays")==surface.get("independentPositiveReloads")==2 and
+                isinstance(surface.get("category"),str) and 0<len(surface["category"])<=31 and
+                isinstance(surface.get("categoryKey"),str) and 0<len(surface["categoryKey"])<=40 and
+                [x["op"] for x in setup]==["fill","select"] and used==[SAMPLE,surface["categoryKey"]] and
+                _roi(surface.get("categoryROI")) and _disjoint(surface["categoryROI"],surface["resultROI"]) and
+                all(_disjoint(surface["resultROI"],x["nativeControlROI"]) and _disjoint(surface["categoryROI"],x["nativeControlROI"]) for x in actions))
     if kind=="native-local-task-card":
         from tools.native_task_lanes import OP,PROBE,SCOPE,SAMPLE
         return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
@@ -536,6 +577,8 @@ def _complete(surface, actions):
                 and type(surface.get("independentPositiveReplays")) is int and surface["independentPositiveReplays"]==2
                 and surface.get("persistenceProved") is False
                 and _disjoint(surface["resultROI"],action["nativeControlROI"]))
+    if kind=="native-fragment-palette":
+        return _fragment_palette_witnesses(surface,actions) is not None
     if kind=="native-empty-palette":
         return _empty_palette_witnesses(surface,actions) is not None
     if kind=="native-calculation-history":
@@ -742,9 +785,9 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if surface["kind"]=="native-local-task-card":
+    if surface["kind"] in ("native-local-task-card","native-local-categorized-note"):
         if step["proof"].get("separateReopenWitnesses")!=2:return None
-        cuts=[actions[i]["atSec"] for i in range(4)]
+        cuts=[a["atSec"] for a in actions]
         windows=[[i for i in native if lo<times[i]<hi] for lo,hi in zip(cuts,cuts[1:]+[observed])]
         if not all(windows):return None
         witnesses=[w[-1] for w in windows]
@@ -784,8 +827,13 @@ def qualify(step, clip):
     if surface["kind"]=="native-local-task-card":
         contract.update(viewKind="local-task-in-original-column",terminalWitnesses=[
             dict(role="native-task-column-name",roi=surface["laneROI"],literalText=True,value=surface["lane"])])
+    if surface["kind"]=="native-local-categorized-note":
+        contract.update(viewKind="local-note-with-native-category",terminalWitnesses=[
+            dict(role="native-note-category",roi=surface["categoryROI"],literalText=True,value=surface["category"])])
     if surface["kind"]=="native-markdown-heading-preview":
         contract.update(viewKind="same-pane-markdown-heading")
+    if surface["kind"]=="native-fragment-palette":
+        contract.update(viewKind="same-document-resized-native-palette",terminalWitnesses=_fragment_palette_witnesses(surface,actions))
     if surface["kind"]=="native-empty-palette":
         contract.update(viewKind="same-session-counted-native-palette",terminalWitnesses=_empty_palette_witnesses(surface,actions))
     if surface["kind"]=="native-calculation-history":

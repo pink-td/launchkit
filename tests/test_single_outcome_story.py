@@ -33,6 +33,33 @@ def example():
 
 
 class SingleOutcome(unittest.TestCase):
+    def test_native_category_requires_selected_value_and_reopened_record(self):
+        from tools import native_categorized_note as N
+        s,c=example()
+        s.update(resultKind=N.KIND,visibleResult=N.SAMPLE)
+        s["proof"]["separateReopenWitnesses"]=2
+        s["surface"]=dict(kind=N.KIND,scope=N.SCOPE,key="form:input:category:list",
+            value=N.SAMPLE,probe=N.PROBE,category="Work",categoryKey="work", categoryROI=[.69,.68,.07,.026],
+            beforeSig="1"*64,afterSig="2"*64,resultROI=s["resultROI"],literalText=True,
+            independentPositiveReplays=2,independentPositiveReloads=2)
+        s["actions"]=[
+            dict(op="fill",probe=N.SAMPLE,atSec=.2,nativeControlROI=[.30,.38,.18,.035],setupOnly=True),
+            dict(op="select",probe="work",atSec=.55,nativeControlROI=[.30,.45,.18,.035],setupOnly=True),
+            dict(op=N.OP,probe=N.PROBE,atSec=.9,nativeControlROI=s["control"],setupOnly=False),
+        ]
+        q=qualify(s,c)
+        self.assertEqual(q["viewKind"],"local-note-with-native-category")
+        self.assertEqual(q["terminalWitnesses"][0]["value"],"Work")
+        self.assertTrue(matches_contract(s,c,q))
+        for key in ("wrong_category","missing_reopen","overlapping_result","no_selection_frame"):
+            with self.subTest(key=key):
+                t,d=copy.deepcopy(s),copy.deepcopy(c)
+                if key=="wrong_category":t["actions"][1]["probe"]="study"
+                elif key=="missing_reopen":t["proof"]["separateReopenWitnesses"]=1
+                elif key=="overlapping_result":t["surface"]["categoryROI"]=t["resultROI"]
+                else:d["seconds"][2]=.53
+                self.assertIsNone(qualify(t,d))
+
     def test_native_task_card_requires_target_lane_and_two_reopens(self):
         from tools import native_task_lanes as K
         s,c=example();s.update(resultKind=K.KIND,visibleResult=K.SAMPLE,rawCDPFrames=6,

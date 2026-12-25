@@ -27,9 +27,10 @@ import zipfile
 # sensitive-surface rules, control taxonomy and replay proof; no dynamic import from ZIP.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import offline_trial as gate
-from tools import native_empty_palette as empty_palette
+from tools import native_empty_palette as empty_palette, native_fragment_palette as fragment_palette
 from tools import native_empty_markdown as empty_markdown
 from tools import native_task_lanes as task_lanes
+from tools import native_categorized_note as categorized_note
 from tools import native_body_only_note as body_note
 from tools import native_paired_table_compare as paired_table,native_saved_document as saved_document,native_note_collection as note_collection,native_calculation_history as calculation_history,native_note_sidebar as note_sidebar
 
@@ -266,7 +267,7 @@ def matches(row, spec):
         return False
     if bool(row.get("form"))!=bool(spec.get("formKey")):
         return False
-    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "workspaceKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "emptyPaletteKey","markdownEditorId","taskLaneKey", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey", "svgKey", "ownerKey", "buttonKey", "nestedArticleKey", "nestedArticleColumn", "pairedTableKey", "pairedTableMode", "savedDocumentKey", "noteCollectionKey", "calculationHistoryKey", "noteSidebarKey", "noteSidebarList", "noteSidebarUrl"):
+    for name in ("tag", "type", "id", "formKey", "formDomain", "markupId", "markupBasis", "markupPreviewId", "markupKey", "markupPreviewKey", "dropKey", "workspaceKey", "boardKey", "boardSlot", "boardPhase", "timerKey", "timerSlot", "timerPhase", "rasterKey", "rasterRole", "rasterRangeKey", "rasterRangeMode", "pickerKey", "quizKey", "quizSlot", "quizPhase", "calendarKey", "calendarSlot", "calendarPhase", "calendarDate", "calendarDefaultDate", "numericPanelKey", "numericSlot", "datedFormKey", "localTabKey", "localTabSlot", "localTabTarget", "pixelGridKey", "pixelGridSize", "pixelGridInputKey", "intervalKey", "intervalChartKey", "intervalPhase", "paletteKey", "palettePhase", "emptyPaletteKey", "fragmentPaletteKey","markdownEditorId","taskLaneKey","localRecordKey", "liveNumericKey", "liveNumericPhase", "liveTextKey", "liveTextPhase", "textMetricsKey", "textMetricsPhase", "typingKey", "typingProbe", "documentTitleKey", "titleToggleKey", "richHeadingKey", "richToggleKey", "keypadKey", "svgKey", "ownerKey", "buttonKey", "nestedArticleKey", "nestedArticleColumn", "pairedTableKey", "pairedTableMode", "savedDocumentKey", "noteCollectionKey", "calculationHistoryKey", "noteSidebarKey", "noteSidebarList", "noteSidebarUrl"):
         if name=="id" and spec.get("op")=="interval_task" and spec.get("probe")=="interval:extend":continue
         if name in ("calendarDate","calendarDefaultDate") and spec.get("op")=="calendar_step" and spec.get("probe")=="calendar:open":continue
         if spec.get(name) and row.get(name) != spec[name]:
@@ -342,6 +343,9 @@ def restore_step(page, spec):
         from tools.native_svg_series import TAG,INDEX,PROBE
         allowed=(tag==TAG and row.get("i")==INDEX==spec.get("index") and probe==PROBE and
                  all(spec.get(k) and spec[k]==row.get(k) for k in ("svgKey","ownerKey","buttonKey")))
+    elif op==categorized_note.OP:
+        allowed=(row["i"]==spec.get("index")==categorized_note.SLOT and tag==categorized_note.TAG and typ=="button" and
+                 probe==categorized_note.PROBE and bool(spec.get("localRecordKey")) and row.get("localRecordKey")==spec.get("localRecordKey"))
     elif op==task_lanes.OP:
         allowed=(row["i"]==spec.get("index")==task_lanes.SLOT and tag==task_lanes.TAG and typ=="button" and
                  probe==task_lanes.PROBE and bool(spec.get("taskLaneKey")) and row.get("taskLaneKey")==spec.get("taskLaneKey"))
@@ -349,6 +353,9 @@ def restore_step(page, spec):
         allowed=(row["i"]==spec.get("index")==empty_markdown.INDEX and tag==empty_markdown.TAG and typ=="select" and
                  probe==empty_markdown.PROBE and bool(spec.get("markdownEditorId")) and
                  row.get("markdownEditorId")==spec.get("markdownEditorId"))
+    elif op==fragment_palette.OP:
+        allowed=(probe==fragment_palette.PROBE and row["i"]==fragment_palette.SLOT and tag==fragment_palette.TAG and
+                 bool(spec.get("fragmentPaletteKey")) and row.get("fragmentPaletteKey")==spec["fragmentPaletteKey"])
     elif op==empty_palette.OP:
         allowed=(probe in empty_palette.PROBES and row["i"]==empty_palette.SLOT and tag==empty_palette.TAG and
                  bool(spec.get("emptyPaletteKey")) and row.get("emptyPaletteKey")==spec["emptyPaletteKey"])
@@ -511,10 +518,10 @@ def checked_specs(group):
     if not isinstance(group, list) or not 1 <= len(group) <= 6:
         raise Stop("input", "invalid_seed_action_group")
     for s in group:
-        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and (50000<=s["index"]<50180 or s["index"] in (70000,70001)) or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="workspace_markup" and s["index"]==71000 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000 or s.get("op")=="rich_heading_preview" and s["index"]==68001 or s.get("op")=="keypad_calculate" and s["index"]==69000 or s.get("op")=="svg_series" and s["index"]==72000 or s.get("op")=="nested_article" and s["index"]==74111 or s.get("op")==paired_table.OP and s["index"]==paired_table.SLOT or s.get("op")==saved_document.OP and s["index"]==saved_document.SLOT or s.get("op")==note_collection.OP and s["index"]==note_collection.SLOT or s.get("op")==calculation_history.OP and s["index"]==calculation_history.SLOT or s.get("op")==empty_palette.OP and s["index"]==empty_palette.SLOT or s.get("op")==empty_markdown.OP and s["index"]==empty_markdown.INDEX or s.get("op")==task_lanes.OP and s["index"]==task_lanes.SLOT or s.get("op")==note_sidebar.OP and s["index"]==note_sidebar.SLOT or s.get("op")==body_note.OP and s["index"]==body_note.SLOT) or
+        if (not isinstance(s, dict) or type(s.get("index")) is not int or not (0 <= s["index"] < 140 or s.get("op")=="choose_sample" and 10000<=s["index"]<10180 or s.get("op")=="ink" and 20000<=s["index"]<20080 or s.get("op")=="drop_markup" and 40000<=s["index"]<40100 or s.get("op")=="board_play" and 45000<=s["index"]<45100 or s.get("op")=="timer_transport" and s["index"] in (46000,46001) or s.get("op")=="raster_scene" and (50000<=s["index"]<50180 or s["index"] in (70000,70001)) or s.get("op")=="quiz_step" and 47000<=s["index"]<=47003 or s.get("op")=="calendar_step" and 48000<=s["index"]<=48004 or s.get("op")=="workspace_markup" and s["index"]==71000 or s.get("op")=="fill_native_markup" and s["index"]==52000 or s.get("op")=="numeric_panel" and s["index"]==53000 or s.get("op")=="local_tab" and 54000<=s["index"]<=54004 or s.get("op")=="dated_record" and s["index"]==55000 or s.get("op")=="pixel_grid" and s["index"]==56000 or s.get("op")=="interval_task" and s["index"] in (57000,57001) or s.get("op")=="palette_step" and s["index"] in (58000,58001) or s.get("op")=="live_numeric_step" and s["index"] in (59000,59001) or s.get("op")=="live_text_step" and s["index"] in (60000,60001) or s.get("op")=="text_metrics_step" and s["index"] in (61000,61001) or s.get("op")=="data_reduction" and s["index"]==62000 or s.get("op")=="shadow_step" and s["index"] in (63000,63001) or s.get("op")=="filter_step" and s["index"] in (64000,64001) or s.get("op")=="merge_grid_step" and s["index"]==65000 or s.get("op")=="table_sort_step" and s["index"]==66000 or s.get("op")=="table_import_step" and s["index"]==66001 or s.get("op")=="typing_complete" and s["index"]==67000 or s.get("op")=="document_title_preview" and s["index"]==68000 or s.get("op")=="rich_heading_preview" and s["index"]==68001 or s.get("op")=="keypad_calculate" and s["index"]==69000 or s.get("op")=="svg_series" and s["index"]==72000 or s.get("op")=="nested_article" and s["index"]==74111 or s.get("op")==paired_table.OP and s["index"]==paired_table.SLOT or s.get("op")==saved_document.OP and s["index"]==saved_document.SLOT or s.get("op")==note_collection.OP and s["index"]==note_collection.SLOT or s.get("op")==calculation_history.OP and s["index"]==calculation_history.SLOT or s.get("op")==fragment_palette.OP and s["index"]==fragment_palette.SLOT or s.get("op")==empty_palette.OP and s["index"]==empty_palette.SLOT or s.get("op")==empty_markdown.OP and s["index"]==empty_markdown.INDEX or s.get("op")==task_lanes.OP and s["index"]==task_lanes.SLOT or s.get("op")==categorized_note.OP and s["index"]==categorized_note.SLOT or s.get("op")==note_sidebar.OP and s["index"]==note_sidebar.SLOT or s.get("op")==body_note.OP and s["index"]==body_note.SLOT) or
                 not isinstance(s.get("label"), str) or not isinstance(s.get("probe"), str) or
                 not 0 < len(s["label"]) <= 90 or len(s["probe"]) > 48 or
-                s.get("op") not in (saved_document.OP, note_collection.OP, note_sidebar.OP, body_note.OP, calculation_history.OP, empty_palette.OP, empty_markdown.OP, task_lanes.OP, paired_table.OP, "nested_article", "record_create", "click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate","svg_series")):
+                s.get("op") not in (saved_document.OP, note_collection.OP, note_sidebar.OP, body_note.OP, calculation_history.OP, empty_palette.OP, fragment_palette.OP, empty_markdown.OP, task_lanes.OP, categorized_note.OP, paired_table.OP, "nested_article", "record_create", "click", "fill", "select", "choose", "adjust", "toggle", "enter", "seedfile","paste_sample","choose_sample","ink","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","data_reduction","shadow_step","filter_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate","svg_series")):
             raise Stop("input", "invalid_seed_native_action")
     keys=[s.get("workflowScope") for s in group]
     if any(k is not None for k in keys) and (len(group)<2 or not gate.workflow_scope(keys[0]) or any(k!=keys[0] for k in keys)):
@@ -552,7 +559,7 @@ def one_group(page, specs, negative=False, need_frames=True):
     began = time.monotonic()
     actions = []
     live = []
-    native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
+    native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;fragment_palette_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;categorized_note_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
     temporal=any(s["op"]=="timer_transport" for s in specs)
     if temporal and (len(specs)!=1 or specs[0]["op"]!="timer_transport"):
         raise Stop("action","timer_requires_single_native_transport")
@@ -567,7 +574,7 @@ def one_group(page, specs, negative=False, need_frames=True):
         if len(specs)!=1:raise Stop("action","native_svg_series_requires_one_control")
         from tools.native_svg_series import observe as observed_svg_series
         svg_series_states.append(observed_svg_series(page))
-    end_form_watch=gate.monitor_form_requests(page,svg_series_mode or nested is not None or any(s["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP,task_lanes.OP) for s in specs) or any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
+    end_form_watch=gate.monitor_form_requests(page,svg_series_mode or nested is not None or any(s["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP) for s in specs) or any(s.get("formKey") or s.get("collectionKey") or s.get("inventoryQuantity") or s["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in specs))
     try:
         for i, s in enumerate(specs):
             row, el = restore_step(page, s)
@@ -686,6 +693,18 @@ def one_group(page, specs, negative=False, need_frames=True):
                                     "at":point["at"],"setupOnly":True,
                                     "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
                 action_box=paired_table_receipt["box"]
+            elif s["op"]==categorized_note.OP:
+                if len(specs)!=1:raise Stop("action","categorized_note_requires_one_form")
+                def note_checkpoint():
+                    if end_form_watch.pending():raise Stop("action","categorized_note_attempted_service_or_navigation")
+                    if need_frames:frames.append(shot(page))
+                try:categorized_note_receipt=categorized_note.perform(page,row,s["probe"],control=negative,checkpoint=note_checkpoint,retain_result=False)
+                except categorized_note.Rejected as e:raise Stop("action",str(e)) from None
+                act=categorized_note_receipt["actionAt"];action_box=categorized_note_receipt["submitBox"]
+                for op,label,probe,at,box in categorized_note_receipt["steps"]:
+                    x,y,w,h=box
+                    actions.append({"op":op,"label":label,"probe":probe,"at":at,"setupOnly":True,
+                                    "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
             elif s["op"]==task_lanes.OP:
                 if len(specs)!=1:raise Stop("action","task_board_requires_one_board")
                 def task_card_checkpoint():
@@ -709,6 +728,19 @@ def one_group(page, specs, negative=False, need_frames=True):
                 x,y,w,h=empty_markdown_receipt["inputBox"]
                 actions.append({"op":"fill","label":"Write Markdown","probe":empty_markdown.SOURCE if not negative else empty_markdown.SAMPLE,
                                 "at":empty_markdown_receipt["typedAt"],"setupOnly":True,
+                                "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
+            elif s["op"]==fragment_palette.OP:
+                if len(specs)!=1:raise Stop("action","fragment_palette_requires_one_bound_panel")
+                def fragment_checkpoint():
+                    if end_form_watch.pending():raise Stop("action","fragment_palette_attempted_service_or_navigation")
+                    if need_frames:frames.append(shot(page))
+                try:fragment_palette_receipt=gate.fragment_palette_action(page,row,s["probe"],control=negative,checkpoint=fragment_checkpoint)
+                except gate.Rejection as e:raise Stop(e.stage,e.reason) from None
+                steps=fragment_palette_receipt["steps"]
+                act=steps[-1]["at"];action_box=steps[-1]["box"]
+                x,y,w,h=steps[0]["box"]
+                actions.append({"op":"adjust","label":"Set color count to four","probe":steps[0]["probe"],
+                                "at":steps[0]["at"],"setupOnly":True,
                                 "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
             elif s["op"]==empty_palette.OP:
                 if len(specs)!=1:raise Stop("action","empty_palette_requires_one_bound_panel")
@@ -820,7 +852,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                                     "nativeControlROI":[(x+w*.5)/W,(y+h*.5)/H,w/W,h/H]})
             page.wait_for_timeout(105)
             gate.observed(page)
-            bounds=action_box if s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,empty_markdown.OP,task_lanes.OP,paired_table.OP,"nested_article","record_create","document_title_preview","rich_heading_preview","keypad_calculate") else row.get("box",[])
+            bounds=action_box if s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP,paired_table.OP,"nested_article","record_create","document_title_preview","rich_heading_preview","keypad_calculate") else row.get("box",[])
             hit=None
             if isinstance(bounds,(list,tuple)) and len(bounds)==4:
                 x,y,w,h=bounds
@@ -868,6 +900,9 @@ def one_group(page, specs, negative=False, need_frames=True):
     restored_body_note=None;body_note_saved=[];body_note_reopened=[]
     try:
         gate.settled_preview(page)
+        if categorized_note_receipt:
+            try:categorized_note_receipt=categorized_note.retain(page,categorized_note_receipt)
+            except categorized_note.Rejected as exc:raise Stop("result",str(exc)) from None
         if task_lanes_receipt:
             try:task_lanes_receipt=task_lanes.retain(page,task_lanes_receipt)
             except task_lanes.Rejected as exc:raise Stop("result",str(exc)) from None
@@ -942,7 +977,7 @@ def one_group(page, specs, negative=False, need_frames=True):
             **({"recordExecution":record_execution,"recordObservations":record_observations,
                 "surfaceFrames":[frames[0],frames[-2],frames[-1]] if need_frames else None} if record_execution else {}),
             "begin": began, "end": time.monotonic(),"calculationHistoryReceipt":calculation_history_receipt,"bodyNoteReceipt":body_note_receipt,"bodyNoteRetained":restored_body_note,"bodyNoteSaveFrames":body_note_saved,"bodyNoteRetainedFrames":body_note_reopened,"noteSidebarReceipt":note_sidebar_receipt,"noteSidebarRetained":restored_sidebar,"noteSidebarRetainedFrames":sidebar_frames,"noteSidebarSaveFrames":sidebar_save_frames,"noteCollectionReceipt":note_collection_receipt,"noteCollectionRetained":restored_note,"savedDocumentReceipt":saved_document_receipt,"savedDocumentRetained":restored_doc,"reopenAt":reopen_at,"pairedTableReceipt":paired_table_receipt,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"workspaceMarkup":workspace,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,
-            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"taskLanesReceipt":task_lanes_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
+            "calendarBefore":calendar_before,"numericReceipt":numeric_receipt,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"fragmentPaletteReceipt":fragment_palette_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"taskLanesReceipt":task_lanes_receipt,"categorizedNoteReceipt":categorized_note_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
             "committedSortSample":sort_example_identity(getattr(page,"_studio_committed_sort_example",None)),
             "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":getattr(page,"_studio_text_preparation",None),
             **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated and need_frames else
@@ -959,6 +994,9 @@ def shows(run, index, milestone):
     if not bound(surface):return False
     if surface.get('kind')==note_sidebar.KIND:
         return note_sidebar.shows(run,index,surface)
+    if surface.get('kind')==categorized_note.KIND:
+        receipt=run.get("categorizedNoteReceipt")
+        return bool(receipt and index!=0 and not receipt["control"] and categorized_note.final_match(receipt,surface))
     if surface.get('kind')==task_lanes.KIND:
         receipt=run.get("taskLanesReceipt")
         return bool(receipt and index!=0 and not receipt["control"] and
@@ -967,6 +1005,10 @@ def shows(run, index, milestone):
         receipt=run.get("emptyMarkdownReceipt") or {}
         o=receipt.get("before" if index==0 else "viewed" if index==1 else "settled")
         return empty_markdown.state_at(o,surface)==surface.get("afterSig")
+    if surface.get('kind')==fragment_palette.KIND:
+        receipt=run.get("fragmentPaletteReceipt") or {}
+        state=receipt.get("before" if index==0 else "first" if index==1 else "final")
+        return fragment_palette.state_at(state,surface)==surface.get("afterSig")
     if surface.get('kind')==empty_palette.KIND:
         receipt=run.get("emptyPaletteReceipt") or {}
         o=receipt.get("before" if index==0 else "first" if index==1 else "final")
@@ -1246,7 +1288,7 @@ def attempt(browser, snapshot, entry, prefix, specs, required=None, *, explorati
                     article_reopen(p,sample)
                     sample["retained"]=[];sample["alternate"]=None
                     if not mode:candidates=[];candidate_form_routes=[]
-                elif sample.get("savedDocumentRetained") or sample.get("noteCollectionRetained") or sample.get("noteSidebarRetained") or sample.get("bodyNoteRetained") or sample.get("calculationHistoryReceipt") or sample.get("emptyPaletteReceipt") or sample.get("emptyMarkdownReceipt") or sample.get("taskLanesReceipt"):
+                elif sample.get("savedDocumentRetained") or sample.get("noteCollectionRetained") or sample.get("noteSidebarRetained") or sample.get("bodyNoteRetained") or sample.get("calculationHistoryReceipt") or sample.get("emptyPaletteReceipt") or sample.get("fragmentPaletteReceipt") or sample.get("emptyMarkdownReceipt") or sample.get("taskLanesReceipt") or sample.get("categorizedNoteReceipt"):
                     sample["retained"]=[];sample["alternate"]=None
                     if not mode:candidates=[];candidate_form_routes=[]
                 elif not mode:
@@ -1577,7 +1619,7 @@ def emit(out, steps, native, report):
         a = m["actual"]
         begin, end = a["frames"][0][0], a["frames"][-1][0]
         primary_action = a["actions"][-1]["at"]
-        region = (a["actions"][-1]["nativeControlROI"] if a.get("savedDocumentReceipt") or a.get("noteCollectionReceipt") or a.get("noteSidebarReceipt") or a.get("bodyNoteReceipt") or a.get("calculationHistoryReceipt") or a.get("emptyPaletteReceipt") or a.get("taskLanesReceipt") or a.get("pairedTableReceipt") or a.get("recordExecution") or a.get("nestedArticle") or a.get("documentTitleReceipt") or a.get("richHeadingReceipt")
+        region = (a["actions"][-1]["nativeControlROI"] if a.get("savedDocumentReceipt") or a.get("noteCollectionReceipt") or a.get("noteSidebarReceipt") or a.get("bodyNoteReceipt") or a.get("calculationHistoryReceipt") or a.get("emptyPaletteReceipt") or a.get("fragmentPaletteReceipt") or a.get("taskLanesReceipt") or a.get("categorizedNoteReceipt") or a.get("pairedTableReceipt") or a.get("recordExecution") or a.get("nestedArticle") or a.get("documentTitleReceipt") or a.get("richHeadingReceipt")
                   else control_roi(a["plan"][-1]["row"]))
         control = image_write(out / ("control-step%02d.jpg" % i), m["control"]["frames"][-1][1])
         replay = image_write(out / ("replay-step%02d.jpg" % i), m["replica"])
@@ -1606,7 +1648,7 @@ def emit(out, steps, native, report):
             "proof": {"independentReplays": 2,
                       **({"negativePlainTextInSameViewDidNotProduceHeading":True} if a.get("emptyMarkdownReceipt") else
                          {"negativeHoverFocusDidNotProduceResult":True}),
-                      "controlFrame": control, "replayFrame": replay, "routing": m["routing"], "separateReopenWitnesses":2 if a.get("savedDocumentRetained") or a.get("noteCollectionRetained") or a.get("noteSidebarRetained") or a.get("bodyNoteRetained") or a.get("taskLanesReceipt") else sum(bool(v) for v in m.get("recordRetainedPair" if (m.get("surface") or {}).get("kind") in ("native-persisted-record","native-workspace-article") else
+                      "controlFrame": control, "replayFrame": replay, "routing": m["routing"], "separateReopenWitnesses":2 if a.get("savedDocumentRetained") or a.get("noteCollectionRetained") or a.get("noteSidebarRetained") or a.get("bodyNoteRetained") or a.get("taskLanesReceipt") or a.get("categorizedNoteReceipt") else sum(bool(v) for v in m.get("recordRetainedPair" if (m.get("surface") or {}).get("kind") in ("native-persisted-record","native-workspace-article") else
                                           "inventoryRetainedPair" if (m.get("surface") or {}).get("kind")=="inventory" else "retainedPair",[])),
                         "separateLiveReplayMatchedContinuousTake":True, "separateCounterfactualProbes":sum(bool(v) for v in m.get("alternatePair",[])) if (m.get("surface") or {}).get("kind")=="native-field" else 0},
         })
@@ -1771,7 +1813,7 @@ def build(did, archive, out, report):
                             if len(reopens)==2 and all(reopens):
                                 return Probe(bound,"partial",dict(proof(milestones,0,avoided),retainedRecordTerminal=True),
                                              routing_clean=True,finished=True)
-                        if fresh_seed.get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,calculation_history.KIND,empty_palette.KIND,empty_markdown.KIND,task_lanes.KIND,paired_table.KIND,"native-merge-grid","native-table-sort","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-local-keypad","native-svg-series"):
+                        if fresh_seed.get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,calculation_history.KIND,empty_palette.KIND,fragment_palette.KIND,empty_markdown.KIND,task_lanes.KIND,categorized_note.KIND,paired_table.KIND,"native-merge-grid","native-table-sort","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-local-keypad","native-svg-series"):
                             # A complete single native workflow needs terminal proof, not
                             # unrelated extra moves or a second exercise.
                             return Probe(bound,"partial",proof(milestones,0,avoided),
