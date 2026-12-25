@@ -480,7 +480,7 @@ def sparse_result_preview(row, clip, plan):
     """Only put a real verified result first when the recorded start is mostly empty."""
     basis=_compatible(row,clip)
     if (not basis or not plan or plan.get('sourceBinding')!=basis[0] or full_state(row) or
-            row.get('mediaSource') not in ('native_capture','automatic_native_capture')):
+            row.get('mediaSource','') not in ('','native_capture','automatic_native_capture')):
         return None
     _,_,w,h=basis[1]
     if w*h>.24:

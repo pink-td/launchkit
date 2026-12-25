@@ -21,6 +21,7 @@ def graph(manifest=None):
         "esm/dir/index.mjs":b"export const value = 2;",
         "esm/pair/index.mjs":b"export const value = 3;",
         "esm/pair.mjs":b"x"*(V.MAX_SOURCE+1),
+        "esm/declared.js":b"export const result = 42;",
         "esm/classic.js":b"module.exports = 4;"
     }
     out=io.BytesIO()
@@ -49,6 +50,27 @@ class RelativeEsmTests(unittest.TestCase):
                 graph(dict(base,module=target)).resolve("demo")
         with self.assertRaisesRegex(V.Unsupported,"npm_module_missing_or_oversized"):
             graph(dict(base,module="esm/single",exports="./esm/single")).resolve("demo")
+
+    def test_exact_same_module_entry_and_import_condition_are_required(self):
+        project={"name":"demo","version":"1.0.0","main":"esm/classic.js",
+                 "module":"./esm/declared.js",
+                 "exports":{".":{"import":{"types":"./esm/types.d.ts","default":"./esm/declared.js"},
+                                 "require":{"default":"./esm/classic.js"}}}}
+        selected=graph(project).resolve("demo")
+        self.assertEqual(selected.path,"esm/declared.js")
+        self.assertEqual(selected.basis,"npm_module_field_matches_import_export")
+        for changed in (dict(project,module="./esm/other.js"),
+                        dict(project,exports={".":{"default":"./esm/declared.js"}}),
+                        dict(project,browser={"./esm/declared.js":"./esm/single.mjs"})):
+            with self.subTest(changed=changed):
+                if "browser" in changed:
+                    self.assertEqual(graph(changed).resolve("demo").basis,"published_mjs")
+                else:
+                    with self.assertRaisesRegex(V.Unsupported,"ambiguous_or_commonjs_npm_output"):
+                        graph(changed).resolve("demo")
+        cjs=dict(project,module="./esm/classic.js",exports={".":{"import":"./esm/classic.js"}})
+        with self.assertRaisesRegex(V.Unsupported,"commonjs_npm_output_not_supported"):
+            graph(cjs).resolve("demo")
 
     def test_unique_relative_only_maps_and_never_falls_to_cjs(self):
         x=graph(); importer=x.resolve("demo")

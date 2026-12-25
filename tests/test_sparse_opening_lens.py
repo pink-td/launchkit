@@ -50,6 +50,12 @@ class SparseCamera(unittest.TestCase):
         self.assertEqual(m["layers"][0]["sourceFrame"],7)
         self.assertIsNone(lens.sparse_result_preview(dict(ROW,hash="6"*64),clip,whole))
 
+    def test_original_continuous_capture_without_optional_media_label_remains_native(self):
+        row=dict(ROW)
+        del row['mediaSource']
+        clip=Clip(row=row)
+        self.assertIsNotNone(lens.sparse_result_preview(row,clip,lens.select(row,clip)))
+
     def test_dense_blank_external_or_large_state_keeps_normal_opening(self):
         for args in (dict(flat=True),dict(full=True),
                     dict(row=dict(ROW,mediaSource="operator_recording_matched_to_verified_step"))):

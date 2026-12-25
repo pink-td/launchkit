@@ -399,7 +399,8 @@ def _classic_source(pkg,path):
     return options[0]
 
 
-_QUALIFIED_ESM_BASIS=frozenset(("published_mjs","package_type_module","npm_module_field","npm_explicit_browser_esm_export"))
+_QUALIFIED_ESM_BASIS=frozenset(("published_mjs","package_type_module","npm_module_field",
+                                "npm_explicit_browser_esm_export","npm_module_field_matches_import_export"))
 
 
 def _relative_esm_source(pkg,path):
@@ -433,6 +434,12 @@ def _public(pkg,subpath,*,allow_cjs=False):
         basis="npm_explicit_browser_esm_export" if "browser" in branches and "import" in branches else "npm_browser_import_default_export"
         _check(isinstance(target,str) and target.startswith("./"),"static_package_export_target_required")
         source=_file(target[2:])
+        # Recognize the publisher's *same* explicitly declared ESM file,
+        # not any default/require export or any different mapped file.
+        # All usual tar integrity, strict ESM AST and dependency checks apply.
+        if (subpath=="." and "import" in branches and manifest.get("browser") is None and
+                source.endswith(".js") and manifest.get("module") in (target,source)):
+            basis="npm_module_field_matches_import_export"
     else:
         if subpath!=".":
             _check(allow_cjs and subpath.startswith("./"),"npm_package_subpath_not_public")
@@ -567,7 +574,8 @@ class LockedBrowserPackages:
         _check(isinstance(data,bytes) and 0<len(data)<=MAX_SOURCE,"npm_module_missing_or_oversized")
         if source.endswith(".mjs"):
             proven="published_mjs"
-        elif source.endswith(".js") and (pkg.manifest.get("type")=="module" or basis in ("npm_module_field","npm_explicit_browser_esm_export")):
+        elif source.endswith(".js") and (pkg.manifest.get("type")=="module" or basis in
+              ("npm_module_field","npm_explicit_browser_esm_export","npm_module_field_matches_import_export")):
             proven="package_type_module" if pkg.manifest.get("type")=="module" else basis
         elif not require_esm and self._allow_cjs and (source.endswith(".cjs") or (source.endswith(".js") and CJS.search(data))):
             proven="npm_strict_browser_commonjs_pending_ast"
