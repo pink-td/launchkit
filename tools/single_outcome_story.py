@@ -355,11 +355,36 @@ def _calculation_history_witnesses(surface,actions):
             dict(role="history-result",roi=list(parts[1]),literalText=True,value=value)]
 
 
+def _note_sidebar_witnesses(surface,actions):
+    from tools.native_note_sidebar import BODY,KIND,OP,PROBE,READBACK,TITLE
+    if (surface.get("kind")!=KIND or surface.get("scope")!="native-note-sidebar-reopened" or
+            not _native_id(surface.get("key")) or surface.get("title")!=TITLE or surface.get("value")!=BODY or
+            not all(surface.get(k) is True for k in ("literalText","negativeNoCommit","persistedAfterIndependentReopens",
+                                                     "preservedOtherItems","readbackRequired")) or
+            not all(type(surface.get(k)) is int and surface[k]==2 for k in ("independentReplays","separateReopenWitnesses"))):
+        return None
+    if ([a.get("op") for a in actions]!=["fill","fill",OP,READBACK] or
+            [a.get("probe") for a in actions]!=[TITLE,BODY,PROBE,PROBE]):
+        return None
+    facts=surface.get("witnesses")
+    if not isinstance(facts,list) or len(facts)!=3:return None
+    witnesses=[]
+    for item,role,value in zip(facts,("saved-sidebar-title","reopened-title","reopened-full-body"),(TITLE,TITLE,BODY)):
+        if not isinstance(item,dict) or item.get("role")!=role or type(item.get("pixels")) is not int or item["pixels"]<16:
+            return None
+        roi=item.get("roi")
+        if not _roi(roi) or any(not _disjoint(roi,w["roi"]) for w in witnesses):return None
+        witnesses.append(dict(role=role,roi=list(roi),literalText=True,value=value))
+    return witnesses if _same_roi(witnesses[-1]["roi"],surface.get("resultROI")) else None
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-note-sidebar":
+        return _note_sidebar_witnesses(surface,actions) is not None
     if kind=="native-note-collection":
         from tools.native_note_collection import OP,PROBE,SAMPLES
         return ([s["op"] for s in setup]==["fill","fill"] and used==list(SAMPLES[0]) and op==OP and probe==PROBE and
@@ -555,6 +580,10 @@ def qualify(step, clip):
     if not isinstance(actions, list) or (len(actions)!=1 if single else not 2 <= len(actions) <= 5):
         return None
     rich_preview=surface["kind"]=="native-rich-heading-preview"
+    sidebar=surface["kind"]=="native-note-sidebar"
+    if sidebar:
+        from tools.native_note_sidebar import BODY as sidebar_body
+    else:sidebar_body=None
     named_record=(surface["kind"]=="native-persisted-record" and
                   surface.get("scope")=="same-named-container-record-reopened/v1")
     named_views=named_record and all(isinstance(a,dict) for a in actions) and _named_view_sequence(actions)
@@ -562,7 +591,7 @@ def qualify(step, clip):
     boxes = []
     for i, a in enumerate(actions):
         if (not isinstance(a, dict) or a.get("setupOnly") is not (i < len(actions)-1) or
-                not isinstance(a.get("op"), str) or not isinstance(a.get("probe"), str) or len(a["probe"]) > 65 or
+                not isinstance(a.get("op"), str) or not isinstance(a.get("probe"), str) or (len(a["probe"]) > 65 and (not sidebar or a["probe"]!=sidebar_body)) or
                 not _finite(a.get("atSec")) or not previous < a["atSec"] <= main or
                 not _roi(a.get("nativeControlROI")) or any(_coincident(a["nativeControlROI"], b)
                     and not (rich_preview and i==2 and j==0 and _same_mode_anchor(a["nativeControlROI"],b))
@@ -584,14 +613,15 @@ def qualify(step, clip):
         return None
     paired=surface["kind"]=="native-paired-table-compare"
     note_card=surface["kind"]=="native-note-collection"
-    saved=surface["kind"] in ("native-saved-document","native-note-collection")
+    saved=surface["kind"] in ("native-saved-document","native-note-collection","native-note-sidebar")
     if saved:
         readback=step.get("nativeSaveReadback")
         if (not isinstance(readback,dict) or readback.get("sameEntry") is not True or readback.get("sameBrowserContext") is not True or
-                not _finite(readback.get("reopenAtSec")) or not main<readback["reopenAtSec"]<observed or
+                not _finite(readback.get("reopenAtSec")) or
+                not (actions[-2]["atSec"]<readback["reopenAtSec"]<main if sidebar else main<readback["reopenAtSec"]<observed) or
                 type(step["proof"].get("separateReopenWitnesses")) is not int or step["proof"]["separateReopenWitnesses"]!=2):
             return None
-        terminal=(_note_witnesses(surface,actions[-1]) if note_card else
+        terminal=(_note_sidebar_witnesses(surface,actions) if sidebar else _note_witnesses(surface,actions[-1]) if note_card else
                   [dict(role="native-document-reopened-body",roi=list(step["resultROI"]),literalText=True,value=visible)])
     if paired:
         revealed=step.get("pairedResultRevealSec")
