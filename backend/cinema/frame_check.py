@@ -83,6 +83,27 @@ def compare(a,b):
     edge_error=float(err[mask].mean());mae=float(err.mean())
     if not math.isfinite(corr) or corr<.85 or mae>12 or edge_error>19:raise ValueError('Decoded product-result pixels do not match the recorded application')
     return dict(correlation=round(corr,4),meanError=round(mae,3),edgeError=round(edge_error,3),edgePixels=int(mask.sum()))
+def compare_painted_gradient(source,decoded):
+    """Compare a genuinely smooth horizontal painted band in RGB, not text edges."""
+    a=np.asarray(source.convert('RGB'),dtype='float32')
+    b=np.asarray(decoded.convert('RGB'),dtype='float32')
+    if a.shape!=b.shape or a.shape[0]<14 or a.shape[1]<80:
+        raise ValueError('Decoded native gradient band is missing or too small')
+    h,w=a.shape[:2]
+    a,b=(x[h//4:h-h//4,w//20:w-w//20] for x in (a,b))
+    first,second=([np.median(tile,axis=(0,1)) for tile in np.array_split(x,8,axis=1)] for x in (a,b))
+    first,second=np.asarray(first),np.asarray(second)
+    if (float(np.ptp(first,axis=0).max())<40 or float(np.ptp(second,axis=0).max())<30 or
+            sum(float(abs(x-y).max())>=12 for x,y in zip(first,first[1:]))<3):
+        raise ValueError('The original or decoded paint does not show a changing gradient')
+    errors=np.abs(first-second)
+    mean=float(np.abs(a-b).mean())
+    if float(errors.max())>17 or float(errors.mean())>8 or mean>9:
+        raise ValueError('Decoded gradient band does not match the original RGB distribution')
+    return dict(verifiedGradientBands=8,meanRGBError=round(mean,3),
+                maxBandChannelError=round(float(errors.max()),3))
+
+
 def decoded_native_frames(ff,film,indices,*,timeout=95):
     """Decode ordered unique evidence frames once, bounding pipe memory and time."""
     requested=tuple(indices)
@@ -115,7 +136,9 @@ def _verified_patch(work,r,image):
     raw=image.tobytes()
     with Image.open(work/r['ref']) as expected:
         patches=r.get('nativeSubregions',[])
-        if patches and all(q['kind']=='color' for q in patches):
+        if r.get('verificationRole')=='single-native-original-painted-gradient' and r.get('nativeMedium')=='native-original-painted-gradient' and r.get('literalText') is False and not patches:
+            metrics=compare_painted_gradient(expected,image)
+        elif patches and all(q['kind']=='color' for q in patches):
             metrics={'verifiedColorPatches':len(patches)}
         else:
             metrics=compare(expected,image)

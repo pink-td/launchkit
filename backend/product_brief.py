@@ -178,6 +178,8 @@ def creative_premise(research,rows):
                 'The same original rows fall into place by the selected numeric column.',r'table|sort|data|list'),
             'native-merge-grid':('move-native-grid','One move changes the board.',
                 'The original tiles slide and a new tile appears on the real board.',r'game|board|tile|puzzl'),
+            'native-gradient-position':('move-one-native-gradient-stop','Fine-tune where one color lands.',
+                'The original preview and generated CSS both reflect the moved stop.',r'gradient|color|colour|css'),
             'native-fragment-palette':('resize-counted-native-colors','Fit the palette to four colors.',
                 'The original workspace shows four color tiles, each with its own visible HEX value.',r'palette|color|colour'),
             'native-empty-palette':('choose-count-and-generate-native-colors','Start with the number of colors you need.',

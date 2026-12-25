@@ -577,6 +577,14 @@ def _complete(surface, actions):
                 and type(surface.get("independentPositiveReplays")) is int and surface["independentPositiveReplays"]==2
                 and surface.get("persistenceProved") is False
                 and _disjoint(surface["resultROI"],action["nativeControlROI"]))
+    if kind=="native-gradient-position":
+        from tools.native_gradient_position_action import OP,PROBE,SCOPE
+        return (op==OP and probe==PROBE==surface.get("probe") and surface.get("scope")==SCOPE and
+                surface.get("literalText") is False and surface.get("sameDocument") is True and
+                surface.get("hoverStayedOriginal") is True and surface.get("independentPositiveReplays")==2 and
+                [a.get("op") for a in setup] in (["fill"],["click","fill"]) and
+                _roi(surface.get("paintROI")) and _disjoint(surface["resultROI"],surface["paintROI"]) and
+                all(_disjoint(surface["resultROI"],a["nativeControlROI"]) for a in actions))
     if kind=="native-fragment-palette":
         return _fragment_palette_witnesses(surface,actions) is not None
     if kind=="native-empty-palette":
@@ -704,6 +712,7 @@ def qualify(step, clip):
     single = surface["kind"] in _ONE_ACTION
     if not isinstance(actions, list) or (len(actions)!=1 if single else not 2 <= len(actions) <= 5):
         return None
+    gradient_position=surface["kind"]=="native-gradient-position"
     rich_preview=surface["kind"]=="native-rich-heading-preview"
     sidebar=surface["kind"]=="native-note-sidebar"
     if sidebar:
@@ -720,6 +729,7 @@ def qualify(step, clip):
                 not _finite(a.get("atSec")) or not previous < a["atSec"] <= main or
                 not _roi(a.get("nativeControlROI")) or any(_coincident(a["nativeControlROI"], b)
                     and not (rich_preview and i==2 and j==0 and _same_mode_anchor(a["nativeControlROI"],b))
+                    and not (gradient_position and i==len(actions)-1 and j==i-1 and actions[j].get("op")=="fill" and a.get("op")=="gradient_position_commit" and _same_roi(a["nativeControlROI"],b))
                     # The proved blank-container transition may put the new
                     # input over the old overview button's former screen spot.
                     # Reuse never extends to a second click or either submit.
@@ -832,6 +842,9 @@ def qualify(step, clip):
             dict(role="native-note-category",roi=surface["categoryROI"],literalText=True,value=surface["category"])])
     if surface["kind"]=="native-markdown-heading-preview":
         contract.update(viewKind="same-pane-markdown-heading")
+    if surface["kind"]=="native-gradient-position":
+        contract.update(viewKind="original-gradient-position-and-css",terminalWitnesses=[
+            dict(role="original-painted-gradient",roi=surface["paintROI"],literalText=False,value="")])
     if surface["kind"]=="native-fragment-palette":
         contract.update(viewKind="same-document-resized-native-palette",terminalWitnesses=_fragment_palette_witnesses(surface,actions))
     if surface["kind"]=="native-empty-palette":

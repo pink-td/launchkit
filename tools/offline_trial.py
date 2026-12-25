@@ -35,6 +35,7 @@ import demo_inputs
 HOLDOUTS = ROOT / "workbench" / "holdouts"
 sys.path.insert(0,str(ROOT))
 from tools import native_empty_palette as empty_palette, native_fragment_palette as fragment_palette
+from tools import native_gradient_position_action as gradient_position
 from tools import native_empty_markdown as empty_markdown
 from tools import native_task_lanes as task_lanes
 from tools import native_categorized_note as categorized_note
@@ -433,7 +434,33 @@ class Snapshot:
                     h.feed(page.decode("utf8"))
             except C.Refuse as exc:return exc.code
             except (OSError,ValueError,TypeError):return "cdn_reviewed_bootstrap_preflight_unavailable"
-        if any(isinstance(s,str) and s.startswith("https://cdnjs.cloudflare.com/ajax/libs/") for s in h.refs):
+        optional_denied=set()
+        if entry not in self.build_receipts and b"Optional syntax highlighting using " in page and any(
+                u.startswith(("//cdnjs.cloudflare.com/","https://cdnjs.cloudflare.com/")) for u in h.refs):
+            from tools.optional_display import qualify
+            from tools.pinned_node_runtime import select,PinnedNodeError
+
+            class SmallRawFiles(dict):
+                def __missing__(_,path):
+                    info=self.files.get(path)
+                    if not info or not 0<info.file_size<=160_000:raise KeyError(path)
+                    return self.raw(path)
+
+            try: node=select(Path(__file__).resolve().parents[1],legacy=Path("D:/nodejs/node.exe"))
+            except (PinnedNodeError,OSError): node=None
+            proof=qualify(page,entry,SmallRawFiles(),node=str(node)) if node else None
+            if proof is not None:
+                optional_denied=set(proof["blockedUrls"])
+                self.build_receipts[entry]={"mode":"committed-static-with-optional-display-blocked",
+                    "hostExecutedProjectCode":False,"runtimeNetworkAccessed":False,"optionalDisplayBlocked":proof}
+        elif (self.build_receipts.get(entry) or {}).get("mode")=="committed-static-with-optional-display-blocked":
+            optional_denied=set(self.build_receipts[entry]["optionalDisplayBlocked"]["blockedUrls"])
+
+        def declared_display_blocked(url):
+            return ("https:"+url if url.startswith("//") else url) in optional_denied
+
+        if any(isinstance(s,str) and s.startswith("https://cdnjs.cloudflare.com/ajax/libs/") and
+               not declared_display_blocked(s) for s in h.refs):
             from tools import locked_cdn_assets as C
             from tools import locked_cdn_fetch
             folder=entry.rpartition("/")[0]
@@ -455,7 +482,9 @@ class Snapshot:
         for uri in h.refs:
             try:u=urlsplit(uri)
             except ValueError:return "unsupported_script_reference"
-            if u.scheme or u.netloc:return 'external_script_required'
+            if u.scheme or u.netloc:
+                if declared_display_blocked(uri):continue
+                return 'external_script_required'
             if PurePosixPath(u.path).suffix.lower() not in ('.ts','.tsx','.jsx'):continue
             p=referenced_path(entry,u.path)
             if not isinstance(p,str) or not path_ok(p) or p not in self.files:return 'unbuilt_or_missing_script'
@@ -532,6 +561,7 @@ class Snapshot:
             except ValueError:
                 return "unsupported_script_reference"
             if ref.scheme or ref.netloc:
+                if declared_display_blocked(source):continue
                 return "external_script_required"
             rel = referenced_path(entry,ref.path)
             if self.route_asset(entry, rel) is None:
@@ -919,7 +949,7 @@ def available_controls(page):
     jobs=[dict(r,hint="") for r in intervals(page)]
     from tools.native_palette_action import candidate_rows as known_palettes
     jobs += [dict(r,hint="") for r in known_palettes(page)]
-    jobs += empty_palette.candidate_rows(page)+fragment_palette.candidate_rows(page)+empty_markdown.candidate_rows(page)+task_lanes.candidate_rows(page)+categorized_note.candidate_rows(page)
+    jobs += empty_palette.candidate_rows(page)+fragment_palette.candidate_rows(page)+gradient_position.candidate_rows(page)+empty_markdown.candidate_rows(page)+task_lanes.candidate_rows(page)+categorized_note.candidate_rows(page)
     from tools.live_numeric_action import candidate_rows as live_calculators
     jobs += [dict(r,hint="") for r in live_calculators(page)]
     from tools.live_text_action import candidate_rows as live_converters
@@ -972,7 +1002,7 @@ def available_controls(page):
 
 def actual_locator(page,row):
     if row.get("nestedArticleKey") or row.get("pairedTableKey") or row.get("savedDocumentKey") or row.get("noteCollectionKey") or row.get("calculationHistoryKey") or row.get("noteSidebarKey") or row.get("bodyNoteScope"):return None
-    if row.get("fragmentPaletteKey") or row.get("emptyPaletteKey") or row.get("svgKey") or row.get("workspaceKey") or row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
+    if row.get("gradientPositionKey") or row.get("fragmentPaletteKey") or row.get("emptyPaletteKey") or row.get("svgKey") or row.get("workspaceKey") or row.get("rasterRangeKey") or row.get("keypadKey") or row.get("richHeadingKey") or row.get("documentTitleKey") or row.get("typingKey") or row.get("inkKey") or row.get("dropKey") or row.get("boardKey") or row.get("timerKey") or row.get("quizKey") or row.get("calendarKey") or row.get("markupKey") or row.get("imagePicker") or row.get("numericPanelKey") or row.get("localTabKey") or row.get("datedFormKey") or row.get("pixelGridKey") or row.get("intervalChartKey") or row.get("paletteKey") or row.get("liveNumericKey") or row.get("liveTextKey") or row.get("textMetricsKey") or row.get("dataReductionKey") or row.get("shadowKey") or row.get("filterKey") or row.get("mergeGridKey") or row.get("tableSortKey") or row.get("sortImportKey"):return None
     try:return local_samples.picker_locator(page,row) if row.get("samplePicker") else page.locator(SELECT).nth(row["i"])
     except local_samples.Rejected:raise Rejection("action","visible_sample_target_no_longer_matches") from None
 
@@ -1436,7 +1466,7 @@ def decorative_shell_display(row):
 
 def plans(rows):
     fill, clicks, selections, changes, commits, samples = [], [], [], [], [], []
-    svg_series=[];ink=[];markups=[];workspace_markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[];calculated=[];empty_palettes=[];fragment_palettes=[];empty_markdowns=[];task_lane_options=[];categorized_note_options=[]
+    svg_series=[];ink=[];markups=[];workspace_markups=[];boards=[];timers=[];rasters=[];numbers=[];dated=[];pixel=[];interval=[];palette=[];live_number=[];live_text=[];text_metrics=[];data_clean=[];shadow=[];native_filter=[];merge_grid=[];table_sort=[];table_import=[];typing=[];document_title=[];rich_heading=[];keypad=[];calculated=[];empty_palettes=[];fragment_palettes=[];gradient_positions=[];empty_markdowns=[];task_lane_options=[];categorized_note_options=[]
     from tools.native_quiz_proof import plans as quiz_plans
     quizzes=quiz_plans(rows)
     articles=[]
@@ -1524,6 +1554,9 @@ def plans(rows):
         if c.get("liveNumericKey"):
             if c.get("liveNumericPhase") in ("live-numeric:first","live-numeric:contrast"):
                 live_number.append([{"row":c,"op":"live_numeric_step","value":c["liveNumericPhase"]}])
+            continue
+        if c.get("gradientPositionKey"):
+            gradient_positions.append([{"row":c,"op":gradient_position.OP,"value":gradient_position.PROBE}])
             continue
         if c.get("fragmentPaletteKey"):
             fragment_palettes.append([{"row":c,"op":fragment_palette.OP,"value":fragment_palette.PROBE}])
@@ -1640,14 +1673,14 @@ def plans(rows):
         possibilities=[p for b in apply_buttons[:8] if (p:=bound_combination(plan+[{"row":b,"op":"click","value":""}]))]
         if len(possibilities)==1:scoped_samples.extend(possibilities)
     samples=authored_clean_samples[:1]+samples[:2]+scoped_samples
-    return (side_notes[:1]+notes[:1]+body_notes[:1]+saved[:1]+compared[:2]+articles[:1]+svg_series[:1]+calculated[:2]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+empty_markdowns[:1]+task_lane_options[:1]+categorized_note_options[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+empty_palettes[:1]+fragment_palettes[:1]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (side_notes[:1]+notes[:1]+body_notes[:1]+saved[:1]+compared[:2]+articles[:1]+svg_series[:1]+calculated[:2]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+empty_markdowns[:1]+task_lane_options[:1]+categorized_note_options[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+empty_palettes[:1]+fragment_palettes[:1]+gradient_positions[:1]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):
     return [{"index": p["row"]["i"], "op": p["op"], "label": p["row"]["label"],
              "probe": p["value"],"tag":p["row"].get("tag"),"type":p["row"].get("type"),"id":p["row"].get("id"),
              **({"workflowScope":p["workflowScope"]} if workflow_scope(p.get("workflowScope")) else {}),
-             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","emptyPaletteKey","fragmentPaletteKey","markdownEditorId","taskLaneKey","localRecordKey","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey","nestedArticleKey","nestedArticleColumn","pairedTableKey","pairedTableMode","savedDocumentKey","noteCollectionKey","calculationHistoryKey","noteSidebarKey","noteSidebarList","noteSidebarUrl","bodyNoteScope","bodyNoteOwner","bodyNoteButton","url") if k in p["row"] and (k!="url" or p["op"]==body_note.OP)}} for p in plan]
+             **{k:p["row"][k] for k in ("recordOpenerKey","recordOwnerKey","formKey","formDomain","collectionKey","collectionSlot","collectionVariant","inventoryQuantity","markupId","markupBasis","markupPreviewId","markupKey","markupPreviewKey","dropKey","workspaceKey","boardKey","boardSlot","boardPhase","timerKey","timerSlot","timerPhase","rasterKey","rasterRole","rasterRangeKey","rasterRangeMode","pickerKey","quizKey","quizSlot","quizPhase","calendarKey","calendarSlot","calendarPhase","calendarDate","calendarDefaultDate","numericPanelKey","numericSlot","datedFormKey","localTabKey","localTabSlot","localTabTarget","pixelGridKey","pixelGridSize","pixelGridInputKey","intervalKey","intervalChartKey","intervalPhase","paletteKey","palettePhase","emptyPaletteKey","fragmentPaletteKey","gradientPositionKey","markdownEditorId","taskLaneKey","localRecordKey","liveNumericKey","liveNumericPhase","liveTextKey","liveTextPhase","textMetricsKey","textMetricsPhase","dataReductionKey","dataReductionSampleSha256","shadowKey","shadowPhase","filterKey","filterPhase","mergeGridKey","tableSortKey","sortButtonKey","sortDirection","sortImportKey","sortImportProbe","typingKey","typingProbe","documentTitleKey","titleToggleKey","richHeadingKey","richToggleKey","keypadKey","svgKey","ownerKey","buttonKey","nestedArticleKey","nestedArticleColumn","pairedTableKey","pairedTableMode","savedDocumentKey","noteCollectionKey","calculationHistoryKey","noteSidebarKey","noteSidebarList","noteSidebarUrl","bodyNoteScope","bodyNoteOwner","bodyNoteButton","url") if k in p["row"] and (k!="url" or p["op"]==body_note.OP)}} for p in plan]
 
 
 def measure(old, new, boxes):
@@ -1877,6 +1910,8 @@ def verify(negative,one,two,plan,*,ink_prior=None,raster_prior=None,quiz_prior=N
         return task_lanes.verify(*(r.get("taskLanesReceipt") for r in (negative,one,two)),plan)
     if any(s.get("op")==empty_markdown.OP for s in plan):
         return empty_markdown.verify(*(r.get("emptyMarkdownReceipt") for r in (negative,one,two)),plan)
+    if any(s.get("op")==gradient_position.OP for s in plan):
+        return gradient_position.proof(negative,one,two,plan)
     if any(s.get("op")==fragment_palette.OP for s in plan):
         return fragment_palette.verify(negative,one,two,plan)
     if any(s.get("op")==empty_palette.OP for s in plan):
@@ -2557,7 +2592,7 @@ def observe(browser, snapshot, entry, plan, mode):
                 })
             except Error:
                 cdp = None
-        native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;fragment_palette_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;categorized_note_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
+        native_drop=None;native_raster=None;calculation_history_receipt=None;numeric_receipt=None;dated=None;dated_anchor=None;pixel_start=None;interval_receipt=None;palette_receipt=None;empty_palette_receipt=None;fragment_palette_receipt=None;gradient_position_receipt=None;empty_markdown_receipt=None;task_lanes_receipt=None;categorized_note_receipt=None;live_numeric_receipt=None;live_text_receipt=None;data_reduction_receipt=None;shadow_receipt=None;filter_receipt=None;merge_grid_receipt=None;table_sort_receipt=None;table_import_receipt=None;typing_progress=None;document_title_receipt=None;rich_heading_receipt=None;keypad_receipt=None;keypad_precommit=None;raster_range_receipt=None
         record_execution=None;record_observations=[];paired_table_receipt=None;saved_document_receipt=None;note_collection_receipt=None;note_sidebar_receipt=None;body_note_receipt=None
         from tools import nested_article_action as A
         article=None;article_states=[]
@@ -2569,7 +2604,7 @@ def observe(browser, snapshot, entry, plan, mode):
             if len(plan)!=1:raise Rejection("action","native_svg_series_requires_one_control")
             from tools.native_svg_series import observe as observed_svg_series
             svg_series_states.append(observed_svg_series(page))
-        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or any(p["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP) for p in plan) or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
+        end_form_watch=monitor_form_requests(page,svg_series_mode or nested is not None or any(p["op"] in (A.OP,paired_table.OP,saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,gradient_position.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP) for p in plan) or inventory_actions(plan) or any(p["row"].get("formKey") or p["op"] in ("record_create","workspace_markup","drop_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for p in plan))
         try:
             # Execute setup equally for controls and treatments, and then replace
             # the final real action with hover/focus in the negative control.
@@ -2711,6 +2746,10 @@ def observe(browser, snapshot, entry, plan, mode):
                     if len(plan)!=1 or live.get("markdownEditorId")!=c.get("markdownEditorId"):
                         raise Rejection("action","empty_markdown_candidate_changed")
                     empty_markdown_receipt=empty_markdown_action(page,live,p["value"],control=mode=="control",checkpoint=snap)
+                elif p["op"]==gradient_position.OP:
+                    gradient_position_receipt=gradient_position.run(page,live,p["value"],control=mode=="control",
+                            snapshot=snapshot,entry=entry,checkpoint=snap)
+                    if not gradient_position_receipt:raise Rejection("result","gradient_position_original_witness_unverified")
                 elif p["op"]==fragment_palette.OP:
                     if len(plan)!=1 or not c.get("fragmentPaletteKey") or c["fragmentPaletteKey"]!=live.get("fragmentPaletteKey"):
                         raise Rejection("action","fragment_palette_candidate_changed")
@@ -2890,7 +2929,7 @@ def observe(browser, snapshot, entry, plan, mode):
                     "recordRetained":record_retained,"surfaceFrames":[frames[0],frames[-2],frames[-1]]} if record_execution else {}),
                 **nested_proof,**article_proof,**({"svgSeriesStates":svg_series_states} if svg_series_mode else {}),
                 "calculationHistoryReceipt":calculation_history_receipt,"bodyNoteReceipt":body_note_receipt,"bodyNoteRetained":restored_body_note,"bodyNoteSaveFrames":body_note_saved,"bodyNoteRetainedFrames":body_note_reopened,"noteSidebarReceipt":note_sidebar_receipt,"noteSidebarRetained":restored_sidebar,"noteSidebarRetainedFrames":sidebar_frames,"noteSidebarSaveFrames":sidebar_save_frames,"noteCollectionReceipt":note_collection_receipt,"noteCollectionRetained":restored_note,"savedDocumentReceipt":saved_document_receipt,"savedDocumentRetained":restored_doc,"pairedTableReceipt":paired_table_receipt,"workspaceMarkup":workspace,"keypadReceipt":keypad_receipt,"keypadBeforeCommitFrame":keypad_precommit,"typingProgress":typing_progress,"documentTitleReceipt":document_title_receipt,"richHeadingReceipt":rich_heading_receipt,"nativeDrop":native_drop,"sceneReceipt":native_raster,"rasterRangeReceipt":raster_range_receipt,"numericReceipt":numeric_receipt,
-                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"fragmentPaletteReceipt":fragment_palette_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"taskLanesReceipt":task_lanes_receipt,"categorizedNoteReceipt":categorized_note_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
+                "calendarBefore":calendar_before,"datedReceipt":dated,"intervalReceipt":interval_receipt,"paletteReceipt":palette_receipt,"emptyPaletteReceipt":empty_palette_receipt,"fragmentPaletteReceipt":fragment_palette_receipt,"gradientPositionReceipt":gradient_position_receipt,"emptyMarkdownReceipt":empty_markdown_receipt,"taskLanesReceipt":task_lanes_receipt,"categorizedNoteReceipt":categorized_note_receipt,"liveNumericReceipt":live_numeric_receipt,"liveTextReceipt":live_text_receipt,"dataReductionReceipt":data_reduction_receipt,"shadowReceipt":shadow_receipt,"filterReceipt":filter_receipt,"mergeGridReceipt":merge_grid_receipt,"tableSortReceipt":table_sort_receipt,"tableImportReceipt":table_import_receipt,
                 "committedSortSample":sort_example_identity(page._studio_committed_sort_example),
                 "committedSortImport":getattr(page,"_studio_committed_sort_delivery",None),"textPreparation":declared_text_sample,
                 **({"surfaceFrames":[dated_anchor["frame"],frames[-2],frames[-1]]} if dated else
@@ -3108,7 +3147,7 @@ def handle_browser(args, out, snapshot, report):
                     if matched:guidance['testHint']=matched
                     priority.append((plan,guidance))
                 def typed_workflow(plan):
-                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP,paired_table.OP,"nested_article","record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
+                    return bool(inventory_intent(plan) or any(s["row"].get("svgKey") or s["row"].get("formKey") or s["op"] in (saved_document.OP,note_collection.OP,note_sidebar.OP,body_note.OP,calculation_history.OP,empty_palette.OP,fragment_palette.OP,gradient_position.OP,empty_markdown.OP,task_lanes.OP,categorized_note.OP,paired_table.OP,"nested_article","record_create","fill_markup","drop_markup","workspace_markup","board_play","timer_transport","raster_scene","quiz_step","calendar_step","fill_native_markup","numeric_panel","local_tab","dated_record","pixel_grid","interval_task","palette_step","live_numeric_step","live_text_step","text_metrics_step","merge_grid_step","table_sort_step","table_import_step","typing_complete","document_title_preview","rich_heading_preview","keypad_calculate") for s in plan))
                 def priority_key(row):
                     plan,hint=row
                     return (-int(typed_workflow(plan)),-hint["score"],not bool(hint.get("testHint")))
@@ -3172,7 +3211,7 @@ def handle_browser(args, out, snapshot, report):
                         if transition:
                             group["verifiedSeedHandoff"]={**transition,"retainedTake":row["id"],"deferredCandidates":len(remaining)}
                             break
-                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,paired_table.KIND,empty_palette.KIND,fragment_palette.KIND,empty_markdown.KIND,task_lanes.KIND,categorized_note.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
+                    if len(takes) >= 2 or (check.get("surface") or {}).get("kind") in (saved_document.KIND,note_collection.KIND,note_sidebar.KIND,body_note.KIND,paired_table.KIND,empty_palette.KIND,fragment_palette.KIND,gradient_position.KIND,empty_markdown.KIND,task_lanes.KIND,categorized_note.KIND,"native-workspace-article","native-merge-grid","native-table-sort","native-table-import","native-typing-completion","native-document-title-preview","native-rich-heading-preview","native-svg-series"):
                         break
                 if takes:
                     break
