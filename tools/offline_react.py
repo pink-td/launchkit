@@ -55,7 +55,7 @@ def _sha(b):
     return hashlib.sha256(b).hexdigest()
 
 def _locked(rel, digest, limit):
-    root=ts.ROOT/"node_modules"
+    root=ts.DEPENDENCIES/"node_modules"
     path=root/rel
     try:
         if path.resolve(strict=True)!=path or not path.is_relative_to(root):
@@ -63,7 +63,7 @@ def _locked(rel, digest, limit):
         for folder in (path,*path.parents):
             if folder.is_symlink() or getattr(folder,"is_junction",lambda:False)():
                 raise Unsupported("react_vendor_path_not_pinned")
-            if folder==ts.ROOT:
+            if folder==ts.DEPENDENCIES:
                 break
         if not 0<path.stat().st_size<=limit:
             raise Unsupported("react_vendor_input_size")
@@ -160,13 +160,13 @@ INSTALLED_LOCK = {
     "react-runtime.mjs": "94595611eda4805dad2986ea04087da928d1e2e24010c59f1778d3f201a8fb6c",
     "react.mjs": "aed9cab748ccac867b58ddfdde71e91c97d23e2523bb1acd4f2dc571f10e864c"
 }
-VENDOR_HOME=ts.ROOT/"tools"/"vendor_local_react"
+VENDOR_HOME=ts.DEPENDENCIES/"tools"/"vendor_local_react"
 CSS_CAP=80*1024
 MAX_CSS=6
 
 def runtime_profiles():
     base=[(VERSION,VENDOR_HOME,INSTALLED_LOCK)]
-    newer=ts.ROOT/"tools"/"vendor_local_react18"
+    newer=ts.DEPENDENCIES/"tools"/"vendor_local_react18"
     if REACT18_LOCK:base.append(({"react":"18.3.1","react-dom":"18.3.1","scheduler":"0.23.2"},newer,REACT18_LOCK))
     return base
 
@@ -497,7 +497,7 @@ def _legacy_imports(raw):
         specifiers.append((value,lo,hi,side_effect))
     return text,specifiers
 
-AST_READER_SHA256='b97cc434a7a2d5be434c521b2811a25a36790fad75df4a6d2cfe3a4387b66789'
+AST_READER_SHA256='12fea6da36883469befa5ff9c6f7dba0194d8a024b9131bca8178a04da6869f3'
 _LEGACY_NODE=Path('D:/nodejs/node.exe')
 
 
@@ -560,7 +560,7 @@ def _imports(raw,deadline):
     return text,result
 
 
-EXPORT_TOOL_SHA256='fafe13654ac747c488e1fe1d6d3d7f7cadb6fce5a52da755cb418a7b3f620ac2'
+EXPORT_TOOL_SHA256='e0412b4c1d7c47bc41e6c52eda6dc9663adea4d5792dff4ce0355eedc7e0586b'
 LINK_SCOPE=ContextVar('studio_trusted_browser_link_scope',default=None)
 
 
@@ -568,7 +568,7 @@ def _export_tools():
     shared=_ast_tool()
     if not shared:return None
     tool=ts.ROOT/'tools'/'react_export_slice.cjs'
-    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=26225 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
+    if tool.resolve(strict=True)!=tool or tool.stat().st_size!=26368 or _sha(tool.read_bytes())!=EXPORT_TOOL_SHA256:
         raise Unsupported('react_export_tool_hash_mismatch')
     return shared[0],tool
 
@@ -665,7 +665,7 @@ def _named_links(raw,deadline,*,local_fetch_binding=False,lazy_spans=None):
     return text,out
 
 
-VISIBILITY_TOOL_SHA256='1b5ae41fe5970b5e0f182590a6a5c69e9947ea95f4356265073bb7e2f2f26da4'
+VISIBILITY_TOOL_SHA256='41212b752a1a754469dd0dbd2e078278c3a4ccc4fb4526dc32d9a0ebb57b243b'
 
 def _visible_exports(raw,names,deadline,*,production=False):
     # Only a bounded, already transformed module reaches this pure parser.

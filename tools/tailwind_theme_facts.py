@@ -10,7 +10,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'tools'/'tailwind_theme_ast.cjs'
 TEMP=ROOT/'workbench'/'tmp'
-SCRIPT_SHA='4bc3a337b547529cbbdd6af62e61b06cd3c26d4ed3d6d351070b008117998bf1'
+SCRIPT_SHA='f22a20c89bd642c30cb9d595df90ee1f523ea03e3d650aba7cda53e76646e2b2'
 REASON=re.compile(r'theme_[a-z_]{1,60}')
 KEY=re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,47}')
 GLOB=re.compile(r'\./[A-Za-z0-9_./*{},+@-]{1,155}')

@@ -19,6 +19,7 @@ def render(*args,**kw):
 from backend.launch_profile import profile as launch_profile, PRIMARY_PORT
 _ACCEPTANCE=launch_profile(ROOT)
 PORT=_ACCEPTANCE.port if _ACCEPTANCE else PRIMARY_PORT
+_SOURCE_PREVIEW=bool(_ACCEPTANCE and _ACCEPTANCE.source_preview)
 DOCKER=False  # No global container calls from this checkout.
 token=secrets.token_hex(24)
 _loaded_build=None
@@ -32,8 +33,11 @@ async def lifespan(_):
             from tools.frozen_product import inventory
             fingerprint,_inputs=inventory()
             _loaded_build={'instance':BRANCH_ID,'launchBuildId':secrets.token_hex(12),'productFingerprint':fingerprint}
+            if _SOURCE_PREVIEW:_loaded_build.update(sourceCommit=_ACCEPTANCE.commit,sourceOnly=True)
         except Exception:
             _loaded_build=None  # Do not attest a partial install as a frozen build.
+            if _SOURCE_PREVIEW:
+                raise RuntimeError('The source preview could not verify its local rendering tools') from None
     yield
 
 app=FastAPI(openapi_url=None,docs_url=None,redoc_url=None,lifespan=lifespan)
@@ -56,11 +60,23 @@ initialize()
 def summary(j):
     return {k:j[k] for k in ('id','state','request','percent','roles','updated','error','poster','rendered','title','parent') if k in j}
 def error(msg,status=400):return JSONResponse(dict(error=msg),status_code=status)
+def _source_preview_route(method,path):
+    if method=="POST":return path in ("/api/launch","/api/stop")
+    if method not in ("GET","HEAD"):return False
+    if path in ("/","/launch-ui.js","/launch.css","/api/status","/api/launch/build"):return True
+    if re.fullmatch(r"/api/launch/diag-[0-9a-f]{18}",path):return True
+    if re.fullmatch(r"/(?:review-media|staged-media)/[0-9a-f]{16}/(?:film[.]mp4|poster[.]jpg|contact[.]jpg|review[.]json)",path):return True
+    return bool(re.fullmatch(r"/diagnosis/diag-[0-9a-f]{18}/(?:receipt[.]json|trial[.]json|narrative[.]json|brief[.]json|"
+        r"(?:documentary|material|partial-action)/(?:film[.]mp4|poster[.]jpg|review[.]json)|"
+        r"attempt-frame/[1-9][0-9]?/(?:before|observed|hover|replay)[.]jpg)",path))
+
 @app.middleware('http')
 async def access(r:Incoming,call_next):
     host=r.headers.get('host')
     if host not in {f'127.0.0.1:{PORT}',f'localhost:{PORT}'} or r.headers.get('origin','http://'+host)!='http://'+host or r.headers.get('sec-fetch-site')=='cross-site':return error('仅限本机同源',403)
     if r.method=='POST' and not secrets.compare_digest(r.headers.get('x-session',''),token):return error('请刷新本地页面。',403)
+    if _SOURCE_PREVIEW and not _source_preview_route(r.method,r.url.path):
+        return error('这个独立版本只提供首页制作和本次结果。',404)
     if not r.headers.get('content-length','0').isdigit():return error('Invalid content length',400)
     if int(r.headers.get('content-length','0'))>(40*1024**2 if r.url.path=='/api/media' else 24*1024**2 if r.url.path.endswith('/recording') else 500000):return error('请求过大',413)
     res=await call_next(r)
@@ -572,4 +588,3 @@ def recording_assess(did:str,kid:str,data:dict):
             with lock:reel_task.update(busy=False)
     threading.Thread(target=job,daemon=True).start()
     return JSONResponse({'queued':True,'mode':mode},status_code=202)
-

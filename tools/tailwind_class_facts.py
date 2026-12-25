@@ -13,7 +13,7 @@ import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'tools'/'tailwind_class_ast.cjs'
-SCRIPT_SHA='69d9008e7803f6945478ab2754ccd512e39618e2cab9ca9fc88a8ca2767a95e2'
+SCRIPT_SHA='c5c7a57118c52dff836bf3ca96d2c8acefcc69572a776b0d9e541af7fe468fd9'
 TEMP=ROOT/'workbench'/'tmp'
 MAX_INPUT=1024*1024
 MAX_UNRESOLVED=64

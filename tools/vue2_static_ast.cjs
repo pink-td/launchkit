@@ -2,9 +2,11 @@
 // Parse two classic-script texts. Never load, evaluate or transpile an author script.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const root=path.resolve(__dirname,'..');
-const f=path.join(root,'node_modules','typescript','lib','typescript.js');
+const {dependencyRoot, dependencyPath}=require('./source_preview_dependencies.cjs');
+const dep=dependencyRoot(root);
+const f=dependencyPath(root,'node_modules','typescript','lib','typescript.js');
 const clean=p=>process.platform==='win32'?p.toLowerCase():p;
-for(let p=f;p!==root;p=path.dirname(p)){
+for(let p=f;p!==dep;p=path.dirname(p)){
   if(fs.lstatSync(p).isSymbolicLink()||clean(fs.realpathSync.native(p))!==clean(p))throw Error('parser_path');
 }
 const bytes=fs.readFileSync(f);

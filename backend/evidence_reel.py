@@ -143,11 +143,13 @@ def list_reels():
     return sorted(rows,key=lambda x:x['created'],reverse=True)
 
 def tool(name):
+    from tools.source_preview_dependencies import dependency_root
+    home=dependency_root(ROOT)
     if name=='ffmpeg':
-        matches=sorted(secure(ROOT,'.runtime','imageio_ffmpeg','binaries').glob('*.exe'))
+        matches=sorted(secure(home,'.runtime','imageio_ffmpeg','binaries').glob('*.exe'))
         if len(matches)!=1:raise ValueError('Local FFmpeg missing or ambiguous')
-        return str(secure(ROOT,*matches[0].relative_to(ROOT).parts))
-    return str(secure(ROOT,'node_modules','@remotion','compositor-win32-x64-msvc','ffprobe.exe'))
+        return str(secure(home,*matches[0].relative_to(home).parts))
+    return str(secure(home,'node_modules','@remotion','compositor-win32-x64-msvc','ffprobe.exe'))
 
 def build(sid):
     if not LOCK.acquire(False):raise ValueError('Another reel is rendering')

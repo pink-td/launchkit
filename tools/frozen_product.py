@@ -16,11 +16,13 @@ def inventory():
     for name in ('Motion.cmd','Stop-Motion.cmd','requirements-local.txt','dot-review.env'):
         paths[name]=sha(secure(ROOT,name))
     bins={x:dict(sha256=sha(Path(tool(x))),version=subprocess.check_output([tool(x),'-version'],timeout=7).decode('utf8','replace').splitlines()[0]) for x in ('ffmpeg','ffprobe')}
-    compiler=secure(ROOT,'node_modules','@esbuild','win32-x64','esbuild.exe')
+    from tools.source_preview_dependencies import dependency_root
+    home=dependency_root(ROOT)
+    compiler=secure(home,'node_modules','@esbuild','win32-x64','esbuild.exe')
     toolsha=sha(compiler)
     if toolsha!='ec02ee9b14ab332416fedd10614dfb80eed5304d94f67745067c011934a8c3c3':raise ValueError('Unexpected optional static-transformer build; do not freeze')
     bins['offlineTypescript']={'sha256':toolsha,'version':'esbuild/0.28.1','mode':'stdin transformation only; never execute repository code'}
-    tw=secure(ROOT,"tools","vendor_tailwind","tailwindcss-v3.4.19-windows-x64.exe")
+    tw=secure(home,"tools","vendor_tailwind","tailwindcss-v3.4.19-windows-x64.exe")
     if tw.is_file():
         tailwind_sha=sha(tw)
         if tw.stat().st_size!=40042568 or tailwind_sha!="a15158c4c5e0e7a75f7229bfe4986fe7710d2edc468b6f96c8981f78ab211347":
@@ -29,8 +31,8 @@ def inventory():
                                 "bytes":40042568,"mode":"only copy-owned static inputs and literal config"}
     runtime={}
     for mod in ('playwright','numpy','pillow','fastapi','uvicorn','scipy','pydantic'):
-        for meta in (ROOT/'.runtime').glob(mod+'-*.dist-info/METADATA'):
-            runtime[meta.parent.name]=sha(meta)
+        for meta in secure(home,'.runtime').glob(mod+'-*.dist-info/METADATA'):
+            runtime[meta.parent.name]=sha(secure(home,*meta.relative_to(home).parts))
     payload={'sources':dict(sorted(paths.items())),'runtime':runtime,'mediaTools':bins,'python':sys.version.split()[0]}
     fingerprint=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     return fingerprint,payload

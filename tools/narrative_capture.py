@@ -2008,7 +2008,8 @@ def build(did, archive, out, report):
 
 
 def worker(did, archive, out):
-    sys.path.insert(0, str(ROOT / ".runtime"))
+    from tools.source_preview_dependencies import dependency_root
+    sys.path.insert(0, str(dependency_root(ROOT) / ".runtime"))
     report = blank(did)
     try:
         build(did, archive, out, report)

@@ -18,7 +18,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 AST_PATH = ROOT / "tools" / "browser_cjs_ast.cjs"
-AST_SHA = "a1c96d6a8921975e560a830766d06ca11937c43c47d54912fea80fc9ac6d5956"
+AST_SHA = "5a581eb5cf78762693a936162ede2df896b415b05b0f6c1d35fe40d340e56c3a"
 MAX_SOURCE = 256 * 1024
 NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]{0,127}")
 REL = re.compile(r"(?:\./|(?:\.\./)+)(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*")

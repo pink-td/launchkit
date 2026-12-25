@@ -19,7 +19,7 @@ from tools.pinned_node_runtime import PinnedNodeError
 ROOT=Path(__file__).resolve().parents[1]
 _LEGACY_NODE=Path('D:/nodejs/node.exe')
 TOOL=ROOT/'tools'/'module_preflight_ast.cjs'
-TOOL_SHA='3e0bc2be62320d32f3a3078d84ac35768706d4bbfaa440a54b4705f718eb64ae'
+TOOL_SHA='96edbba9b1f7eda18ced6a416d850b533507c485ab3ab064e003c1033f75adcb'
 MAX_HTML=1024*1024
 MAX_SOURCE=1024*1024
 MAX_GRAPH=5*1024*1024
@@ -132,7 +132,7 @@ def _pinned_parser_node():
     from tools.pinned_node_runtime import select
     if not _same_path(ROOT) or not _same_path(TOOL):return None
     try:
-        if TOOL.stat().st_size!=4347 or sha256(TOOL.read_bytes()).hexdigest()!=TOOL_SHA:return None
+        if TOOL.stat().st_size!=4479 or sha256(TOOL.read_bytes()).hexdigest()!=TOOL_SHA:return None
     except OSError:return None
     return select(ROOT,legacy=_LEGACY_NODE)
 

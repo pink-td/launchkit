@@ -2,21 +2,23 @@
 /* Only parse static ESM edges. Never resolve, transpile, import, or execute candidate code. */
 const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const root=path.resolve(__dirname,'..');
+const {dependencyRoot, dependencyPath}=require('./source_preview_dependencies.cjs');
+const dep=dependencyRoot(root);
 const SHA={
   'node_modules/typescript/package.json':[3620,'822ef7ca6452205657b6288b066481ecf508bfbf43455d715cf7d3ec457561e6'],
   'node_modules/typescript/lib/typescript.js':[9112572,'3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675']
 };
 function local(p){
   if(typeof p!=='string'||!path.isAbsolute(p)||path.normalize(p)!==p)throw Error();
-  const rel=path.relative(root,p);
+  const rel=path.relative(dep,p);
   if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error();
   const norm=x=>process.platform==='win32'?x.toLowerCase():x;
-  if(norm(fs.realpathSync.native(root))!==norm(root)||norm(fs.realpathSync.native(p))!==norm(p))throw Error();
-  for(let q=p;q!==root;q=path.dirname(q)){if(fs.lstatSync(q).isSymbolicLink())throw Error();}
+  if(norm(fs.realpathSync.native(dep))!==norm(dep)||norm(fs.realpathSync.native(p))!==norm(p))throw Error();
+  for(let q=p;q!==dep;q=path.dirname(q)){if(fs.lstatSync(q).isSymbolicLink())throw Error();}
   return p;
 }
 function pinned(relative){
-  const p=local(path.join(root,relative)); const [size,hash]=SHA[relative];
+  const p=local(dependencyPath(root,...relative.split('/'))); const [size,hash]=SHA[relative];
   const stat=fs.statSync(p); if(!stat.isFile()||stat.size!==size)throw Error();
   const data=fs.readFileSync(p);
   if(data.length!==size||crypto.createHash('sha256').update(data).digest('hex')!==hash)throw Error();

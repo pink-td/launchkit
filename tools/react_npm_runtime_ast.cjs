@@ -5,6 +5,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {createHash}=require('node:crypto');
 const ROOT=path.resolve(__dirname,'..');
+const {dependencyRoot, dependencyPath}=require('./source_preview_dependencies.cjs');
 const LIMIT=620000, NODE_CAP=270000;
 const HASH='3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675';
 const DENY=new Set(['eval','Function','XMLHttpRequest','WebSocket','EventSource','WebTransport',
@@ -14,8 +15,9 @@ const NAME=/^[A-Za-z_$][A-Za-z0-9_$]{0,100}$/;
 function need(ok){if(!ok)throw Error('react_official_source_layout_not_admitted');}
 try{
  need(process.argv.length===2&&!process.env.NODE_PATH&&!process.env.NODE_OPTIONS&&!process.execArgv.length);
- const dir=path.join(ROOT,'node_modules','typescript','lib');
- for(let s=dir;s!==ROOT;s=path.dirname(s)){
+ const dep=dependencyRoot(ROOT);
+ const dir=dependencyPath(ROOT,'node_modules','typescript','lib');
+ for(let s=dir;s!==dep;s=path.dirname(s)){
   need(fs.lstatSync(s).isDirectory()&&!fs.lstatSync(s).isSymbolicLink());
   const x=fs.realpathSync.native(s);
   need(process.platform==='win32'?x.toLowerCase()===s.toLowerCase():x===s);

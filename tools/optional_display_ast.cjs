@@ -2,9 +2,11 @@
 // Analyze source text only. Never evaluate the scripts submitted to this process.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const root=path.resolve(__dirname,'..');
-const lib=path.join(root,'node_modules','typescript','lib','typescript.js');
+const {dependencyRoot, dependencyPath}=require('./source_preview_dependencies.cjs');
+const dep=dependencyRoot(root);
+const lib=dependencyPath(root,'node_modules','typescript','lib','typescript.js');
 const norm=p=>process.platform==='win32'?p.toLowerCase():p;
-for(let p=lib;p!==root;p=path.dirname(p)){
+for(let p=lib;p!==dep;p=path.dirname(p)){
   if(fs.lstatSync(p).isSymbolicLink()||norm(fs.realpathSync.native(p))!==norm(p))throw Error('parser_path');
 }
 const raw=fs.readFileSync(lib);

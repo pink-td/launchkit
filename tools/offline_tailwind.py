@@ -18,7 +18,9 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-VENDOR = ROOT / "tools" / "vendor_tailwind"
+from tools.source_preview_dependencies import dependency_root
+DEPENDENCIES = dependency_root(ROOT)
+VENDOR = DEPENDENCIES / "tools" / "vendor_tailwind"
 EXE = VENDOR / "tailwindcss-v3.4.19-windows-x64.exe"
 VERSION = "3.4.19"
 EXE_SHA = "a15158c4c5e0e7a75f7229bfe4986fe7710d2edc468b6f96c8981f78ab211347"
@@ -148,10 +150,11 @@ def _theme(theme):
 
 
 def _safe_dir(d):
-    return d.is_dir() and d.resolve(strict=True)==d and all(
+    anchor=DEPENDENCIES if d==VENDOR else ROOT
+    return d.is_relative_to(anchor) and d.is_dir() and d.resolve(strict=True)==d and all(
         not p.is_symlink() and not getattr(p,"is_junction",lambda:False)() and
         not getattr(p.lstat(),"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
-        for p in (d,*[x for x in d.parents if x.is_relative_to(ROOT)]))
+        for p in (d,*[x for x in d.parents if x.is_relative_to(anchor)]))
 
 
 def _verified_exe():

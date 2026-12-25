@@ -128,7 +128,8 @@ def raw_steps(nar, proof):
 
 def decode_patches(film, checks, workspace):
     # One known, bundled decoder; no PATH lookup and no project executables.
-    runtime = _safe(workspace, ".runtime")
+    from tools.source_preview_dependencies import dependency_root
+    runtime = _safe(dependency_root(workspace), ".runtime")
     ff = _safe(runtime, "imageio_ffmpeg", "binaries", "ffmpeg-win-x86_64-v9.0.2.exe")
     need(_matches(ff, DECODER_SHA, 128 * 1024**2), "pinned_local_decoder_missing_or_changed")
     if str(runtime) not in sys.path:

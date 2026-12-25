@@ -23,7 +23,7 @@ from tools.browser_vendor_link import BrowserLink,LinkRejected
 
 ROOT=Path(__file__).resolve().parents[1]
 PARSER=ROOT/'tools/react_npm_runtime_ast.cjs'
-PARSER_SHA='19728ea0c44e68c881b19093caa307172e84f9cdee06ad7d85ed8532b083a3ef'
+PARSER_SHA='9346c949a178973dfcfed5eaabae487e40fdbd5f6e1e14e41c01c1435a2d2d4e'
 LIMIT=620000
 STABLE_REACT=re.compile(r"19\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,3})")
 STABLE_SCHEDULER=re.compile(r"0\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,3})")

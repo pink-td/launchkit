@@ -125,7 +125,8 @@ def verify(path, *, anchor=None):
     if anchor is None:
         if not _legacy(path):_fail('pinned_node_legacy_not_approved')
     else:
-        local=_anchor(anchor).joinpath(*LOCAL_RELATIVE)
+        from tools.source_preview_dependencies import dependency_root
+        local=_anchor(dependency_root(anchor)).joinpath(*LOCAL_RELATIVE)
         if not isinstance(path,Path) or path!=local or '..' in path.parts:
             _fail('pinned_node_portable_location_not_approved')
     try:
@@ -136,7 +137,10 @@ def verify(path, *, anchor=None):
 
 def select(root, *, legacy=None):
     """Portable wins. A present but invalid portable node is never bypassed."""
-    root=_anchor(root)
+    from tools.source_preview_dependencies import profile as source_profile
+    source=source_profile(root)
+    root=_anchor(source.workspace if source is not None else root)
+    if source is not None:legacy=None
     if legacy is not None and not _legacy(legacy):
         _fail('pinned_node_legacy_not_approved')
     try:

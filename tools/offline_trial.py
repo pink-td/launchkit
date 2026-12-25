@@ -3322,7 +3322,8 @@ def worker(args, out, archive):
             try:
                 snapshot.bind_public_subset(archive,args.run_id,args.revision,report["archiveSha256"])
                 if snapshot.compact_scope:report["browserSubset"]=snapshot.compact_scope
-                sys.path.insert(0, str(ROOT / ".runtime"))
+                from tools.source_preview_dependencies import dependency_root
+                sys.path.insert(0, str(dependency_root(ROOT) / ".runtime"))
                 from backend.product_brief import brief as read_brief
                 from tools.scene_intent import from_document
                 try:report["researchGuidance"]=from_document(read_brief(archive,args.repo,args.revision))

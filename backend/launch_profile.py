@@ -15,6 +15,7 @@ class AcceptanceProfile:
     workspace:Path
     commit:str
     port:int
+    source_preview:bool=False
 
 
 def _plain(p, *, directory):
@@ -26,6 +27,10 @@ def _plain(p, *, directory):
 
 def profile(root):
     root=Path(root)
+    from tools.source_preview_dependencies import profile as source_preview
+    source=source_preview(root)
+    if source is not None:
+        return AcceptanceProfile(source.workspace,source.commit,source.port,True)
     marker=root/MARKER
     if not marker.exists() and not marker.is_symlink():
         return None

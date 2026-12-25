@@ -16,7 +16,9 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / "node_modules" / "@esbuild" / "win32-x64" / "esbuild.exe"
+from tools.source_preview_dependencies import dependency_root
+DEPENDENCIES = dependency_root(ROOT)
+BIN = DEPENDENCIES / "node_modules" / "@esbuild" / "win32-x64" / "esbuild.exe"
 DIGEST = "ec02ee9b14ab332416fedd10614dfb80eed5304d94f67745067c011934a8c3c3"
 VERSION = "0.28.1"
 MAX_HTML = 256 * 1024
@@ -120,7 +122,7 @@ def _trusted_bin():
     for p in (BIN, *BIN.parents):
         if p.is_symlink() or getattr(p, "is_junction", lambda: False)():
             raise Unsupported("pinned_transformer_unavailable")
-        if p == ROOT:
+        if p == DEPENDENCIES:
             break
     try:
         if not 1_000_000 < BIN.stat().st_size < 16_000_000:
@@ -142,7 +144,7 @@ def _transform(binary, data, ext, timeout):
     env.update(GOMAXPROCS="2", GOMEMLIMIT="96MiB")
     try:
         r = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                           cwd=binary.parent, env=env, timeout=timeout,
+                           cwd=ROOT, env=env, timeout=timeout,
                            shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         raise Unsupported("static_transform_deadline") from None

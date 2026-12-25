@@ -9,7 +9,9 @@ const path = require('node:path');
 const {createHash} = require('node:crypto');
 
 const ROOT = path.resolve(__dirname, '..');
-const TS_ROOT = path.join(ROOT, 'node_modules', 'typescript');
+const {dependencyRoot, dependencyPath} = require('./source_preview_dependencies.cjs');
+const DEP_ROOT = dependencyRoot(ROOT);
+const TS_ROOT = dependencyPath(ROOT, 'node_modules', 'typescript');
 const TS_MAIN = path.join(TS_ROOT, 'lib', 'typescript.js');
 const TS_PKG = path.join(TS_ROOT, 'package.json');
 const MAX_INPUT = 1024 * 1024;
@@ -29,15 +31,15 @@ function check(ok, reason) { if (!ok) throw new Refuse(reason); }
 function local(target, reason) {
   check(typeof target === 'string' && path.isAbsolute(target), reason);
   const direct = path.resolve(target);
-  const rel = path.relative(ROOT, direct);
+  const rel = path.relative(DEP_ROOT, direct);
   check(rel && !rel.startsWith('..') && !path.isAbsolute(rel), reason);
   function canonical(x) {
     const real = fs.realpathSync.native(x);
     return process.platform === 'win32' ? real.toLowerCase() === x.toLowerCase() : real === x;
   }
   try {
-    check(canonical(ROOT) && canonical(direct), reason);
-    for (let p = direct; path.relative(ROOT, p) !== ''; p = path.dirname(p)) {
+    check(canonical(DEP_ROOT) && canonical(direct), reason);
+    for (let p = direct; path.relative(DEP_ROOT, p) !== ''; p = path.dirname(p)) {
       check(!fs.lstatSync(p).isSymbolicLink(), reason);
     }
   } catch (_) {

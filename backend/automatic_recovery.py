@@ -222,7 +222,8 @@ def run_selected(doc, *, report):
         temp=str(process_temp())
         env={k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT","WINDIR")}
         env.update({k:temp for k in ("TEMP","TMP","TMPDIR")})
-        env.update(PYTHONPATH=str(ROOT/".runtime"),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",
+        from tools.source_preview_dependencies import dependency_root
+        env.update(PYTHONPATH=str(dependency_root(ROOT)/".runtime"),PYTHONDONTWRITEBYTECODE="1",PYTHONUTF8="1",
                    OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1")
         proc=subprocess.run([sys.executable,"-B","-S","-m","backend.selective_documentary",doc["id"]],
                             cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
