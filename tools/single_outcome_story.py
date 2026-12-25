@@ -282,11 +282,42 @@ def _named_view_sequence(actions):
     return [a.get("nativeViewPhase") for a in actions]==[phases[0]]+[phases[1]]*(len(actions)-3)+[phases[2]]*2
 
 
+def _paired_table_witnesses(surface, action):
+    from tools.native_paired_table_compare import DIGESTS, KEY, ROLES, SCOPE, VALUES
+    mode=surface.get("mode")
+    owner=surface.get("owner")
+    key=surface.get("key")
+    evidence=surface.get("witnesses")
+    result=surface.get("resultROI")
+    if (surface.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
+            not isinstance(owner,str) or not KEY.fullmatch(owner) or not isinstance(key,str) or not KEY.fullmatch(key) or
+            not isinstance(evidence,list) or len(evidence)!=len(ROLES[mode]) or
+            surface.get("nativeExactDelta") is not True or surface.get("negativeNoCommit") is not True or
+            type(surface.get("independentReplays")) is not int or surface["independentReplays"]!=2 or
+            surface.get("syntheticInputDigests")!=list(DIGESTS) or
+            not _disjoint(result,action["nativeControlROI"])):
+        return None
+    terminal=[]
+    for expected, fact in zip(ROLES[mode],evidence):
+        if not isinstance(fact,dict) or fact.get("role")!=expected:
+            return None
+        box=fact.get("roi")
+        if not _inside(result,box) or any(not _disjoint(box,q["roi"]) for q in terminal):
+            return None
+        terminal.append(dict(role=expected,roi=list(box),literalText=expected in VALUES,value=VALUES.get(expected,"")))
+    return terminal
+
+
 def _complete(surface, actions):
     kind = surface["kind"]
     setup, action = actions[:-1], actions[-1]
     op, probe = action["op"], action["probe"]
     used = [a["probe"] for a in setup]
+    if kind=="native-paired-table-compare":
+        from tools.native_paired_table_compare import INPUT_OP,OP,PROBE,SETUP
+        return (op==OP and probe==PROBE and [s["op"] for s in setup]==[INPUT_OP,INPUT_OP] and
+                [s.get("label") for s in setup]==list(SETUP) and used==["",""] and
+                _paired_table_witnesses(surface,action) is not None)
     if kind=="native-workspace-article":
         from tools.nested_article_action import OP,PROBE,PROTOCOL,WORKSPACE
         return (surface.get("scope")==PROTOCOL and surface.get("value")==PROBE and
@@ -481,6 +512,9 @@ def qualify(step, clip):
         if terminal is None:return None
     elif not _complete(surface,actions):
         return None
+    paired=surface["kind"]=="native-paired-table-compare"
+    if paired:
+        terminal=_paired_table_witnesses(surface,actions[-1])
     if surface["kind"] in ("native-persisted-record","native-workspace-article") and (type(step["proof"].get("separateReopenWitnesses")) is not int or
             step["proof"]["separateReopenWitnesses"]!=2):
         return None
@@ -511,7 +545,8 @@ def qualify(step, clip):
         return None
     # Intermediate frames prove continuous native capture, not the settled
     # outcome itself. A one-action film needs no invented setup timing.
-    if rich_preview:
+    if rich_preview or paired:
+        # Both native setup phases must have their own captured transition.
         between_open_and_type=[i for i in before_main if times[i]<actions[1]["atSec"]]
         between_type_and_preview=[i for i in before_main if times[i]>=actions[1]["atSec"]]
         if not between_open_and_type or not between_type_and_preview:return None
@@ -528,6 +563,7 @@ def qualify(step, clip):
     contract = dict(schema=SCHEMA, kind=surface["kind"], actionIndices=list(range(len(actions))),
                     mainActionIndex=len(actions)-1, nativeFrameIndices=witnesses, resultFrameIndex=stop)
     if single:contract.update(viewKind="single-native-action",terminalWitnesses=terminal)
+    if paired:contract.update(viewKind="paired-native-csv-comparison",terminalWitnesses=terminal)
     if surface["kind"]=="inventory":contract.update(viewKind="retained-record-creation",terminalWitnesses=terminal)
     if surface["kind"] in ("native-document-title-preview","native-rich-heading-preview"):
         role="native-preserved-heading-format" if rich_preview else "native-document-neighbor"

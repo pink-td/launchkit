@@ -4,7 +4,7 @@ _NATIVE=frozenset((
     'svg','canvas','list','native-field','inventory','markup-preview',
     'ink-canvas','native-board','native-timer','native-raster',
     'native-quiz','native-calendar','native-numeric-panel','native-dated-record','native-persisted-record','native-svg-series','native-workspace-article',
-    'native-pixel-grid','native-interval-chart','native-palette','native-live-numeric','native-live-text','native-text-metrics','native-data-reduction','native-box-shadow','native-collection-filter','native-merge-grid','native-table-sort','native-table-import','native-typing-completion','native-document-title-preview','native-rich-heading-preview','native-local-keypad',
+    'native-pixel-grid','native-interval-chart','native-palette','native-live-numeric','native-live-text','native-text-metrics','native-data-reduction','native-box-shadow','native-collection-filter','native-merge-grid','native-table-sort','native-table-import','native-paired-table-compare','native-typing-completion','native-document-title-preview','native-rich-heading-preview','native-local-keypad',
 ))
 
 def bound(surface):

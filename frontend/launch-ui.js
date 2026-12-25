@@ -77,6 +77,10 @@
       return ["保留了项目资料","只获得了授权图片，没有实拍视频。"];
     if (typeof row.status === "string" && row.status.startsWith("fixture_"))
       return ["仅用于测试","这是自制测试样例，不是陌生仓库的交付片。"];
+    if (row.reason === "native_comparison_completed_but_application_reported_error")
+      return ["已确认比较结果","两份表格确实比对出了差异，但软件运行时仍然报错，这次没有出片。"];
+    if (row.reason === "native_comparison_completed_but_video_evidence_incomplete")
+      return ["已确认比较结果","确认了两份表格的差异，但视频里的完整操作没有录清，这次没有出片。"];
     return ["这次没有自动出片",failure[row.stage] || "现有证据不足，无法交付真实操作视频。"];
   }
   function show(row, running) {
