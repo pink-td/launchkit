@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import re
 import stat
@@ -154,6 +155,17 @@ def _facts(z: ZipFile, root: str) -> list[Fact]:
 
 
 def inspect_snapshot(archive_path, *, revision, archive_sha256, repo=None) -> Receipt:
+    return _inspect_snapshot(lambda: Path(archive_path).open("rb"), revision, archive_sha256, repo)
+
+
+def inspect_snapshot_bytes(body: bytes, *, revision, archive_sha256, repo=None) -> Receipt:
+    """Inspect already path-verified bytes without reopening a filename."""
+    if type(body) is not bytes or len(body) > MAX_ARCHIVE:
+        return _receipt(reason="snapshot_size_limit", bad=True)
+    return _inspect_snapshot(lambda: BytesIO(body), revision, archive_sha256, repo)
+
+
+def _inspect_snapshot(open_source, revision, archive_sha256, repo) -> Receipt:
     """Validate digest and codeload root on one open handle. Never extract files.
 
     SHA identity proves only the inspected bytes. Facts are clues, not executable
@@ -169,7 +181,7 @@ def inspect_snapshot(archive_path, *, revision, archive_sha256, repo=None) -> Re
     )):
         return _receipt(revision, reason="invalid_expected_repository", bad=True)
     try:
-        with Path(archive_path).open("rb") as file:
+        with open_source() as file:
             h, total = sha256(), 0
             while chunk := file.read(256 * 1024):
                 total += len(chunk)

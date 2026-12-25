@@ -33,7 +33,7 @@ _MODULES=('fastapi/__init__.py','uvicorn/__main__.py','PIL/__init__.py','numpy/_
 _FRONTEND=('frontend/dist/app.js','frontend/dist/app.css')
 _DESKTOP_ENTRY={
  'verification-window':('Verify-LaunchKit.cmd','tools/repository_desktop.py','tools/desktop_repository_runner.py'),
- 'repository-cli':('tools/run_public_repository.py','tools/local_public_resume.py'),
+ 'repository-cli':('tools/run_public_repository.py','tools/local_public_resume.py','tools/isolated_runtime_handoff.py'),
  'private-verified-finish':('tools/private_evidence_finish.py','tools/evidence_check.py'),
 }
 _HOST_SOURCES=('backend/api.py','backend/github_trial.py','backend/github_snapshot_transfer.py','backend/github_reference.py',

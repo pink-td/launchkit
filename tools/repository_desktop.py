@@ -1,6 +1,7 @@
 """Desktop front door for the existing local, no-listener repository CLI."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -177,6 +178,8 @@ class RepositoryDesktop:
         actions.grid(row=8,column=0,columnspan=3,sticky="e",pady=(10,0))
         self.load=ttk.Button(actions,text="载入本机记录",command=self.load_receipt)
         self.load.pack(side="left",padx=(0,8))
+        self.prepare_handoff=ttk.Button(actions,text="生成源码交接单",command=self.show_runtime_handoff)
+        self.prepare_handoff.pack(side="left",padx=(0,8))
         self.resume=ttk.Button(actions,text="继续同一提交",command=self.resume_current,state="disabled")
         self.resume.pack(side="left",padx=(0,8))
         self.copy=ttk.Button(actions,text="复制结果",command=self.copy_result,state="disabled")
@@ -222,6 +225,44 @@ class RepositoryDesktop:
         self.branch.set("")
         self.finish(doc,already_checked=plan)
 
+    def show_runtime_handoff(self):
+        if self.running:return
+        from tools.isolated_runtime_handoff import Rejected,prepare_saved
+        base=ROOT/"workbench"/"diagnoses"
+        chosen=filedialog.askopenfilename(parent=self.window,initialdir=base,title="选择已有失败记录，不会重跑",
+                                          filetypes=(("本地诊断记录","diag-*.json"),))
+        if not chosen:return
+        p=Path(chosen)
+        if p.parent!=base or output_path(f"workbench/diagnoses/{p.name}","receipt")!=p:
+            self.status.set("只能选择当前副本保存的诊断记录。")
+            return
+        try: document=prepare_saved(p.stem)
+        except Rejected as exc:
+            message={
+                "runtime_handoff_requires_pinned_public_source":"这条记录没有核实过的固定公开源码，不能交接。",
+                "runtime_handoff_copy_source_missing_or_unsafe":"这个副本里没有可以核对的原压缩包。",
+                "runtime_handoff_no_nonstatic_candidate":"没发现可交给独立机器的启动线索。",
+                "runtime_handoff_prior_interaction_failure_not_runtime":"当时页面已打开，卡的是操作；换运行环境不能证明修好。",
+                "runtime_handoff_receipt_changed":"原记录正在变化，请等当前任务结束后再选。",
+            }.get(exc.code,"记录与固定源码未能对应，不能生成交接单。")
+            self.status.set(message)
+            return
+        popup=tk.Toplevel(self.window)
+        popup.title("固定源码交接单")
+        popup.geometry("700x480")
+        ttk.Label(popup,text="源码已核对，等待独立机器。没有启动应用或生成影片。",padding=12).pack(anchor="w")
+        display=tk.Text(popup,wrap="word",height=14)
+        body=json.dumps(document,ensure_ascii=False,indent=2)
+        display.insert("1.0",body)
+        display.configure(state="disabled")
+        display.pack(fill="both",expand=True,padx=12)
+        def copy():
+            popup.clipboard_clear()
+            popup.clipboard_append(body)
+            self.status.set("已复制固定源码交接单，尚未启动应用。")
+        ttk.Button(popup,text="复制交接单",command=copy).pack(anchor="e",padx=12,pady=10)
+        self.status.set("已核对源码，未启动应用。")
+
     def resume_current(self):
         plan=self.saved_plan
         if self.running or plan is None:return
@@ -238,6 +279,7 @@ class RepositoryDesktop:
         self.copy.configure(state="disabled")
         self.reveal.configure(state="disabled")
         self.load.configure(state="disabled")
+        self.prepare_handoff.configure(state="disabled")
         self.resume.configure(state="disabled")
         self.button.configure(state="disabled")
         self.input.configure(state="disabled")
@@ -365,7 +407,7 @@ class RepositoryDesktop:
             if kind=="final":self.finish(data)
             else:self.finish_error(data)
             self.running=False
-            for w in (self.button,self.input,self.branch_input,self.load):w.configure(state="normal")
+            for w in (self.button,self.input,self.branch_input,self.load,self.prepare_handoff):w.configure(state="normal")
         self.window.after(100,self.poll)
 
     def copy_result(self):

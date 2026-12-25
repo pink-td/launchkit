@@ -239,11 +239,23 @@ def main(argv=None):
     operation=parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("url",nargs="?",help="Canonical public GitHub repository or 40-digit commit link")
     operation.add_argument("--resume",metavar="DIAGNOSIS",help="Reopen an eligible local failure receipt at its exact public GitHub commit")
-    parser.add_argument("--expect-receipt-sha",help="Local receipt SHA-256 shown by the verification window")
+    operation.add_argument("--prepare-isolated-runtime",metavar="DIAGNOSIS",
+                           help="Print a verified public-source handoff; does not start any runner")
+    parser.add_argument("--expect-receipt-sha",help="Exact SHA-256 of the preserved local diagnosis receipt")
     parser.add_argument("--branch",default="",help="Optional exact branch on a repository root link")
     a=parser.parse_args(argv)
-    if a.resume and (a.branch or not TASK.fullmatch(a.resume) or not a.expect_receipt_sha or not DIGEST.fullmatch(a.expect_receipt_sha)) or not a.resume and a.expect_receipt_sha:
-        parser.error('resume requires an eligible diagnosis ID and receipt SHA, without a branch or URL')
+    saved=a.resume or a.prepare_isolated_runtime
+    if saved and (a.branch or not TASK.fullmatch(saved) or not a.expect_receipt_sha or not DIGEST.fullmatch(a.expect_receipt_sha)) or not saved and a.expect_receipt_sha:
+        parser.error('saved operations require a diagnosis ID and receipt SHA, without a branch or URL')
+    if a.prepare_isolated_runtime:
+        sys.path.insert(0,str(ROOT))
+        from tools.isolated_runtime_handoff import Rejected, prepare
+        try: handoff=prepare(a.prepare_isolated_runtime,a.expect_receipt_sha)
+        except Rejected as exc:
+            print(json.dumps({'status':'not-started','reason':exc.code}),file=sys.stderr,flush=True)
+            return 2
+        print(json.dumps(handoff,ensure_ascii=True),flush=True)
+        return 0  # descriptor exported; no execution, health check, or film
     previous=None
     def progress(doc):
         nonlocal previous

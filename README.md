@@ -151,6 +151,18 @@ python -B .\tools\evidence_check.py $taskId --revision $commit
 
 检查按固定提交、归档和任务串起五段：操作前、真实动作、阴性对照、独立复验、最终画面。每步核对一张已留存的独立复验图；复验次数引用原始记录，本命令不会重新启动浏览器。最终画面用本机副本的固定 FFmpeg 9.0.2 重新解码并核对原生结果区域。五段完备返回 0；归档、对照图或任一步缺失，或影片与任务不符，返回 2 并注明原因。仅检查当前副本内可用的材料，不访问网络、不启动工作台或重新生成影片。成片节奏、可读性、素材和发布授权在看片时另行核对。
 
+### 为独立运行环境准备固定源码
+
+在 `Verify-LaunchKit.cmd` 窗口选择「生成源码交接单」，打开已有的公开仓库失败记录，即可核对本机保留的提交、压缩包和依赖说明。也可以使用下列命令，两种方式都不联网、不启动程序、不改原记录：
+
+```powershell
+$id = 'diag-替换为本地失败记录编号'
+$sum = (Get-FileHash ".\workbench\diagnoses\$id.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+python -B -S tools\run_public_repository.py --prepare-isolated-runtime $id --expect-receipt-sha $sum
+```
+
+`waiting-for-verified-runner` 表示交接单已生成，等待独立运行环境。交接单不带本机路径、命令或密钥；不读取其他磁盘中的旧压缩包。用户的分支默认设置后续变动也不会改变这份提交。
+
 ## 本地配置与数据
 
 这条本机流程不需要模型 API Key。若保留 `dot-review.env`，可以只写注释，不填写密钥：
