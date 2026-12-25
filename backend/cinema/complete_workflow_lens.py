@@ -289,16 +289,18 @@ def _witnesses(row):
     items=row['singleNativeWitnesses']
     paired=None
     if row.get('resultKind')=="native-paired-table-compare":
-        from tools.native_paired_table_compare import DIGESTS,KIND,ROLES,SCOPE,VALUES
+        from tools.native_paired_table_compare import DIGESTS,NUMERIC_DIGESTS,KIND,ROLES,SCOPE,terminal_texts
         state=row.get("surface") or {}
         mode=state.get("mode")
-        if (state.get("kind")!=KIND or state.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
+        labels=terminal_texts(state)
+        digests=NUMERIC_DIGESTS if mode=="numeric-delta" else DIGESTS
+        if (not labels or state.get("kind")!=KIND or state.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
                 state.get("nativeExactDelta") is not True or state.get("negativeNoCommit") is not True or
-                state.get("independentReplays")!=2 or state.get("syntheticInputDigests")!=list(DIGESTS) or
+                state.get("independentReplays")!=2 or state.get("syntheticInputDigests")!=list(digests) or
                 not isinstance(state.get("witnesses"),list) or
                 [x.get("role") if isinstance(x,dict) else None for x in state["witnesses"]]!=list(ROLES[mode])):
             raise ValueError('unbound paired table terminal witnesses')
-        paired={x["role"]:(_safe_roi(x.get("roi")),x["role"] in VALUES,VALUES.get(x["role"],"")) for x in state["witnesses"]}
+        paired={x["role"]:(_safe_roi(x.get("roi")),x["role"] in labels,labels.get(x["role"],"")) for x in state["witnesses"]}
     if type(items) is not list or not (len(items)==len(paired) if paired is not None else 1<=len(items)<=3):
         raise ValueError('invalid native witness list')
     witnesses={}

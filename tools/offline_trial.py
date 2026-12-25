@@ -1097,9 +1097,9 @@ def check_saved_document(page,receipt):
 
 
 def paired_table_action(page,row,probe,*,control,checkpoint):
-    if probe!=paired_table.PROBE:
+    if probe not in paired_table.PROBES:
         raise Rejection("action","paired_table_probe_not_allowed")
-    try:return paired_table.perform(page,row,control=control,checkpoint=checkpoint)
+    try:return paired_table.perform(page,row,control=control,checkpoint=checkpoint,probe=probe)
     except paired_table.Rejected as e:raise Rejection("action",str(e)) from None
 
 
@@ -1279,7 +1279,8 @@ def plans(rows):
             saved.append([{"row":c,"op":saved_document.OP,"value":saved_document.PROBE}])
             continue
         if c.get("pairedTableKey"):
-            compared.append([{"row":c,"op":paired_table.OP,"value":paired_table.PROBE}])
+            choices=paired_table.PROBES if c.get("pairedTableMode")=="semantic" else (paired_table.PROBE,)
+            compared.extend([{"row":c,"op":paired_table.OP,"value":probe}] for probe in choices)
             continue
         if c.get("nestedArticleKey"):
             from tools.nested_article_action import OP,PROBE,allowed
@@ -1442,7 +1443,7 @@ def plans(rows):
         possibilities=[p for b in apply_buttons[:8] if (p:=bound_combination(plan+[{"row":b,"op":"click","value":""}]))]
         if len(possibilities)==1:scoped_samples.extend(possibilities)
     samples=authored_clean_samples[:1]+samples[:2]+scoped_samples
-    return (saved[:1]+compared[:1]+articles[:1]+svg_series[:1]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
+    return (saved[:1]+compared[:2]+articles[:1]+svg_series[:1]+keypad[:2]+typing[:1]+document_title[:1]+rich_heading[:1]+merge_grid[:4]+table_sort[:1]+table_import[:1]+data_clean[:1]+native_filter[:1]+shadow[:1]+text_metrics[:2]+live_text[:2]+live_number[:2]+palette[:2]+interval[:2]+pixel[:2]+dated[:2]+numbers[:2]+calendars+quizzes+sorted(rasters,key=lambda x:x[0]["value"]!="raster:import")[:2] + timers[:2] + boards[:1] + ink[:2] + (workspace_markups+markups)[:2] + paired_choice(rows,fill) + samples[:4] + commits[:2] + combos[:1] + clicks[:2] + selections[:1] + changes[:2] + fill[:2] + combos[1:3])[:10]
 
 
 def label_rows(plan):

@@ -283,18 +283,21 @@ def _named_view_sequence(actions):
 
 
 def _paired_table_witnesses(surface, action):
-    from tools.native_paired_table_compare import DIGESTS, KEY, ROLES, SCOPE, VALUES
+    from tools.native_paired_table_compare import DIGESTS,NUMERIC_DIGESTS,KEY,ROLES,SCOPE,terminal_texts
     mode=surface.get("mode")
     owner=surface.get("owner")
     key=surface.get("key")
     evidence=surface.get("witnesses")
     result=surface.get("resultROI")
-    if (surface.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
+    allowed=terminal_texts(surface)
+    digests=NUMERIC_DIGESTS if mode=="numeric-delta" else DIGESTS
+    if (not allowed or mode=="numeric-delta" and surface.get("sameStableComparisonRow") is not True or
+            surface.get("scope")!=SCOPE or not isinstance(mode,str) or mode not in ROLES or
             not isinstance(owner,str) or not KEY.fullmatch(owner) or not isinstance(key,str) or not KEY.fullmatch(key) or
             not isinstance(evidence,list) or len(evidence)!=len(ROLES[mode]) or
             surface.get("nativeExactDelta") is not True or surface.get("negativeNoCommit") is not True or
             type(surface.get("independentReplays")) is not int or surface["independentReplays"]!=2 or
-            surface.get("syntheticInputDigests")!=list(DIGESTS) or
+            surface.get("syntheticInputDigests")!=list(digests) or
             not _disjoint(result,action["nativeControlROI"])):
         return None
     terminal=[]
@@ -304,7 +307,7 @@ def _paired_table_witnesses(surface, action):
         box=fact.get("roi")
         if not _inside(result,box) or any(not _disjoint(box,q["roi"]) for q in terminal):
             return None
-        terminal.append(dict(role=expected,roi=list(box),literalText=expected in VALUES,value=VALUES.get(expected,"")))
+        terminal.append(dict(role=expected,roi=list(box),literalText=expected in allowed,value=allowed.get(expected,"")))
     return terminal
 
 
@@ -324,12 +327,16 @@ def _complete(surface, actions):
                 _inside(setup[1]["nativeControlROI"],surface.get("resultROI")) and
                 _disjoint(surface["resultROI"],action["nativeControlROI"]))
     if kind=="native-paired-table-compare":
-        from tools.native_paired_table_compare import INPUT_OP,KEY_OP,OP,PROBE,SETUP
-        from tools.paired_csv_inputs import KEY_NAME
+        from tools.native_paired_table_compare import INPUT_OP,KEY_OP,OP,PROBE,NUMERIC_PROBE,SETUP
+        numbers=surface.get("mode")=="numeric-delta"
         keys=surface.get("keySetupCount")
-        return (op==OP and probe==PROBE and type(keys) is int and 0<=keys<=2 and
+        choice=surface.get("setupProbes")
+        return (op==OP and probe==(NUMERIC_PROBE if numbers else PROBE) and
+                type(keys) is int and 0<=keys<=2 and isinstance(choice,list) and len(choice)==keys and
+                choice in ([],["Record"],["Record","Record"],["Value"],["Record","Value"]) and
+                (numbers or "Value" not in choice) and
                 [s["op"] for s in setup]==[INPUT_OP,INPUT_OP]+[KEY_OP]*keys and
-                [s.get("label") for s in setup[:2]]==list(SETUP) and used==["",""]+[KEY_NAME]*keys and
+                [s.get("label") for s in setup[:2]]==list(SETUP) and used==["",""]+choice and
                 _paired_table_witnesses(surface,action) is not None)
     if kind=="native-workspace-article":
         from tools.nested_article_action import OP,PROBE,PROTOCOL,WORKSPACE

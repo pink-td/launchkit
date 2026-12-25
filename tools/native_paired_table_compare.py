@@ -9,10 +9,12 @@ import json
 import time
 
 from tools.numeric_panel_transport import Rejected, _locator
-from tools import paired_csv_inputs as schema, paired_csv_result_view as grouped
+from tools import paired_csv_inputs as schema, paired_csv_result_view as grouped, paired_csv_numeric_result as numeric
 
 OP = "paired_table_compare"
 PROBE = "pair:compare"
+NUMERIC_PROBE = "pair:compare-value"
+PROBES = (PROBE,NUMERIC_PROBE)
 INPUT_OP = "paired_csv_input"
 KEY_OP = "paired_csv_key"
 KIND = "native-paired-table-compare"
@@ -22,13 +24,19 @@ PAIR = (
     ("reference-study.csv", b"Record,Value\nLattice 31,Amber Quartz\nStable 72,Satin Paper\n"),
     ("comparison-study.csv", b"Record,Value\nLattice 31,Indigo Cedar\nStable 72,Satin Paper\n"),
 )
+NUMERIC_PAIR = (
+    ("reference-study.csv", b"Record,Value\nLattice 31,18\nStable 72,12\n"),
+    ("comparison-study.csv", b"Record,Value\nLattice 31,47\nStable 72,12\n"),
+)
 DIGESTS = tuple(sha256(raw).hexdigest() for _, raw in PAIR)
+NUMERIC_DIGESTS = tuple(sha256(raw).hexdigest() for _, raw in NUMERIC_PAIR)
 TOKENS = ("Amber Quartz", "Indigo Cedar")
 RECORD = "Lattice 31"
 SETUP = ("Reference CSV", "Comparison CSV")
 ROLES = {"directional": ("original-value","status-removed","comparison-value","status-added"),
          "changed": ("original-value","comparison-value","status-changed"),
-         "field-arrow": ("record-key","field-label","original-value","change-direction","comparison-value")}
+         "field-arrow": ("record-key","field-label","original-value","change-direction","comparison-value"),
+         "numeric-delta": ("record-key","original-value","comparison-value","numeric-difference")}
 VALUES = {"original-value": TOKENS[0], "comparison-value": TOKENS[1],
           "record-key": RECORD, "field-label": "Value"}
 URL = re.compile(r"https://preview\.invalid/(?!/)[^?#\x00-\x20]{1,500}\Z")
@@ -266,39 +274,90 @@ def _grouped_state(page, *, aim):
                 stamp=page.evaluate("() => performance.timeOrigin"),boxes=positions)
 
 
-def _outcome(page, *, aim=False,grouped_path=False):
+def _native_texts(mode, supplied=None):
+    if mode!="numeric-delta":return VALUES
+    result=supplied
+    if (not isinstance(result,dict) or set(result)!=set(ROLES["numeric-delta"]) or result["record-key"]!=RECORD or
+            tuple(numeric._number(result[k]) for k in ROLES["numeric-delta"][1:])!=(18,47,29)):
+        return {}
+    return result
+
+
+def terminal_texts(surface):
+    if not isinstance(surface,dict):return {}
+    return _native_texts(surface.get("mode"),surface.get("nativeLabels"))
+
+
+def _numeric_state(page, *, aim):
+    source=numeric.observe(page)
+    if not source or not isinstance(source.get("tableIndex"),int) or not 0<=source["tableIndex"]<30:
+        return None
+    locator=page.locator("table").nth(source["tableIndex"])
+    role_cells={"record-key":"key","original-value":"before","comparison-value":"after","numeric-difference":"delta"}
+    cells=source["changed"]["cells"]
+    if any(len(cells[k]["boxes"])!=1 for k in role_cells.values()):return None
+    labels={r:cells[k]["text"] for r,k in role_cells.items()}
+    positions=[cells[role_cells[r]]["boxes"][0] for r in ROLES["numeric-delta"]]
+    if not _native_texts("numeric-delta",labels):return None
+    if not aim and not all(_box(b) for b in positions):return None
+    key=locator.evaluate(
+        """(e,boxes)=>{
+          if(boxes&&!boxes.every(([x,y,w,h])=>e.contains(document.elementFromPoint(x+w/2,y+h/2))))return null;
+          if(/^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(e.id||"")&&document.querySelectorAll('[id="'+CSS.escape(e.id)+'"]').length===1)return "id:"+e.id;
+          const p=[];
+          for(let n=e;n&&n!==document.body&&p.length<9;n=n.parentElement){
+            if(!n.parentElement)return null;
+            const i=Array.prototype.indexOf.call(n.parentElement.children,n);if(i<0||i>999)return null;
+            p.unshift(i);if(n.parentElement===document.body)return "dom:"+p.join("/");
+          }return null;
+        }""",None if aim else positions,timeout=900)
+    if not isinstance(key,str) or not KEY.fullmatch(key):return None
+    return dict(kind=KIND,key=key,mode="numeric-delta",stamp=page.evaluate("() => performance.timeOrigin"),boxes=positions,labels=labels)
+
+
+def _outcome(page, *, aim=False,grouped_path=False,probe=PROBE):
     if not isinstance(getattr(page,"url",None),str) or not URL.fullmatch(page.url):
         return None
-    d=page.evaluate(_RESULT, [[n for n,_ in PAIR],list(TOKENS),RECORD,aim])
-    if not d and grouped_path:d=_grouped_state(page,aim=aim)
+    if probe==NUMERIC_PROBE:
+        d=_numeric_state(page,aim=aim)
+    else:
+        d=page.evaluate(_RESULT, [[n for n,_ in PAIR],list(TOKENS),RECORD,aim])
+        if not d and grouped_path:d=_grouped_state(page,aim=aim)
     if aim:
         return d if isinstance(d,dict) and isinstance(d.get("key"),str) and KEY.fullmatch(d["key"]) else None
     return d if _valid(d) else None
 
 
 def observe(page):
-    return _outcome(page,grouped_path=getattr(page,"_studio_paired_mode",None)=="semantic")
+    return _outcome(page,grouped_path=getattr(page,"_studio_paired_mode",None)=="semantic",
+                    probe=getattr(page,"_studio_paired_probe",PROBE))
 
 
 def _valid(d):
     return (isinstance(d,dict) and d.get("kind")==KIND and isinstance(d.get("key"),str) and KEY.fullmatch(d["key"])
             and type(d.get("stamp")) in (int,float) and math.isfinite(d["stamp"]) and d["stamp"]>0
             and isinstance(d.get("mode"),str) and d["mode"] in ROLES and isinstance(d.get("boxes"),list)
-            and len(d["boxes"])==len(ROLES[d["mode"]]) and all(_box(q) for q in d["boxes"]))
+            and len(d["boxes"])==len(ROLES[d["mode"]]) and all(_box(q) for q in d["boxes"])
+            and bool(_native_texts(d["mode"],d.get("labels"))))
 
 
-def perform(page,row,*,control,checkpoint=None):
+def perform(page,row,*,control,checkpoint=None,probe=PROBE):
     from playwright.sync_api import Error
     start=candidate_rows(page)
     if (len(start)!=1 or type(control) is not bool or not isinstance(row,dict) or
         any(row.get(k)!=start[0][k] for k in ("i","id","tag","type","pairedTableKey","pairedTableMode"))):
         raise Rejected("paired_table_native_scope_unverified")
     mode=row["pairedTableMode"]
+    if probe not in PROBES or probe==NUMERIC_PROBE and mode!="semantic":
+        raise Rejected("paired_table_probe_not_allowed")
+    pair=NUMERIC_PAIR if probe==NUMERIC_PROBE else PAIR
+    digests=NUMERIC_DIGESTS if probe==NUMERIC_PROBE else DIGESTS
     base=_find_binding(page,mode)
     page._studio_paired_mode=mode
+    page._studio_paired_probe=probe
     url=page.url
     identity=_identity(base)
-    steps=[];key_steps=[];key_controls=[];result_reveal=None
+    steps=[];key_steps=[];key_controls=[];value_control=None;result_reveal=None
     seen=[]
     def request(r):
         if r.method!="GET" or r.resource_type in ("document","fetch","xhr","eventsource","websocket") or not r.url.startswith("https://preview.invalid/"):
@@ -311,18 +370,18 @@ def perform(page,row,*,control,checkpoint=None):
     def current(expect):
         d=_find_binding(page,mode)
         if (seen or page.url!=url or not d or d["stamp"]!=base["stamp"] or _identity(d)!=identity or
-            any(d["signature"][i][2:] != ([1,PAIR[i][0],len(PAIR[i][1])] if i<expect else [0,"",0]) for i in range(2))):
+            any(d["signature"][i][2:] != ([1,pair[i][0],len(pair[i][1])] if i<expect else [0,"",0]) for i in range(2))):
             raise Rejected("paired_table_inputs_or_document_changed")
         return d
     def unexpected_result():
-        if _outcome(page,aim=True,grouped_path=mode=="semantic"):return True
-        gated=grouped.inspect_result(page) if mode=="semantic" else None
+        if _outcome(page,aim=True,grouped_path=mode=="semantic",probe=probe):return True
+        gated=grouped.inspect_result(page) if mode=="semantic" and probe==PROBE else None
         return bool(gated and gated.get("reveal"))
 
     for event,handler in (("request",request),("popup",other),("download",other)):
         page.on(event,handler)
     try:
-        for i,(name,raw) in enumerate(PAIR):
+        for i,(name,raw) in enumerate(pair):
             d=current(i)
             if mode=="semantic" and not _box(d["boxes"][i]):
                 _locator(page,d["owners"][i]).scroll_into_view_if_needed(timeout=1100)
@@ -347,8 +406,9 @@ def perform(page,row,*,control,checkpoint=None):
                 d=current(2)
             if d["nativeBinding"].get("selection"):
                 receipt=schema.select_record_keys(page,d["nativeBinding"],
-                              expected_sizes=tuple(len(raw) for _,raw in PAIR),checkpoint=checkpoint)
-                key_steps=receipt["actions"];key_controls=receipt["controlKeys"]
+                              expected_sizes=tuple(len(raw) for _,raw in pair),checkpoint=checkpoint,
+                              value_column="Value" if probe==NUMERIC_PROBE else None)
+                key_steps=receipt["actions"];key_controls=receipt["controlKeys"];value_control=receipt["valueControl"]
                 steps.extend(key_steps);d=current(2)
             if d["enabled"] and not _box(d["buttonBox"]):
                 _locator(page,d["button"]).scroll_into_view_if_needed(timeout=1100)
@@ -370,7 +430,7 @@ def perform(page,row,*,control,checkpoint=None):
             current(2)
             if unexpected_result():
                 raise Rejected("paired_table_negative_already_has_delta")
-        elif mode=="semantic" and not _outcome(page,aim=True,grouped_path=True):
+        elif mode=="semantic" and probe==PROBE and not _outcome(page,aim=True,grouped_path=True,probe=probe):
             presented=grouped.inspect_result(page)
             reveal=presented.get("reveal") if isinstance(presented,dict) else None
             if reveal:
@@ -387,22 +447,22 @@ def perform(page,row,*,control,checkpoint=None):
                 page.wait_for_timeout(180)
                 original_doc()
                 result_reveal=dict(at=opened_at)
-        table=_outcome(page,aim=True,grouped_path=mode=="semantic")
-        if table and (table.get("mode")=="field-arrow" or not observe(page)):
+        table=_outcome(page,aim=True,grouped_path=mode=="semantic",probe=probe)
+        if table and (table.get("mode") in ("field-arrow","numeric-delta") or not observe(page)):
             # Frame the same proven table in every cold camera take. The
             # scroll changes only the viewpoint, not native data or markup.
             if table.get("stamp")!=d["stamp"]:
                 raise Rejected("paired_table_result_left_original_document")
             target_table=_locator(page,table["key"])
-            if table.get("mode")=="field-arrow":
+            if table.get("mode") in ("field-arrow","numeric-delta"):
                 target_table.evaluate("(el)=>el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})",timeout=1200)
             else:
                 target_table.scroll_into_view_if_needed(timeout=1200)
             page.wait_for_timeout(125)
             original_doc()
-        return dict(control=control,inputDigests=list(DIGESTS),owner=d["key"],stamp=d["stamp"],box=d["buttonBox"],
-                    at=at,steps=steps,probe=PROBE,inputMode=mode,keySetupCount=len(key_steps),keyControls=key_controls,
-                    resultReveal=result_reveal)
+        return dict(control=control,inputDigests=list(digests),owner=d["key"],stamp=d["stamp"],box=d["buttonBox"],
+                    at=at,steps=steps,probe=probe,inputMode=mode,keySetupCount=len(key_steps),keyControls=key_controls,
+                    setupProbes=[s["probe"] for s in key_steps],valueControl=value_control,resultReveal=result_reveal)
     except Error as err:
         raise Rejected("paired_table_native_action_failed") from err
     finally:
@@ -437,12 +497,14 @@ def _wire_sig(*value):
     return sha256(json.dumps(value,ensure_ascii=True,separators=(",",":")).encode("ascii")).hexdigest()
 
 
-def _after(owner,key,mode):
-    return _wire_sig(SCOPE,owner,DIGESTS,key,mode,RECORD,TOKENS)
+def _after(owner,key,mode,digests,labels=None):
+    return _wire_sig(SCOPE,owner,digests,key,mode,RECORD,labels if mode=="numeric-delta" else TOKENS)
 
 
 def shows(run,index,surface):
-    if index==0 or surface.get("scope")!=SCOPE or surface.get("syntheticInputDigests")!=list(DIGESTS):
+    measured=surface.get("mode")=="numeric-delta"
+    digests=NUMERIC_DIGESTS if measured else DIGESTS
+    if index==0 or surface.get("scope")!=SCOPE or surface.get("syntheticInputDigests")!=list(digests):
         return False
     receipt=run.get("pairedTableReceipt")
     groups=run.get("surfaces",[])
@@ -453,34 +515,44 @@ def shows(run,index,surface):
     observed=states[0]
     owner=surface.get("owner")
     return (receipt.get("owner")==owner and observed["stamp"]==receipt.get("stamp") and
-            _after(owner,observed["key"],observed["mode"])==surface.get("afterSig"))
+            _after(owner,observed["key"],observed["mode"],digests,observed.get("labels"))==surface.get("afterSig"))
 
 
 def verify(negative,one,two,plan):
     """Pair directions plus exact row and visible image witnesses; never a toast."""
     if not isinstance(plan,list) or len(plan)!=1 or not isinstance(plan[0],dict):return None,0
     step=plan[0]; row=step.get("row")
-    if step.get("op")!=OP or step.get("value")!=PROBE or not isinstance(row,dict) or not row.get("pairedTableKey"):
+    probe=step.get("value")
+    if step.get("op")!=OP or probe not in PROBES or not isinstance(row,dict) or not row.get("pairedTableKey"):
         return None,0
+    digests=NUMERIC_DIGESTS if probe==NUMERIC_PROBE else DIGESTS
     trials=(negative,one,two)
     if not all(isinstance(x,dict) for x in trials):return None,0
     action=[x.get("pairedTableReceipt") for x in trials]
     owner=row["pairedTableKey"]
     if (not isinstance(owner,str) or not KEY.fullmatch(owner) or
-            any(not isinstance(r,dict) or r.get("owner")!=owner or r.get("probe")!=PROBE or
-                r.get("inputDigests")!=list(DIGESTS) or r.get("control") is not (i==0) or
+            any(not isinstance(r,dict) or r.get("owner")!=owner or r.get("probe")!=probe or
+                r.get("inputDigests")!=list(digests) or r.get("control") is not (i==0) or
                 r.get("inputMode")!=row.get("pairedTableMode") or type(r.get("keySetupCount")) is not int or
                 not 0<=r["keySetupCount"]<=2 or not isinstance(r.get("keyControls"),list) or len(r["keyControls"])>2 or
-                r["keySetupCount"]>len(r["keyControls"]) or not all(isinstance(x,str) and KEY.fullmatch(x) for x in r["keyControls"]) or
+                not all(isinstance(x,str) and KEY.fullmatch(x) for x in r["keyControls"]) or
+                (r.get("valueControl") is not None and
+                 (probe!=NUMERIC_PROBE or not isinstance(r["valueControl"],str) or not KEY.fullmatch(r["valueControl"]))) or
+                not isinstance(r.get("setupProbes"),list) or len(r["setupProbes"])!=r["keySetupCount"] or
+                (r["setupProbes"] not in ([],["Record"],["Record","Record"],["Value"],["Record","Value"])) or
+                (("Value" in r["setupProbes"])!=(r.get("valueControl") is not None)) or
+                r["keySetupCount"]>len(r["keyControls"])+int(r.get("valueControl") is not None) or
                 type(r.get("stamp")) not in (int,float) or not math.isfinite(r["stamp"]) or r["stamp"]<=0
                 for i,r in enumerate(action)) or len({r["stamp"] for r in action})!=3):
         return None,0
-    if any((r["keySetupCount"],r["keyControls"])!=(action[0]["keySetupCount"],action[0]["keyControls"]) for r in action[1:]):
+    if any(any(r[k]!=action[0][k] for k in ("keySetupCount","keyControls","setupProbes","valueControl")) for r in action[1:]):
         return None,0
     phases=[_phase(x.get("surfaces")) for x in trials]
     if phases[0]!=[None,None] or not all(x and all(_valid(z) for z in x) for x in phases[1:]):return None,0
     marks=[y for x in phases[1:] for y in x]; first=marks[0]
-    if (any(m["key"]!=first["key"] or m["mode"]!=first["mode"] or not _near(m["boxes"],first["boxes"]) for m in marks)
+    if ((first["mode"]=="numeric-delta")!=(probe==NUMERIC_PROBE) or
+         any(m["key"]!=first["key"] or m["mode"]!=first["mode"] or m.get("labels")!=first.get("labels") or
+             not _near(m["boxes"],first["boxes"]) for m in marks)
         or any(any(z["stamp"]!=r["stamp"] for z in group) for r,group in zip(action[1:],phases[1:]))):
         return None,0
     try:
@@ -513,14 +585,19 @@ def verify(negative,one,two,plan):
     x=min(b[0] for b in first["boxes"]);y=min(b[1] for b in first["boxes"])
     w=max(b[0]+b[2] for b in first["boxes"])-x;h=max(b[1]+b[3] for b in first["boxes"])-y
     roi=[(x+w/2)/1600,(y+h/2)/1000,w/1600,h/1000]
-    label="Amber Quartz removed; Indigo Cedar added" if first["mode"]=="directional" else "Amber Quartz changed to Indigo Cedar"
+    if first["mode"]=="numeric-delta":
+        texts=first["labels"]
+        label="Value: "+texts["original-value"]+" to "+texts["comparison-value"]+" (change "+texts["numeric-difference"]+")"
+    else:
+        label="Amber Quartz removed; Indigo Cedar added" if first["mode"]=="directional" else "Amber Quartz changed to Indigo Cedar"
     positions=ROLES[first["mode"]]
     witnesses=[dict(role=k,roi=[(a+c/2)/1600,(b+d/2)/1000,c/1600,d/1000]) for k,(a,b,c,d) in zip(positions,first["boxes"])]
-    before=_wire_sig(SCOPE,owner,DIGESTS,"no-visible-pair-delta")
-    after=_after(owner,first["key"],first["mode"])
+    before=_wire_sig(SCOPE,owner,digests,"no-visible-pair-delta")
+    after=_after(owner,first["key"],first["mode"],digests,first.get("labels"))
     surface=dict(kind=KIND,scope=SCOPE,key=first["key"],owner=row["pairedTableKey"],mode=first["mode"],
                  beforeSig=before,afterSig=after,nativeExactDelta=True,witnesses=witnesses,
-                 independentReplays=2,negativeNoCommit=True,value=label,resultROI=roi,syntheticInputDigests=list(DIGESTS),
-                  keySetupCount=action[0]["keySetupCount"])
+                 independentReplays=2,negativeNoCommit=True,value=label,resultROI=roi,syntheticInputDigests=list(digests),
+                  keySetupCount=action[0]["keySetupCount"],setupProbes=action[0]["setupProbes"],
+                  **({"nativeLabels":first["labels"],"sameStableComparisonRow":True} if probe==NUMERIC_PROBE else {}))
     return dict(matched=[label],visibleResult=label,region=roi,resultROI=roi,pixels=pixels,
                 resultIsLiteralText=False,surface=surface),pixels

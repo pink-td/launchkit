@@ -281,7 +281,7 @@ def restore_step(page, spec):
         allowed=(probe==saved_document.PROBE and row["i"]==saved_document.SLOT and
                  bool(spec.get("savedDocumentKey")) and spec["savedDocumentKey"]==row.get("savedDocumentKey"))
     elif op==paired_table.OP:
-        allowed=(probe==paired_table.PROBE and row["i"]==paired_table.SLOT and
+        allowed=(probe in paired_table.PROBES and row["i"]==paired_table.SLOT and
                  bool(spec.get("pairedTableKey")) and spec["pairedTableKey"]==row.get("pairedTableKey"))
     elif op=="nested_article":
         from tools.nested_article_action import allowed as article_allowed
@@ -634,7 +634,7 @@ def one_group(page, specs, negative=False, need_frames=True):
                 act=paired_table_receipt["at"]
                 for point in paired_table_receipt["steps"][:-1]:
                     x,y,w,h=point["box"]
-                    is_key=point["phase"]=="key"
+                    is_key=point["phase"] in ("key","value")
                     actions.append({"op":paired_table.KEY_OP if is_key else paired_table.INPUT_OP,
                                     "label":point["label"],"probe":point["probe"] if is_key else "",
                                     "at":point["at"],"setupOnly":True,

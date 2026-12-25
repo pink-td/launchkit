@@ -99,7 +99,23 @@ OBSERVE = r"""() => {
  }
  if(selects.length&&(!selects[0]||!selects[1]||ticks))return null;
  const selection=selects.length?{mode:'select',owner:key(scope),controls:selects}:ticks;
- return {scope:key(scope),files:pair,selection,button:{key:key(button),enabled:!button.disabled&&visible,visible,box:[r.x,r.y,r.width,r.height]},stamp:performance.timeOrigin};
+ // An explicit compare-values group may require a distinct non-key column.
+ // Its label and the checkbox's own accessible name both have to agree.
+ const valueHeads=[...scope.querySelectorAll('label,legend,[role=heading]')].filter(e=>shown(e)&&!e.control&&
+       /^(?:value columns? to compare|columns? to compare|compare value columns?)$/i.test(nname(e)));
+ let valueChoice=null;
+ if(valueHeads.length===1){
+   const h=valueHeads[0], group=h.tagName==='LEGEND'?h.parentElement:h.nextElementSibling;
+   if(group&&shown(group)&&key(group)&&scope.contains(group)){
+     const all=[...group.querySelectorAll('input[type=checkbox]')].filter(e=>shown(e)&&!e.form);
+     const names=all.map(e=>[e,[...e.labels].filter(shown).map(nname)]);
+     const matched=names.filter(([,x])=>x.length===1&&x[0]==='Value');
+     const target=matched.length===1?matched[0][0]:null;
+     if(target&&key(target)&&names.every(([e,n])=>n.length===1&&(e===target||!e.checked)))
+       valueChoice={owner:key(group),key:key(target),box:shown(target),selected:target.checked};
+   }
+ }
+ return {scope:key(scope),files:pair,selection,valueChoice,button:{key:key(button),enabled:!button.disabled&&visible,visible,box:[r.x,r.y,r.width,r.height]},stamp:performance.timeOrigin};
 }"""
 
 def discover(page):
@@ -111,8 +127,9 @@ def _identity(state):
     return (state["scope"],state["stamp"],state["button"]["key"],
             tuple((f["file"],f["owner"],f["accept"]) for f in state["files"]))
 
-def select_record_keys(page, binding, *, expected_sizes, checkpoint=None):
-    """After guarded delivery of the owned in-memory fixtures; never clicks Compare."""
+def select_record_keys(page, binding, *, expected_sizes, checkpoint=None,value_column=None):
+    """Prove the common fixture key and its optional, explicit compared field."""
+    if value_column not in (None,"Value"):raise Rejected("paired_csv_value_not_owned")
     start=monotonic()
     url=page.url
     initial=discover(page)
@@ -152,10 +169,35 @@ def select_record_keys(page, binding, *, expected_sizes, checkpoint=None):
         actions.append(dict(phase="key",at=at,box=box,label="Select matching column",probe=KEY_NAME))
         if checkpoint is not None:checkpoint()
     final=still()
+    value_control=None
+    if not final["button"]["enabled"] and value_column=="Value":
+        choice=final.get("valueChoice")
+        if not isinstance(choice,dict) or choice.get("selected") is not False or len(actions)>=2:
+            raise Rejected("paired_csv_value_choice_unverified")
+        loc=_locator(page,choice["key"])
+        loc.scroll_into_view_if_needed(timeout=1100)
+        active=still().get("valueChoice")
+        if (not isinstance(active,dict) or active.get("selected") is not False or
+                any(active.get(k)!=choice.get(k) for k in ("key","owner"))):
+            raise Rejected("paired_csv_value_choice_changed")
+        box=active["box"]
+        if (not isinstance(box,list) or len(box)!=4 or min(box)<0 or box[2]<5 or box[3]<5 or
+                box[0]+box[2]>1600.5 or box[1]+box[3]>1000.5):
+            raise Rejected("paired_csv_value_control_not_visible")
+        at=monotonic()
+        loc.check(timeout=1350)
+        final=still()
+        picked=final.get("valueChoice")
+        if (not isinstance(picked,dict) or picked.get("selected") is not True or
+                any(picked.get(k)!=choice.get(k) for k in ("key","owner"))):
+            raise Rejected("paired_csv_value_choice_did_not_commit")
+        value_control=choice["key"]
+        actions.append(dict(phase="value",at=at,box=box,label="Choose the column to compare",probe="Value"))
+        if checkpoint is not None:checkpoint()
     if not final["button"]["enabled"] or not all(c["selected"] for c in final["selection"]["controls"]):
         raise Rejected("paired_csv_compare_not_unlocked")
     return {"mode":selection["mode"],"recordKey":KEY_NAME,"selected":True,
             "unlocked":not initial["button"]["enabled"],"elapsedMs":round((monotonic()-start)*1000,1),
             "actions":actions,"controlKeys":[c["key"] for c in final["selection"]["controls"]],
-            "keyBoxes":[c["box"] for c in final["selection"]["controls"]],"buttonBox":final["button"]["box"],
-            "binding":final}
+            "valueControl":value_control,"keyBoxes":[c["box"] for c in final["selection"]["controls"]],
+            "buttonBox":final["button"]["box"],"binding":final}
