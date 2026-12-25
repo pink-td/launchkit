@@ -10,13 +10,13 @@ import zipfile
 
 from backend import evidence_reel as evidence
 from backend.core import DATA
+from backend.github_reference import valid_repo_slug
 from tools import job_storage
 
 ID=re.compile(r"diag-[0-9a-f]{18}")
 HEX=re.compile(r"[0-9a-f]{16}")
 REV=re.compile(r"[0-9a-f]{40}")
 DIGEST=re.compile(r"[0-9a-f]{64}")
-REPO=re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 MAX_ZIP=12*1024**2
 MAX_PAGES=8
 MAX_OPTIONS=4
@@ -59,7 +59,7 @@ def _source(did):
     if not isinstance(doc,dict) or doc.get("id")!=did or doc.get("status") not in ("failed","partial") or doc.get("sourceClass")!="public-github":
         raise Unavailable("no_failed_pinned_public_job")
     repo,rev,sha=(doc.get(k) for k in ("repo","revision","archiveSha256"))
-    if not (_matches(REPO,repo) and ".." not in repo and _matches(REV,rev) and _matches(DIGEST,sha)
+    if not (valid_repo_slug(repo) and _matches(REV,rev) and _matches(DIGEST,sha)
             and doc.get("officialSource")=="https://codeload.github.com/"+repo+"/zip/"+rev):
         raise Unavailable("invalid_pinned_source_identity")
     name=doc.get("archiveName") or sha+".zip"

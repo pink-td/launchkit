@@ -10,12 +10,13 @@ import unicodedata
 from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZIP_STORED
 
+from backend.github_reference import valid_repo_slug
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _ARCHIVE_CAP = 12 * 1024 * 1024
 _ENTRY_CAP = 20_000
 _MEMBER_CAP = 280_000
-_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 _REV = re.compile(r"[0-9a-f]{40}")
 _HASH = re.compile(r"[0-9a-f]{64}")
 _DID = re.compile(r"diag-[0-9a-f]{18}")
@@ -69,7 +70,7 @@ def _source(doc):
                     any(item.get(field) for field in ("filmSha256", "posterSha256", "nativeCandidate"))):
                 return None
     repo, revision, did = (doc.get(k) for k in ("repo", "revision", "id"))
-    if (not _matches(_REPO, repo) or repo.endswith((".", ".git")) or ".." in repo or
+    if (not valid_repo_slug(repo) or repo.endswith(".git") or
             not _matches(_REV, revision) or not _matches(_DID, did) or
             not isinstance(doc.get("stage"), str) or doc["stage"] not in _STAGES or
             not _matches(_REASON, doc.get("reason"))):

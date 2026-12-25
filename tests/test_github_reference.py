@@ -47,6 +47,20 @@ class Sources(TestCase):
             self.assertFalse(network.calls)
         self.assertEqual(G.parse_input(WEB), (REPO, None))
 
+    def test_github_repository_leading_punctuation_uses_the_same_exact_source(self):
+        from backend.github_snapshot_transfer import exact_url,Refused
+        for name in ("-first-project","_workspace",".github","plain-okay"):
+            with self.subTest(name=name):
+                source="owner/"+name
+                url="https://github.com/"+source
+                self.assertEqual(R.parse(url),R.Selection(source))
+                self.assertEqual(R.parse(url+"/commit/"+SHA).revision,SHA)
+                self.assertEqual(exact_url("https://codeload.github.com/"+source+"/zip/"+SHA),(name,SHA))
+        for slug in ("owner/..","owner/.","owner/trailing.","owner/a..b","owner/a%2Fb","owner/a:b","-owner/name","owner/extra/dir"):
+            with self.subTest(slug=slug):
+                with self.assertRaises(R.Refused):R.parse("https://github.com/"+slug)
+                with self.assertRaises(Refused):exact_url("https://codeload.github.com/"+slug+"/zip/"+SHA)
+
     def test_bad_syntax_does_not_enter_metadata_lookup(self):
         for url, name in [(WEB + "/tree/" + SHA + "/src", ""), (WEB + "/tree/feature%2Fr1", ""),
                           (WEB + "/commit/main", ""), (WEB + "/tree/main", "other"),

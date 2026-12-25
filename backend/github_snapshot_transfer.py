@@ -18,11 +18,13 @@ import time
 from urllib import error, request
 import zipfile
 
+from backend.github_reference import OWNER,REPO,valid_repo_name
+
 MAX_ZIP = 12 * 1024 * 1024
 TOTAL_SECONDS = 42
 BACKOFF = .65
 CHUNK = 65536
-URL = re.compile(r"https://codeload\.github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9][A-Za-z0-9._-]{0,99})/zip/([0-9a-f]{40})\Z")
+URL = re.compile(rf"https://codeload\.github\.com/({OWNER.pattern})/({REPO.pattern})/zip/([0-9a-f]{{40}})\Z")
 PART = re.compile(r"incoming-[0-9a-f]{24}\.part\Z")
 
 
@@ -41,7 +43,7 @@ class NoRedirect(request.HTTPRedirectHandler):
 
 def exact_url(url):
     match = URL.fullmatch(url) if isinstance(url, str) else None
-    if not match or match[2].endswith('.') or '..' in match[2]:
+    if not match or not valid_repo_name(match[2]):
         raise Refused("unexpected_download_host_or_revision")
     return match[2], match[3]
 

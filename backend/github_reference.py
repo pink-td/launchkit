@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 OWNER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
-REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+REPO = re.compile(r"[A-Za-z0-9._-]{1,100}")
 BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
 ROOT = "https://api.github.com/repos/"
 
@@ -26,6 +26,20 @@ class Selection:
     branch: str | None = None
     kind: str = "default"
     reference_transport: str | None = None
+
+
+def valid_repo_name(value):
+    # GitHub allows ASCII letters/digits and -_. anywhere in a repository
+    # name. Keep the URL canonical: no dot segments or ambiguous dot suffix.
+    return (isinstance(value,str) and bool(REPO.fullmatch(value)) and
+            not value.endswith(".") and ".." not in value)
+
+
+def valid_repo_slug(value):
+    if not isinstance(value,str):
+        return False
+    owner,slash,name=value.partition("/")
+    return slash=="/" and bool(OWNER.fullmatch(owner)) and valid_repo_name(name)
 
 
 def valid_branch(value):
@@ -50,8 +64,7 @@ def parse(raw, branch=""):
     if s.endswith("/"):
         s = s[:-1]
     path = s.split("/")
-    if (len(path) < 2 or not OWNER.fullmatch(path[0]) or not REPO.fullmatch(path[1]) or
-            path[1].endswith(".") or ".." in path[1]):
+    if len(path) < 2 or not valid_repo_slug("/".join(path[:2])):
         raise Refused("invalid_repository_name")
     repo = "/".join(path[:2])
     if not isinstance(branch, str) or len(branch) > 120 or any(ord(c) < 32 for c in branch):
