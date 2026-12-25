@@ -39,23 +39,38 @@ def pin_selection(choice):
         left=deadline-time.monotonic()
         if left<=.05:raise TimeoutError('official_git_refs_deadline')
         return endpoint(url,timeout=min(10,left))
-    def fallback():
-        from backend.git_ref_transport import probe
-        return probe(choice,deadline)
+
+    def rest():
+        return refs.resolve(choice,acquire)
+
     try:
-        try:return refs.resolve(choice,acquire)
+        if choice.kind not in ('default','branch'):
+            return rest()  # Full commits need no request; tree links keep ambiguity checks.
+        from backend.git_ref_transport import probe,probe_scoped,ScopedUnavailable
+
+        def official(query):
+            try:return query(choice,deadline)
+            except error.HTTPError as exc:
+                if exc.code not in (401,404):raise
+                exc.close()
+                raise GateError('pin','public_repository_not_found_or_private') from None
+
+        try:
+            return official(probe_scoped)
+        except ScopedUnavailable:
+            return official(probe)
         except error.HTTPError as exc:
-            if exc.code not in (500,502,503,504) or choice.kind not in ('default','branch'):raise
+            if exc.code not in (405,500,501,502,503,504):raise
             exc.close()
-            return fallback()
+            return official(probe)
         except (error.URLError,TimeoutError) as exc:
-            if choice.kind not in ('default','branch'):raise
             if isinstance(exc,error.URLError):
                 import socket,ssl
                 why=exc.reason
                 if isinstance(why,ssl.SSLError) or not isinstance(why,(TimeoutError,ConnectionError,socket.gaierror)):raise
-            return fallback()
-    except refs.Refused as exc:raise GateError('pin',str(exc)) from None
+            return official(probe)
+    except refs.Refused as exc:
+        raise GateError('pin',str(exc)) from None
 
 def download(repo,rev,*,acquisition=None):
     audit=acquisition if acquisition is not None else {}
@@ -247,7 +262,7 @@ def diagnose(url,id,announce,prior=None,selected_entry=None,author_release=False
             if prior.get('sourceRefKind') in ('default','branch','tree-branch','commit'):
                 doc['sourceRefKind']=prior['sourceRefKind']
             else:doc['sourceRefKind']='commit'
-            if prior.get('pinTransport') in ('github-rest-api','github-anonymous-git-ref'):doc['pinTransport']=prior['pinTransport']
+            if prior.get('pinTransport') in ('github-rest-api','github-anonymous-git-ref','github-anonymous-git-ref-v2'):doc['pinTransport']=prior['pinTransport']
             for key in ('sourceBranch','requestedBranch'):
                 if refs.valid_branch(prior.get(key)):doc[key]=prior[key]
         update(stage)
