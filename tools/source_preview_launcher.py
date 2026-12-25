@@ -26,8 +26,9 @@ def scene(*,check_only):
     if len(choices)!=1:raise ValueError("Expected one approved local encoder")
     ffmpeg=dependency_path(ROOT,".runtime","imageio_ffmpeg","binaries",choices[0].name)
     ffprobe=dependency_path(ROOT,"node_modules","@remotion","compositor-win32-x64-msvc","ffprobe.exe")
-    from tools.pinned_node_runtime import select
-    if select(ROOT) is None:raise ValueError("Checked local parser unavailable")
+    from tools.pinned_node_runtime import LEGACY_POSIX, select
+    # The only fallback is the same already-pinned installed Node used by the review copy.
+    if select(ROOT,legacy=Path(LEGACY_POSIX)) is None:raise ValueError("Checked local parser unavailable")
     temp=process_temp(create=not check_only)
     return source,runtime,temp,ffmpeg,ffprobe
 

@@ -140,7 +140,6 @@ def select(root, *, legacy=None):
     from tools.source_preview_dependencies import profile as source_profile
     source=source_profile(root)
     root=_anchor(source.workspace if source is not None else root)
-    if source is not None:legacy=None
     if legacy is not None and not _legacy(legacy):
         _fail('pinned_node_legacy_not_approved')
     try:
