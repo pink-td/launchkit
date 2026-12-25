@@ -59,7 +59,7 @@ class VuePlanner(unittest.TestCase):
             SRC.replace("<h2>","<h2 href='https://else.invalid'>"),
             SRC.replace("<h2>","<h2><script>window.foo=1</script>"),
             SRC.replace("</h2>","</h3>"),
-            SRC.replace("<body>","<body><base href='https://else.invalid'>"), 
+            SRC.replace("<body>","<body><base href='https://else.invalid'>"),
             SRC.replace("<body>","<body><meta http-equiv='Refresh ' content='0; url=https://else.invalid'>"),
             SRC.replace("<body>","<body onload='test()'>"),
             SRC.replace("<h2>{{title}}</h2>","<p><div>{{title}}</div></p>"),
