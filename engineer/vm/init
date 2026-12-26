@@ -1,0 +1,30 @@
+#!/bin/sh
+mount -o remount,rw /
+mount -t tmpfs tmpfs /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+modprobe virtio_net
+modprobe virtio_rng
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+mkdir -p /run/postgresql /dev/shm
+chown postgres /run/postgresql
+chmod 1777 /tmp /dev/shm
+exec /usr/bin/tini -- /usr/bin/python3 -u -c 'import socket,struct
+s=socket.socket()
+s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+s.bind(("0.0.0.0",8745))
+s.listen()
+while True:
+ c,_=s.accept()
+ f=c.makefile("rb")
+ head=f.read(4)
+ if len(head)==4:
+  n=struct.unpack(">I",head)[0]
+  src=f.read(n)
+  if len(src)==n and n:
+   exec(compile(src,"guest.py","exec"))
+   break
+ c.close()'
