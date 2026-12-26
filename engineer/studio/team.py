@@ -37,7 +37,7 @@ class Team:
  async def llm(self,who,messages,tools=None,cap=1700):
     endpoint,key,model=settings()
     for t in range(3):
-        if self.calls>=72:raise RuntimeError('model budget')
+        if self.calls>=160:raise RuntimeError('model budget')
         self.calls+=1
         try:
             r=await self.client.post(endpoint,headers={'Authorization':'Bearer '+key},json=dict(model=model,thinking={'type':'disabled'},messages=messages,max_tokens=cap,temperature=.36,**({'tools':tools} if tools else {})))

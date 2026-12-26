@@ -93,7 +93,14 @@ def publish(run='finalcut',alternate=None):
         flat=max((len(s) for s in ''.join('0' if x<.16 else '1' for x in diff).split('1')),default=0)
         ffmpeg('-i',src,'-vf',f'fps={12/D},scale=320:180,tile=3x4','-frames:v',1,'-q:v','2',dest.with_suffix('.proof.jpg'))
         test.write_text(J(dict(**report,frames=len(a),audio_seconds=len(x)/16000,rms=float(np.std(x)),longest_low_motion=round(flat/30,2),nearly_blank=int((a.std(axis=(1,2))<3).sum()))),'utf8')
-    rows.append(dict(repo=repo,name=name,poster=poster.name,duration=round(D,1),**load(test)))
+    work=load(d/'work.json') or []
+    shots=load(d/'timeline.json').get('shots',[])
+    records=load(d/'retakes.json')
+    changed=records.get('applied',[])
+    details=dict(delegations=sum(w['src']!='runtime' and w['src']!=w['dst'] and w['kind'] in ('request','revise') for w in work),
+       replies=sum(w['kind']=='reply' and w['src']!=w['dst'] for w in work),applied=[k+1 for k in changed],
+       captureCount=len(load(d/'materials.json').get('frames',[])))
+    rows.append(dict(repo=repo,name=name,poster=poster.name,duration=round(D,1),**details,**load(test)))
     print(repo,round(D,1),rows[-1]['longest_low_motion'],rows[-1]['nearly_blank'],flush=True)
  template=Path(__file__).with_name('screen.html').read_text('utf8')
  (out/'index.html').write_text(template.replace('/*FILMS*/[]',J(rows).replace('<',r'\u003c')),'utf8')

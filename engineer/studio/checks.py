@@ -42,4 +42,53 @@ class Checks(unittest.TestCase):
     self.assertTrue(quality([[.1,0,i] for i in range(16)],self.plan(16))[0])
     self.assertFalse(quality([[1,15,i] for i in range(16)],self.plan(16))[0])
 
+class BoardTests(unittest.IsolatedAsyncioTestCase):
+ def setUp(self):
+    from board import Board
+    import sqlite3
+    from types import SimpleNamespace
+    self.logs=[]
+    self.db=sqlite3.connect(':memory:')
+    self.t=SimpleNamespace(db=self.db,emit=lambda *x:self.logs.append(x))
+    self.cap=SimpleNamespace(job=SimpleNamespace(data={'frames':[], 'tools':[]}))
+    self.b=Board(self.t,self.cap)
+ def tearDown(self):self.db.close()
+ async def test_reentry(self):
+    from board import Board
+    self.b.post('runtime','director','request','start')
+    self.db.execute("update work set status='running'")
+    b=Board(self.t,self.cap)
+    calls=[]
+    async def ask(w,*args,**kw):
+        calls.append(w)
+        return json.dumps(dict(result='ok',orders=[dict(to='motion',kind='revise',goal='shot 4')] if len(calls)==1 else []))
+    self.t.ask=ask
+    await b.drain()
+    self.assertEqual(calls,['director','motion','director'])
+    self.assertFalse(b.post('runtime','director','request','start'))
+    self.assertFalse(b.post('motion','motion','request','again'))
+ async def test_infinite_bounce(self):
+    async def ask(w,*args,**kw):
+        to='motion' if w=='director' else 'director'
+        return json.dumps(dict(result='ok',orders=[dict(to=to,kind='request',goal=str(i)+str(len(args[0]))) for i in range(3)]))
+    self.t.ask=ask
+    self.b.post('runtime','director','request','start')
+    await asyncio.wait_for(self.b.drain(),2)
+    self.assertLessEqual(self.db.execute('select count(*) from work').fetchone()[0],32)
+    self.assertEqual(self.db.execute("select count(*) from work where status!='done'").fetchone()[0],0)
+ def test_reserved_capacity(self):
+    for i in range(16):self.assertTrue(self.b.post('runtime','review','request',str(i)))
+    self.assertFalse(self.b.post('runtime','review','request','more'))
+    self.assertTrue(self.b.post('review','director','reply','delivered',1,5))
+    self.b.phase='design'
+    self.assertTrue(self.b.post('director','builder','revise','new angle'))
+ def test_assets(self):
+    self.cap.job.data['frames']=[dict(visible=v,hash=h) for v,h in [(False,'a'),(True,'b'),(True,'b'),(True,'c')]]
+    self.assertEqual(self.b.assets(),[1,3])
+ def test_splice(self):
+    from pickup import splice
+    js=splice('function shot(){}',{4:'function retake(){}'})
+    self.assertIn('case 4:',js)
+    self.assertNotIn('case 3:',js)
+    self.assertIn('default:return originalShot',js)
 if __name__=='__main__':unittest.main()
