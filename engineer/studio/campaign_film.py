@@ -14,9 +14,9 @@ box(x,y,w,h,r,fill,stroke,lineWidth=1) 圆角矩形，fill=null只描边；
 txt(text,x,y,size,color,weight=600,align='left',maxWidth=1200) 文字的y为垂直中心。用中文短句；
 line(x,y,x2,y2,color,width=2), dot(x,y,r,color), pointer(x,y,press=0) 立体鼠标指针press为0-1；
 mix(a,b,p)线性插值，ease(start,end,t)平滑step，out(start,end,t)快速缓停step，两个step均钳制0-1；
-glass(x,y,w,h,r,color)带高光边和阴影的实体底板；
+使用原生路径构图，不默认添加高光底板或外窗；
 light(x,y,r,color)径向光晕；bg(t,color1,color2,color3)动态有机光场；颜色用#rrggbb。
-其他一切自己用原生ctx绘制，禁用外部依赖、网络、DOM、随机、时钟、emoji、图片和文字代替图标。几何图形用路径与渐变精绘；不要语法解释、Markdown或任何示例调用。"""
+其他一切自己用原生ctx绘制，禁用外部依赖、网络、DOM、随机、时钟、emoji、用文字代替图标、加载外部图片。允许且要求使用提供的stills实拍素材。几何图形用路径与渐变精绘；不要语法解释、Markdown或任何示例调用。"""
 async def film(repo,run):
  url='https://github.com/'+safe(repo)
  z=await asyncio.to_thread(source,repo)

@@ -1,17 +1,18 @@
-# LaunchKit 全片实验
+# LaunchKit Studio 本地制作
 
-本机安装位置为 LAUNCHKIT-Studio/main/engineer/studio，使用外层 .runtime、.env 和现有 Docker/KVM 运行器。需要 numpy、imageio-ffmpeg 和 engineer 的 Python 依赖。宿主运行调度与媒体编码，模型生成的产品代码仅交给独立无外网虚拟机渲染。不要直接打开模型生成的 HTML 文件。
+从 main/engineer/studio 打开 PowerShell。使用外层 .runtime、.env 的 DeepSeek 配置、父目录的仓库缓存与 Docker/KVM。需要 Python、numpy、imageio-ffmpeg、Pillow、httpx。Node 可用于语法检查。只提交公开仓库，源码片段会发送至已配置的模型。模型及仓库脚本只应在虚拟机内运行，勿直接打开中间 HTML。
 
-在此目录的 PowerShell 运行 `.\Films.cmd https://github.com/owner/project --run experiment1`。每次新版本换一个批次名。使用已配置的 DeepSeek 产生费用，分析内容可能包括公开仓库片段。不支持私有项目。默认 HEAD 使用原始归档缓存，重测新提交前要留意 source.json 的哈希。
+- 单条制作 `./Films.cmd https://github.com/owner/repo --run demo01`
+- 生成该批试映厅 `./Films.cmd screen demo01`
+- 十条回归 `./Films.cmd batch` 后执行 `./Films.cmd screen batch`
+- 本次试映厅 `./Films.cmd screen finalcut pickup`。第二个批次仅在同一源码哈希下参与选择，优先无告警，其次有素材绘制记录。同等条件用后者。逐条选择见 audit.json。
+- 复用原始研究重新制作 `./Films.cmd revise --source demo01 --run demo02 owner/repo`。已有原始帧则复用，C 重新尝试采集。
+- 离线自检 `./Films.cmd check`。模型生成收费，已完成任务按归档和成片摘要跳过。新任务使用新批次名，同一任务不要并发启动。
 
-`.\Films.cmd batch` 处理 batch.txt 中的十个仓库，默认批次 release1。已有 master.json 就跳过。使用相同批次可复用上游产物，不要启动并发重复批次。用 `.\Films.cmd screen` 校验、生成试映页和连播文件。完整结果保存在 ../runs/films/release1/screening。
+## 运行路径
 
-## 实验边界
+production.py 调度 team.py 中的角色。各自可读源码、发起咨询，遇到忙碌角色留下消息。SQLite events.db 保存调用、工具和通信。研究与策划提供使用情境，导演向 Builder 订购证据，build_scene.py 临时开放隔离执行工具。A 原组件或示例，B 前端配模拟接口，D 应用，C 源码示意。模型自述不计实拍。materials.json 记录采集，used.json 仅记录调用 drawImage 的次数，不保证素材未被其他图层遮挡。
 
-每个项目的用户消息仅为仓库 URL。角色系统指令、风格约束及工具返回由程序提供。研究、营销、场景可行性与导演分镜在产品演示之前完成。场景用源码引导的 Canvas 动画和示例数据复现，不代表实机部署、真实执行时间或经验证的界面还原度。没有为任何目标项目内置镜头或适配代码。产品动作由模型生成，运动曲线、配色、音效点和文案由模型决定。通用合成器负责分段、插值、指针绘制、光效和片尾，程序化合成原创配乐。使用共同的镜头结构，风格多样性仍有限。
+导演确定叙事，验收员质疑，再按动作时长排入 timeline.json。动效、图层和配乐分工协商。stage.js 逐帧调度，export.py 在虚拟机里渲染。playback.py 用抽帧、文字坐标、代码和调用记录复核返工。render-trace.json 记录抽样时的绘制参数，不是图像识别。arranger.py 按动作和分镜写入 cue.json，指定各镜能量、十六分节奏、主奏音色、旋律音级和动作拟音。score.py 合成原创配乐及音效。验收仍有告警的片子保留供试映，详见 master.json。旧 campaign_film.py 的制作流程不再作为命令入口。
 
-第一轮自由 JS 时间轴存在秒数和归一化进度混用。当前版本使用独立的剪辑曲线和产品进度，加入导演复查和文案检查。中间实验可能留下 edit.js、launch.mp4 等旧文件。只看 master.mp4 或 screening 目录。产品和导演阶段可复用缓存，第一批使用过分阶段生成和重试，不能将导出完成率当成一次成功率。
-
-## 排查
-
-events.db 保留角色请求、工具、模型调用和回复。facts.md、constraints.md、plan.json、product.js、cut.json、art.json、master.js、music.json 分别记录理解、构建约束、导演方案、演示、运镜、终审、合成与音频参数。独立验收读取资料、代码和统计指标，不具备直接观看成片的视觉能力。发布检查解码帧数、黑场、低运动时长、音轨与时长。这些指标无法证明内容真实、音画同步感或审美合格。
+输出 ../runs/films/批次名/screening/index.html。包含 MP4、连播文件、校验报告与抽帧图。试映厅可离线打开。发布时在镜内裁掉过长的低变化停顿，最短保留 15 秒，按剪后时间重映射音效与编配。audit.json 中 removedRanges 为原始帧半开区间，parts 为分镜配器。30fps，1080p。此入口独立于旧 Web 服务。
