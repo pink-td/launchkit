@@ -1,0 +1,56 @@
+"""Validate, extract filmstrips and package automatically, without editing individual films."""
+from team import *
+import subprocess as sp,html,shutil,wave,sys
+import imageio_ffmpeg,numpy as np
+ff=imageio_ffmpeg.get_ffmpeg_exe()
+def ffmpeg(*args):
+ return sp.run([ff,'-v','error','-xerror','-y',*map(str,args)],check=True,stdout=sp.PIPE).stdout
+def publish(run='release1'):
+ root=DATA/'films'/run
+ out=root/'screening';out.mkdir(exist_ok=True)
+ rows=[]
+ for i,repo in enumerate((Path(__file__).parent/'batch.txt').read_text().split(),1):
+    d=root/repo.replace('/','--')
+    src=d/'master.mp4'
+    if not (d/'master.json').exists():continue
+    with sqlite3.connect('file:'+ (d/'events.db').as_posix()+'?mode=ro',uri=True) as db:
+        paths=set(load(d/'files.json') or [])|{json.loads(x[0])['name'] for x in db.execute("select body from events where kind='read'")}
+        (d/'files.json').write_text(J(sorted(paths)),'utf8')
+    report=load(d/'master.json')
+    if sha(src)!=report['digest']:raise ValueError('digest '+repo)
+    dest=out/(str(i).zfill(2)+'-'+repo.split('/')[-1]+'.mp4')
+    from score import audio,arrange
+    plan=load(d/'music.json')
+    music=arrange(report['seconds'],plan)
+    version=sha(Path(__file__).with_name('score.py'))
+    receipt=dest.with_suffix('.mix.json')
+    old=load(receipt)
+    if not dest.exists() or old.get('source')!=report['digest'] or old.get('version')!=version or old.get('digest')!=sha(dest):
+        audio(d,report['seconds'],plan)
+        ffmpeg('-i',src,'-i',d/'master.wav','-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-b:a','192k','-movflags','+faststart','-shortest',dest)
+        receipt.write_text(J(dict(source=report['digest'],version=version,digest=sha(dest),bpm=music['bpm'],style=music['style'],hits=music['hits'])),'utf8')
+    report['digest']=sha(dest)
+    src=dest
+    name=dest.name;D=report['seconds']
+    poster=dest.with_suffix('.jpg')
+    if not poster.exists() or poster.stat().st_mtime<src.stat().st_mtime:ffmpeg('-ss',D*.46,'-i',src,'-frames:v',1,'-vf','scale=768:-2','-q:v','3',poster)
+    test=dest.with_suffix('.json')
+    if not test.exists() or load(test).get('digest')!=report['digest']:
+        vid=ffmpeg('-i',src,'-map','0:v','-vf','scale=96:54','-pix_fmt','gray','-f','rawvideo','-')
+        a=np.frombuffer(vid,np.uint8).reshape(-1,54,96)
+        pcm=ffmpeg('-i',src,'-map','0:a','-ac','1','-ar','16000','-f','f32le','-')
+        x=np.frombuffer(pcm,np.float32)
+        if abs(len(a)-D*30)>2 or abs(len(x)/16000-D)>.1 or np.std(x)<.005:raise ValueError(repo)
+        diff=np.mean(abs(np.diff(a.astype(float),axis=0)),axis=(1,2))
+        flat=max((len(s) for s in ''.join('0' if x<.16 else '1' for x in diff).split('1')),default=0)
+        ffmpeg('-i',src,'-vf',f'fps={12/D},scale=320:180,tile=3x4','-frames:v',1,'-q:v','2',dest.with_suffix('.proof.jpg'))
+        test.write_text(J(dict(**report,frames=len(a),audio_seconds=len(x)/16000,rms=float(np.std(x)),longest_low_motion=round(flat/30,2),nearly_blank=int((a.std(axis=(1,2))<3).sum()))),'utf8')
+    rows.append(dict(repo=repo,name=name,poster=poster.name,duration=round(D,1),**load(test)))
+    print(repo,round(D,1),rows[-1]['longest_low_motion'],rows[-1]['nearly_blank'],flush=True)
+ template=Path(__file__).with_name('screen.html').read_text('utf8')
+ (out/'index.html').write_text(template.replace('/*FILMS*/[]',J(rows).replace('<',r'\u003c')),'utf8')
+ if len(rows)==10:
+    (out/'playlist.txt').write_text('\n'.join("file '"+x['name']+"'" for x in rows),'utf8')
+    ffmpeg('-f','concat','-safe','0','-i',out/'playlist.txt','-c','copy','-movflags','+faststart',out/'LaunchKit.mp4')
+    ffmpeg('-i',out/'LaunchKit.mp4','-f','null','-')
+if __name__=='__main__':publish(*sys.argv[1:])

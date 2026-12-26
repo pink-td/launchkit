@@ -1,0 +1,10 @@
+lovasoa/whitebophir
+bpmn-io/bpmn-js
+zenorocha/clipboard.js
+hakimel/reveal.js
+sindresorhus/Caprine
+CorentinTh/it-tools
+mermaid-js/mermaid-live-editor
+metafizzy/isotope
+pomber/git-history
+mifi/lossless-cut
