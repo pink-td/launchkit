@@ -1,0 +1,374 @@
+"""CLI and React share the same SQLite project registry and worker executable."""
+
+import argparse, sqlite3, threading, time, subprocess, uuid, sys, os, hashlib, json, re
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+from source import safe, load, save, DATA, sha
+
+HERE = Path(__file__).resolve().parent
+ROOT = Path(os.environ.get("LK_FILMS", DATA / "atelier"))
+ROOT.mkdir(parents=True, exist_ok=True)
+REG = ROOT / "registry.db"
+HOST = "127.0.0.1"
+lock = threading.RLock()
+pool = threading.Semaphore(1)
+from contextlib import contextmanager, closing
+
+
+@contextmanager
+def connect():
+    db = sqlite3.connect(REG, timeout=12)
+    db.row_factory = sqlite3.Row
+    db.executescript("""pragma journal_mode=WAL;
+ create table if not exists projects(id primary key,repo,brief,nonce unique,state,path,ts,lease,pid);
+ create table if not exists feedback(id integer primary key,project,at,version,reason,ts,status);
+ """)
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def find(pid):
+    with connect() as d:
+        row = d.execute("select * from projects where id=?", (pid,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    return dict(row)
+
+
+def create(url, prompt="", nonce=""):
+    if not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/?", url, re.ASCII):
+        raise HTTPException(422, "请填写公开 GitHub 仓库地址")
+    try:
+        r = safe(url.split("github.com/")[1].rstrip("/").removesuffix(".git"))
+    except ValueError:
+        raise HTTPException(422, "仓库地址有误")
+    i = uuid.uuid4().hex
+    nonce = nonce or i
+    with connect() as d:
+        d.execute(
+            "insert or ignore into projects values(?,?,?,?,?,?,?,?,?)",
+            (
+                i,
+                r,
+                prompt,
+                nonce,
+                "queued",
+                str(ROOT / "_jobs" / i / r.replace("/", "--")),
+                time.time(),
+                "",
+                0,
+            ),
+        )
+        row = d.execute(
+            "select id,repo,brief from projects where nonce=?", (nonce,)
+        ).fetchone()
+        if (row["repo"], row["brief"]) != (r, prompt):
+            raise HTTPException(409, "重复的请求标识")
+    return row["id"]
+
+
+def execute(i):
+    with pool:
+        p = find(i)
+        folder = Path(p["path"]).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        lease = uuid.uuid4().hex
+        with connect() as db:
+            if not db.execute(
+                "update projects set state='running',lease=?,ts=? where id=? and state='queued'",
+                (lease, time.time(), i),
+            ).rowcount:
+                return
+        state = "incomplete"
+        try:
+            (folder / "state.json").unlink(missing_ok=True)
+            with (folder / "worker.log").open("ab") as log:
+                child = subprocess.Popen(
+                    [sys.executable, "-S", str(HERE / "workflow.py"), p["repo"]],
+                    env=dict(
+                        os.environ,
+                        LK_FILMS=str(folder),
+                        LK_BRIEF=p["brief"],
+                        PYTHONUNBUFFERED="1",
+                    ),
+                    stdout=log,
+                    stderr=log,
+                )
+                with connect() as db:
+                    db.execute(
+                        "update projects set pid=? where id=? and lease=?",
+                        (child.pid, i, lease),
+                    )
+                child.wait()
+            state = load(folder / "state.json").get("state", "incomplete")
+        finally:
+            with connect() as db:
+                db.execute(
+                    "update projects set state=case when state='stopping' then 'cancelled' else ? end, pid=0,lease='' where id=? and lease=?",
+                    (state, i, lease),
+                )
+
+
+def start(i):
+    threading.Thread(target=execute, args=(i,), daemon=False).start()
+
+
+def action(i, cmd):
+    with lock, connect() as d:
+        a = find(i)
+        folder = Path(a["path"]).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        if cmd == "cancel" and a["state"] in ("queued", "running"):
+            (folder / "cancel").touch()
+            d.execute(
+                "update projects set state=case when state='running' then 'stopping' else 'cancelled' end where id=?",
+                (i,),
+            )
+        elif cmd == "resume" and a["state"] in ("cancelled", "incomplete"):
+            (folder / "cancel").unlink(missing_ok=True)
+            d.execute("update projects set state='queued' where id=?", (i,))
+            d.commit()
+            start(i)
+        else:
+            raise HTTPException(409, "当前状态不支持该操作")
+    return status(i)
+
+
+def cuts(i: str):
+    f = Path(find(i)["path"])
+    q = load(f / "audit.json")
+    winner = load(f / "review-pointer.json")
+    if winner:
+        f = f.parent / "review" / f.name / winner["code"]
+        q = load(f / "report.json")
+    if (
+        not q.get("verified")
+        or not (f / "spot.mp4").exists()
+        or sha(f / "spot.mp4") != q["sha"]
+    ):
+        return []
+    return [
+        dict(
+            file=k,
+            src=f"/projects/{i}/media/{k}",
+            version=q["version"],
+            disclosure="原项目前端操作 · 本地模拟服务和数据 · 待审片",
+        )
+        for k in [
+            "spot.mp4",
+            q.get("mainCapture", "master/operation.mp4"),
+            "masterA.wav",
+            "masterB.wav",
+        ]
+        if (f / k).is_file()
+    ]
+
+
+def events(i, after=0):
+    f = Path(find(i)["path"]) / "ledger.db"
+    if not f.exists():
+        return []
+    with closing(sqlite3.connect(f.as_uri() + "?mode=ro", uri=True)) as d:
+        return [
+            dict(id=j, message=json.loads(a)["message"])
+            for j, a in d.execute(
+                "select id,body from events where dst='client' and kind!='end' and id>? order by id",
+                (after,),
+            )
+        ]
+
+
+def status(i):
+    p = find(i)
+    e = events(i)
+    return dict(
+        id=i,
+        repo=p["repo"],
+        state=p["state"],
+        message=e[-1]["message"] if e else "",
+        cuts=cuts(i) if p["state"] == "review" else [],
+    )
+
+
+def feedback(i, at, version, reason):
+    a = cuts(i)
+    if not a or version != a[0]["version"]:
+        raise HTTPException(409, "成片版本已变更")
+    p = find(i)
+    f = Path(p["path"])
+    if not 0 <= at < load(f / "audit.json")["media"]["frames"] / 30:
+        raise HTTPException(422, "时间点不在片内")
+    with connect() as d:
+        n = d.execute(
+            "insert into feedback(project,at,version,reason,ts,status) values(?,?,?,?,?,'open')",
+            (i, at, version, reason, time.time()),
+        ).lastrowid
+    from hub import Ledger
+
+    l = Ledger(f)
+    with l.db:
+        l.event(
+            "finding",
+            "client",
+            "director",
+            dict(id=n, scope=version, frame=round(at * 30), reason=reason),
+        )
+    l.db.close()
+    return dict(id=n)
+
+
+app = FastAPI(docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def origin(req, call):
+    host = req.headers.get("host", "").split(":")[0]
+    if host not in ("127.0.0.1", "localhost", "testserver") or req.headers.get(
+        "origin", ""
+    ) not in ("", "http://" + req.headers["host"]):
+        return JSONResponse({}, status_code=403)
+    return await call(req)
+
+
+class Input(BaseModel):
+    url: str
+    prompt: str = Field("", max_length=1500)
+    nonce: str = Field("", max_length=80)
+
+
+class Feedback(BaseModel):
+    at: float
+    version: str
+    reason: str = Field(min_length=1, max_length=1200)
+
+
+@app.get("/")
+def home():
+    return FileResponse(HERE / "index.html")
+
+
+@app.get("/studio.js")
+def script():
+    return FileResponse(HERE / "dist/studio.js")
+
+
+@app.get("/projects")
+def listing():
+    with connect() as d:
+        rows = list(
+            d.execute("select id,repo,state from projects order by ts desc limit 35")
+        )
+    return [dict(r) for r in rows]
+
+
+@app.post("/projects")
+def submit(b: Input):
+    i = create(b.url.strip(), b.prompt, b.nonce)
+    start(i)
+    return status(i)
+
+
+app.get("/projects/{i}")(status)
+app.get("/projects/{i}/events")(events)
+app.get("/projects/{i}/cuts")(cuts)
+
+
+@app.post("/projects/{i}/feedback")
+def note(i: str, b: Feedback):
+    return feedback(i, b.at, b.version, b.reason)
+
+
+@app.post("/projects/{i}/{cmd}")
+def control(i: str, cmd: str):
+    return action(i, cmd)
+
+
+@app.get("/projects/{i}/media/{key:path}")
+def media(i: str, key: str):
+    if not any(x["file"] == key for x in cuts(i)):
+        raise HTTPException(404)
+    f = Path(find(i)["path"])
+    winner = load(f / "review-pointer.json")
+    if winner:
+        f = f.parent / "review" / f.name / winner["code"]
+    return FileResponse(f / key)
+
+
+def demo_index():
+    for path in ROOT.glob("*--*/audit.json"):
+        a = load(path)
+        if not a.get("verified"):
+            continue
+        k = a["sha"][:18]
+        with connect() as d:
+            d.execute(
+                "insert or ignore into projects values(?,?,?,?,?,?,?,?,?)",
+                (
+                    k,
+                    a["repo"],
+                    "",
+                    k,
+                    "review",
+                    str(path.parent),
+                    path.stat().st_mtime,
+                    "",
+                    0,
+                ),
+            )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "cmd", choices=["run", "serve", "status", "cancel", "resume", "list"]
+    )
+    p.add_argument("value", nargs="?")
+    p.add_argument("--prompt", default="")
+    args = p.parse_args()
+    demo_index()
+    if args.cmd == "serve":
+        import uvicorn
+
+        with connect() as d:
+            for i, pid in d.execute(
+                "select id,pid from projects where state in ('running','stopping')"
+            ).fetchall():
+                try:
+                    if not pid:
+                        raise OSError()
+                    if os.name == "nt":
+                        import ctypes
+
+                        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+                        if not h:
+                            raise OSError()
+                        ctypes.windll.kernel32.CloseHandle(h)
+                    else:
+                        os.kill(pid, 0)
+                except OSError:
+                    d.execute(
+                        "update projects set state='incomplete',lease='',pid=0 where id=?",
+                        (i,),
+                    )
+            ready = [
+                r[0] for r in d.execute("select id from projects where state='queued'")
+            ]
+        for i in ready:
+            start(i)
+        uvicorn.run(app, host=HOST, port=8791)
+    elif args.cmd == "run":
+        i = create(args.value, args.prompt)
+        print(i, flush=True)
+        execute(i)
+        print(status(i))
+    elif args.cmd == "list":
+        print(listing())
+    elif args.cmd == "status":
+        print(status(args.value))
+    else:
+        print(action(args.value, args.cmd))

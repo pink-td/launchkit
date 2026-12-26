@@ -1,0 +1,86 @@
+"""Embedded into the guest; a separate CDP session listens while input is replayed."""
+rec=None
+def instant():return time.monotonic()
+def startCamera():
+    global rec
+    import websocket
+    url=json.load(urllib.request.urlopen('http://127.0.0.1:9222/json/list',timeout=2))[0]['webSocketDebuggerUrl']
+    sock=websocket.create_connection(url,suppress_origin=True,timeout=4)
+    sock.send(json.dumps(dict(id=1,method='Page.startScreencast',params=dict(format='jpeg',quality=90,maxWidth=1920,maxHeight=1080,everyNthFrame=1))))
+    rec=dict(start=instant(),frames=[],events=[],stop=False)
+    state=rec
+    def worker():
+        offset=instant()-time.time()
+        try:
+            with open('/tmp/video.bin','wb') as stream:
+                while not state['stop']:
+                    try:item=json.loads(sock.recv())
+                    except websocket.WebSocketTimeoutException:continue
+                    if item.get('method')!='Page.screencastFrame':continue
+                    p=item['params']
+                    sock.send(json.dumps(dict(id=2,method='Page.screencastFrameAck',params={'sessionId':p['sessionId']})))
+                    ts=p['metadata'].get('timestamp',time.time())+offset
+                    data=base64.b64decode(p['data'])
+                    if stream.tell()>175000000:raise ValueError('recording limit')
+                    stream.write(data)
+                    state['frames'].append([round(ts-state['start'],6),len(data)])
+        except Exception as exc:state['fault']=str(exc)[:200]
+        finally:sock.close()
+    state['thread']=threading.Thread(target=worker,daemon=True);state['thread'].start()
+    for _ in range(40):
+        if state['frames']:break
+        time.sleep(.05)
+    time.sleep(.42)
+def stopCamera():
+    global rec
+    time.sleep(.8);rec['end']=instant()
+    rec['stop']=True;rec.pop('thread').join(7)
+    result=rec;rec=None
+    Path('/tmp/time.json').write_text(json.dumps(result))
+    return len(result['frames'])
+def log_event(a):
+    if rec:rec['events'].append(dict(time=round(instant()-rec['start'],5),**a))
+def sample():
+    data=js(observe)
+    # visible semantic labels, including non-button controls in component frameworks
+    data['nodes']=js("""Array.from(document.querySelectorAll('input,textarea,button,[role=menuitem],.el-menu-item,td .cell, .el-dropdown-menu__item,.el-select-dropdown__item, .el-submenu__title, [role=tab],.el-message__content')).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,(e.placeholder||e.innerText||e.title||'').trim().slice(0,50),Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),Math.round(r.width),Math.round(r.height)]}).filter(x=>x[4]>0&&x[5]>0&&x[3]>0&&x[3]<900).slice(0,140)""")
+    data['commands']=js("""Array.from(document.querySelectorAll('button,[role=button]')).filter(e=>e.offsetHeight>0&&!e.disabled).map(e=>e.innerText.trim()).filter(Boolean).slice(-22)""")
+    data['error']=events[-2:]
+    return data
+def perform(actions):
+    rows=[]
+    for a in actions[:25]:
+        op=a['op']
+        if op=='goto':
+            route=a['route']
+            if not route.startswith(('/','#')) or route.startswith('//'):raise ValueError('invalid route')
+            a=dict(op='open',url='http://127.0.0.1:8090'+('/' if route[0]=='#' else '')+route)
+        if op=='button':
+            label=json.dumps(a['text'])
+            xy=js("""(()=>{let all=Array.from(document.querySelectorAll('button,[role=button]')).filter(e=>e.offsetHeight>0&&!e.disabled&&e.innerText.trim()==="""+label+""");if(!all.length)return null;let el=all.at(-1);el.scrollIntoView({block:'center',behavior:'instant'});let r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()""")
+            if not xy:raise ValueError('no button with requested label '+a['text'])
+            time.sleep(.29)
+            a=dict(op='button',text=a['text'],x=xy[0],y=xy[1])
+        if 'id' in a:
+            xy=js('(()=>{let e=window._lk['+str(int(a['id']))+'];if(!e||!e.isConnected)return null;let r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()')
+            if not xy:raise ValueError('element not found')
+            a={k:v for k,v in a.items() if k!='id'};a.update(x=xy[0],y=xy[1])
+        log_event({'input':a})
+        action(dict(a,op='click') if op=='button' else a)
+        time.sleep(.48)
+        rows.append(a)
+    time.sleep(.75)
+    state=sample()
+    log_event(dict(view=state.get('text','')[:1200],nodes=state['nodes']))
+    return dict(state=state,actions=rows)
+def additional(x):
+    if x['op']=='init':
+        if not web:start()
+        cdp('Emulation.setDeviceMetricsOverride',width=1536,height=864,deviceScaleFactor=1.25,mobile=False)
+        return perform([dict(op='open',url='http://127.0.0.1:8090/')])
+    if x['op']=='startCamera':startCamera();return dict(started=True)
+    if x['op']=='stopCamera':return dict(frames=stopCamera())
+    if x['op']=='step':return perform(x['actions'])
+    if x['op']=='traffic':
+        rows=[json.loads(v) for v in Path('/tmp/traffic').read_text().splitlines()] if Path('/tmp/traffic').exists() else []
+        return dict(rows=rows[-60:])

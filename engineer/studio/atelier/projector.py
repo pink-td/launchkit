@@ -1,0 +1,249 @@
+"""Frame-accurate delivery of actual CDP frames into an isolated canvas program."""
+
+from record import *
+import io, base64, bisect, math, shutil
+from PIL import Image, ImageStat, ImageChops
+
+
+class Reader:
+    def __init__(self, f):
+        self.f = f
+        self.info = load(f / "time.json")
+        self.file = (f / "video.bin").open("rb")
+        self.times = []
+        self.pos = []
+        p = 0
+        for stamp, n in self.info["frames"]:
+            self.times.append(stamp)
+            self.pos.append([p, n])
+            p += n
+        assert self.file.seek(0, 2) == p
+
+    def index(self, t):
+        return max(0, bisect.bisect_right(self.times, t) - 1)
+
+    def data(self, i):
+        p, n = self.pos[i]
+        self.file.seek(p)
+        return self.file.read(n)
+
+
+def at(plan, i):
+    for clip in plan["clips"]:
+        a, b, s, e = clip[:4]
+        if a <= i < b:
+            return s + (e - s) * (i - a) / (b - a)
+    return plan["clips"][0][2] if i < plan["clips"][0][0] else plan["clips"][-1][3]
+
+
+def setup(v, f, plan, js):
+    doc = f / "program.html"
+    body = (
+        "const plan="
+        + J(plan)
+        + ";\n"
+        + (HERE / "stage.js").read_text("utf8")
+        + "\n"
+        + js
+    )
+    doc.write_text(
+        "<!doctype html><meta charset=utf-8><script>"
+        + re.sub("</script", lambda x: "<\\/script", body, flags=re.I)
+        + "</script>",
+        "utf8",
+    )
+    v.upload(doc, "/tmp/shot.html")
+    v.shell("chmod 644 /tmp/shot.html")
+    a = op(v, "cinema")
+    if not a["ready"]:
+        raise ValueError(str(a)[:650])
+
+
+def samples(v, reader, plan, indices, width):
+    last = -1
+    for i in indices:
+        src = at(plan, i)
+        j = reader.index(src)
+        data = "" if last == j else base64.b64encode(reader.data(j)).decode()
+        r = op(v, "expose", idx=j, data=data, width=width, i=i)["values"]
+        last = j
+        yield (
+            base64.b64decode(r[0]),
+            dict(
+                i=i, time=src, media=j, used=r[1], marks=r[2], text=r[3], objects=r[4]
+            ),
+        )
+
+
+def cuts(plan):
+    points = sorted(
+        {0, plan["frames"]}
+        | {int(a) for clip in plan["clips"] for a in clip[:2]}
+        | set(range(0, plan["frames"], 90))
+    )
+    return list(zip(points, points[1:]))
+
+
+def preview(v, reader, plan, f, name="preview"):
+    n = plan["frames"]
+    idx = sorted(
+        set(
+            [round((n - 1) * i / 27) for i in range(28)]
+            + [
+                max(0, min(n - 1, i + dt))
+                for c in plan["clips"]
+                for i in c[:2]
+                for dt in [-1, 0]
+            ]
+        )
+    )
+    board = Image.new("RGB", (1200, 169 * math.ceil(len(idx) / 4)), (36, 36, 36))
+    logs = []
+    prev = None
+    for k, (raw, r) in enumerate(samples(v, reader, plan, idx, 640)):
+        a = Image.open(io.BytesIO(raw)).convert("RGB").resize((300, 169))
+        board.paste(a, (k % 4 * 300, k // 4 * 169))
+        r["sigma"] = round(ImageStat.Stat(a.convert("L")).stddev[0], 1)
+        if prev:
+            r["delta"] = round(
+                sum(ImageStat.Stat(ImageChops.difference(a, prev)).mean) / 3, 2
+            )
+        prev = a
+        logs.append(r)
+    board.save(f / (name + ".jpg"), quality=94)
+    save(f / (name + ".json"), logs)
+    if not any(r["used"] for r in logs):
+        raise ValueError("no operation used")
+    return logs
+
+
+def encode_range(v, reader, f, plan, lo, hi, key, width=1920):
+    d = f / "cache"
+    d.mkdir(exist_ok=True)
+    mp4 = d / (key + ".mp4")
+    trace = d / (key + ".json")
+    if mp4.exists() and trace.exists() and sha(mp4) == load(trace)["sha"]:
+        return mp4
+    part = mp4.with_suffix(".tmp.mp4")
+    cmd = [
+        FF,
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "image2pipe",
+        "-framerate",
+        "30",
+        "-vcodec",
+        "mjpeg",
+        "-i",
+        "-",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        "4",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "15",
+        "-video_track_timescale",
+        "90000",
+        str(part),
+    ]
+    proc = sp.Popen(cmd, stdin=sp.PIPE)
+    records = []
+    try:
+        for raw, r in samples(v, reader, plan, range(lo, hi), width):
+            if len(raw) > 2600000:
+                raise ValueError("frame too large")
+            proc.stdin.write(raw)
+            records.append(r)
+    finally:
+        proc.stdin.close()
+        ret = proc.wait()
+    if ret or len(records) != hi - lo:
+        raise ValueError("encode")
+    part.replace(mp4)
+    save(trace, dict(sha=sha(mp4), frames=records))
+    return mp4
+
+
+def mux(f, files, audio, target, duration, offset=0):
+    lst = f / "concat.txt"
+    lst.write_text("".join("file 'cache/" + p.name + "'\n" for p in files), "utf8")
+    sp.run(
+        [
+            FF,
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "1",
+            "-i",
+            str(lst),
+            "-ss",
+            str(offset),
+            "-i",
+            str(audio),
+            "-t",
+            str(duration),
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            "-movflags",
+            "+faststart",
+            str(target),
+        ],
+        check=True,
+    )
+
+
+def project(f, plan, program, mode="final", source="first", subset=None, tag="feature"):
+    reader = Reader(f / source)
+    files = []
+    try:
+        with vm(1380) as v:
+            setup(v, f, plan, program)
+            if mode == "preview":
+                return preview(v, reader, plan, f, tag)
+            if mode == "internal":
+                subset = [(0, min(plan["frames"], 270))]
+            segments = subset or cuts(plan)
+            for lo, hi in segments:
+                key = digest(
+                    [
+                        sha(HERE / "stage.js"),
+                        plan,
+                        program,
+                        lo,
+                        hi,
+                        sha(f / source / "video.bin"),
+                        1920,
+                        30,
+                    ]
+                )
+                files.append(encode_range(v, reader, f, plan, lo, hi, key))
+            save(
+                f / (tag + "-parts.json"),
+                [
+                    dict(file=p.name, sha=sha(p), start=a, end=b, source=source)
+                    for p, (a, b) in zip(files, segments)
+                ],
+            )
+            mux(
+                f,
+                files,
+                f / (plan.get("track", "master") + plan["score"] + ".wav"),
+                f / (tag + ".mp4"),
+                (segments[-1][1] - segments[0][0]) / 30,
+                segments[0][0] / 30,
+            )
+    finally:
+        reader.file.close()

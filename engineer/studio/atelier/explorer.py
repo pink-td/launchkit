@@ -1,0 +1,164 @@
+"""Secondary path for non-table projects. Produce authentic raw takes, never synthesize evidence."""
+
+from record import *
+from brain import TOOLS
+from contextlib import ExitStack
+
+
+class Expedition:
+    def __init__(self, t, archive, stage="exploration"):
+        self.t = t
+        self.archive = archive
+        self.steps = []
+        self.shells = []
+        self.v = None
+        self.f = t.path / stage
+        self.f.mkdir(exist_ok=True)
+        self.lock = asyncio.Lock()
+        self.stage = stage
+
+    def execute(self, name, a):
+        if name == "shell":
+            cmd = a["command"]
+            if self.stage == "component" and (
+                re.search(r"(^|[;& ])sleep\s+[1-9]\d", cmd)
+                or re.search(r"(pnpm|yarn|npm) (ci|install)(\s*($|[;&]))", cmd)
+            ):
+                return "此任务只安装独立挂载的最小依赖。不要在仓库根目录全量安装或原地睡眠。"
+            if len(cmd) > 9000:
+                raise ValueError("too long")
+            self.shells.append(a)
+            return self.v.shell(
+                cmd,
+                max(1, min(28, int(a.get("seconds", 5)))),
+                bool(a.get("background")),
+            )
+        if name != "browser":
+            raise ValueError("unavailable")
+        actions = a.get("steps") or []
+        if isinstance(actions, str):
+            actions = json.loads(actions)
+        if not self.steps and not any(s.get("op") == "open" for s in actions):
+            return "请先在浏览器打开本地应用地址"
+        for act in actions:
+            if act.get("op") not in (
+                "open",
+                "wait",
+                "reload",
+                "drag",
+                "click",
+                "hover",
+                "key",
+                "scroll",
+                "fill",
+                "type",
+                "button",
+            ):
+                raise ValueError("input type")
+            s = op(self.v, "step", actions=[act])
+            self.steps.append(s["actions"][0])
+        return summary(op(self.v, "step", actions=[]))
+
+    async def invoke(self, op, a):
+        async with self.lock:
+            try:
+                result = await asyncio.to_thread(self.execute, op, a)
+            except Exception as exc:
+                result = repr(exc)[:280]
+            self.t.emit("builder", op, "observation", str(result)[:2300])
+            return str(result)[:4400]
+
+    def playback(self, v):
+        recipe = load(self.f / "recipe.json")
+        attempts = recipe["actions"]
+        if not attempts or not any(
+            x["op"] in ("click", "fill", "type", "drag", "key", "button")
+            for x in attempts
+        ):
+            return
+        i = next(i for i, x in enumerate(attempts) if x["op"] == "open")
+        before = op(v, "step", actions=[attempts[i]])
+        op(v, "startCamera")
+        views = [before["state"]]
+        try:
+            for a in attempts[i + 1 :]:
+                r = op(v, "step", actions=[a])
+                views.append(r["state"])
+        finally:
+            op(v, "stopCamera")
+        for k in ["video.bin", "time.json"]:
+            pull(v, k, self.f / k, 185000000)
+        save(self.f / "evidence.json", views)
+        encode(self.f)
+
+    async def run(self, goal):
+        t = self.t
+        with vm(1500) as v:
+            self.v = v
+            v.serve()
+            if v.load(self.archive)["status"] != 0:
+                raise RuntimeError("cannot unpack")
+            await asyncio.to_thread(op, v, "init")
+            for menu in TOOLS:
+                name = menu["function"]["name"]
+                if name in ["shell", "browser"]:
+                    t.extra[name] = (menu, lambda a, k=name: self.invoke(k, a))
+            try:
+                if self.stage == "component":
+                    goal = (
+                        "【重点】上轮整库依赖构建未提供可靠的交互证据。切换到真实组件挂载或仓库自带示例。不要安装整个项目，不要重复等待。你只有18次调用。前3次定位独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
+                        + goal
+                    )
+                result = await t.ask(
+                    "builder",
+                    """用隔离虚拟机运行原软件或仓库附带的真实示例，并在 Chromium 完成一个有意义的输入→反馈→结果。shell 仅在隔离机 /work，绝对禁止改产品代码、伪造UI/结果、访问外网或实际账号。可写最小加载器引用仓库已有库。只有本地回环和受控依赖代理。优先仓库已有构建文件、示例和原生启动脚本，长服务使用background=true。browser 仅执行 open 本地地址、click、fill、drag、key、scroll 等真实操作。末尾简明说明证实了什么和没能证明什么。没有成功必须明确失败。"""
+                    + goal,
+                    "director",
+                    turns=18 if self.stage == "component" else 13,
+                )
+                save(
+                    self.f / "recipe.json",
+                    dict(commands=self.shells, actions=self.steps, conclusion=result),
+                )
+                await asyncio.to_thread(self.playback, v)
+            finally:
+                t.extra.clear()
+        return dict(
+            attempted=True,
+            recorded=(self.f / "measure.json").exists(),
+            actions=len(self.steps),
+            claims="not qualified",
+            conclusion=result,
+        )
+
+
+async def holdouts():
+    sem = asyncio.Semaphore(2)
+
+    async def launch(row):
+        repo = row["repo"]
+        f = ROOT / "_blind" / repo.replace("/", "--")
+        if row.get("stage") != "preflight":
+            return
+        async with sem:
+            p = get(("holdout", repo, row["sha"])) / "source.zip"
+            t = Team("https://github.com/" + repo, f, p)
+            stage = "component" if "--component" in sys.argv else "exploration"
+            try:
+                r = await Expedition(t, p, stage).run(row["strategy"][:1800])
+            except Exception as ex:
+                r = dict(attempted=True, recorded=False, reason=str(ex)[:360])
+            finally:
+                t.db.close()
+                t.z.close()
+                await t.client.aclose()
+            save(
+                f / ("runtime.json" if stage == "exploration" else "component.json"), r
+            )
+            print(repo, r["recorded"], r.get("actions"), flush=True)
+
+    await asyncio.gather(*(launch(q) for q in load(ROOT / "_blind/survey.json")))
+
+
+if __name__ == "__main__":
+    asyncio.run(holdouts())

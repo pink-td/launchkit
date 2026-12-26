@@ -1,0 +1,82 @@
+{
+  "source": "Versilian Studios Chamber Orchestra 2 CE",
+  "license": "CC0-1.0",
+  "link": "https://versilian-studios.com/vsco-community/",
+  "files": [
+    {
+      "file": "0.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Keys/Upright%20Nr1/UR1_C4_mf_RR1.wav",
+      "sha256": "28a666270c66d8379b0217c93e48b3c8c3954175dfaa6ecabdd39e632aa49360"
+    },
+    {
+      "file": "1.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Keys/Upright%20Nr1/UR1_C3_mf_RR1.wav",
+      "sha256": "3359f373c18f2689727664abcc168174d9b0ae6a775d26bf4147d1da73ba6ab9"
+    },
+    {
+      "file": "2.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Violin%20Section/Pizz/VlnEns_Pizz_C4_v2_rr1.wav",
+      "sha256": "5ea7f157798265a9ac3b5a5cb40a2e5c36d34c9d6a144299a921b136d773bd27"
+    },
+    {
+      "file": "3.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Violin%20Section/susVib/VlnEns_susVib_C4_v1.wav",
+      "sha256": "85c219a6aef2aeda2c14aa437bbec16574e8035e414c5dbed6cdfd9c62eac956"
+    },
+    {
+      "file": "4.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/Marimba/Marimba_hit_Outrigger_C4_loud_01.wav",
+      "sha256": "3dc23f9bc9d013fe1b46af3af3678c618237046e92af146b0149fe82f1d152c3"
+    },
+    {
+      "file": "5.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Harp/KSHarp_C3_mf.wav",
+      "sha256": "d7e4a47981f455f9084282eb95213d3b8e4214fb50472bec76ef3e6362559780"
+    },
+    {
+      "file": "6.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/Glock/glock_medium_C5.wav",
+      "sha256": "18b6090dce9d8e26ce50d953b189336b2343d353f7c2c9c1ed8ecf706c2d439a"
+    },
+    {
+      "file": "7.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/VSCO%201%20Percussion/drums/other/Bongos/HighBongo1.wav",
+      "sha256": "0a5a9d548eb7a20034955635b3e25a46e48efa25e71bb435e7eb0a581fe1d163"
+    },
+    {
+      "file": "8.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_C1_v3_rr1.wav",
+      "sha256": "59bc002fb758c86b8cb2c63e4fe38b9e860a53d39ee84b9295002cf4d688eb81"
+    },
+    {
+      "file": "9.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Brass/F%20Horn/stac/MOHorn_stac_C3_v2_rr1.wav",
+      "sha256": "677c49dabb387ac8ce6584590973b4dca4a2aee149f2cbc220e89bbaa940c70a"
+    },
+    {
+      "file": "10.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Brass/Trumpet/stac/Sum_SHTrumpet_stac_C3_v2_rr1.wav",
+      "sha256": "9fc49d47fe2210e247b860c94cde8de0590b63738505384e451d6d921c32a389"
+    },
+    {
+      "file": "11.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Woodwinds/Flute/susNV/LDFlute_susNV_C4_v1_1.wav",
+      "sha256": "387de3b638ac6886fc3da2b5febca6e9c468c437223ed12c442ab46602376b3a"
+    },
+    {
+      "file": "12.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/Timpani/Timpani1_Hit_v3_rr1_Sum.wav",
+      "sha256": "8c6c15733626e121e63c8655f49b484480ac5f391c2b42c01533f9ecf0994ee9"
+    },
+    {
+      "file": "13.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Strings/Cello%20Section/spic/spic_C3_v2_RR1.wav",
+      "sha256": "878dc5e2f7cf837d44fbc5aa34ac8254b329030e893c10179777484ac9a35cf3"
+    },
+    {
+      "file": "14.wav",
+      "url": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/440300901dfe9275fd84e0b7763af1f8443ae62e/Percussion/Xylo/Xylo_Medium_C4_ff_01_far.wav",
+      "sha256": "1c6307eba9a8894be2ac4514d581c594dfb170c9b40bbc2e9455ef66f8887f11"
+    }
+  ]
+}
