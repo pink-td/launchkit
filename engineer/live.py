@@ -30,9 +30,11 @@ class Room:
                 from source import safe
                 if not re.fullmatch(r'HEAD|[a-f0-9]{40}',x['requestedRef']):raise ValueError('无效的源码版本')
                 src=DATA/'sources'/safe(x['repo'])/x['requestedRef']/'source.zip'
-                if not src.exists() or sha(src)!=x['source']['hash']:raise ValueError('本地缺少该版本源码')
+                has_source=bool(x['source'].get('hash'))
+                if not has_source and not x.get('assets'):raise ValueError('缺少可重放的发行物')
+                if has_source and (not src.exists() or sha(src)!=x['source']['hash']):raise ValueError('本地缺少该版本源码')
                 vm=self.vm=VM();vm.boot();vm.serve();self.msg='重新载入原始源码'
-                result=vm.load(src)
+                result=vm.load(src) if has_source else {'status':0}
                 if result.get('status')!=0:raise ValueError('未能加载此归档')
                 from artifacts import Assets
                 job=object.__new__(Job)
@@ -72,7 +74,12 @@ class Room:
                         f=DATA/'assets'/hashlib.sha256(obj['url'].encode()).hexdigest()
                         if not f.is_file() or sha(f)!=obj['digest']:raise ValueError('缺少原版发布包')
                         vm.upload(f,'/tmp/release')
-                    if t['tool'] in ('shell','retrieve','image'):
+                    if t['tool']=='image':
+                        obj=next((o for o in x.get('assets',[]) if o.get('image')==t['args'].get('reference')),None)
+                        if not obj:continue
+                        job.execute('image',t['args'])
+                        if job.assets.data['assets'][-1]['digest']!=obj['digest']:raise ValueError('镜像版本已经变化')
+                    if t['tool'] in ('shell','retrieve'):
                         with contextlib.suppress(Exception):job.execute(t['tool'],t['args'])
                 raise ValueError('原启动步骤无法再次打开工作页')
             except Exception as e:
