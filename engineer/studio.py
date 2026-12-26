@@ -63,6 +63,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('url',nargs='?')
     parser.add_argument('--doctor',action='store_true')
+    parser.add_argument('--resume',action='store_true')
     parser.add_argument('--report',action='store_true')
     args=parser.parse_args()
     DATA.mkdir(parents=True,exist_ok=True)
@@ -73,6 +74,9 @@ def main():
             r=vm.shell('node --version && php -v && python -V && chromium-headless-shell --version')
             print(r['output'])
             return r['status']
+    if args.resume:
+        module=runpy.run_path(str(HERE/'tests/resume_batch.py'))
+        return module['resume']()
     if args.report:
         publish()
         return 0

@@ -19,9 +19,9 @@ function list(){
 const source=rows.filter(x=>x.group===group),ok=source.filter(x=>x.verified&&!x.sample),examples=source.filter(x=>x.verified&&x.sample)
 el('groups').innerHTML=['首轮','故障','原名单','我的测试'].map((k,i)=>'<button class="'+(k===group?'active':'')+'" data-k="'+k+'">'+['01　陌生仓库','02　故障恢复','03　固定百仓','04　我的测试'][i]+'</button>').join('')
 el('groups').querySelectorAll('button').forEach(b=>b.onclick=()=>{el('find').value='';let a=rows.filter(x=>x.group===b.dataset.k);if(a.length)pick(a.find(v=>v.verified&&!v.sample)||a[0])})
-el('bar').textContent=group==='故障'?'恢复并验收 '+(ok.length+examples.length)+' / '+source.length:'实操通过 '+ok.length+'　·　示例通过 '+examples.length+'　·　已记录 '+source.length
+el('bar').textContent=group==='故障'?'恢复并验收 '+(ok.length+examples.length)+' / '+source.length:'实操通过 '+ok.length+'　·　示例通过 '+examples.length+'　·　已结束 '+source.filter(x=>x.submitted).length+' / '+source.length
 const items=source.filter(x=>(x.repo+' '+x.status+' '+(faults[x.kind]||x.kind)).toLowerCase().includes(el('find').value.trim().toLowerCase()))
-el('items').innerHTML=items.map(x=>'<button data-id="'+x.key+'" class="'+(entry===x?'active':'')+'"><b>'+x.index+'. '+esc(group==='故障'?faults[x.kind]:x.repo.split('/')[1])+'</b>'+status(x)+' <span class="muted">'+esc(group==='故障'?x.repo.split('/')[1]:x.kind)+'</span></button>').join('')||'<p>没有匹配结果</p>'
+el('items').innerHTML=items.map(x=>'<button data-id="'+esc(x.key)+'" class="'+(entry===x?'active':'')+'"><b>'+x.index+'. '+esc(group==='故障'?faults[x.kind]:x.repo.split('/')[1])+'</b>'+status(x)+' <span class="muted">'+esc(group==='故障'?x.repo.split('/')[1]:x.kind)+'</span></button>').join('')||'<p>没有匹配结果</p>'
 el('items').querySelectorAll('button').forEach(b=>b.onclick=()=>pick(rows.find(x=>x.key===b.dataset.id)))
 }
 function draw(){

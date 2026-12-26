@@ -8,6 +8,17 @@ from source import save,sha
 from PIL import Image
 
 class Boundaries(unittest.TestCase):
+    def test_resume_gate(self):
+        from resume_batch import StopGate,interrupted,BillingPause
+        self.assertFalse(interrupted(dict(end='done',error='KVM issue')))
+        self.assertTrue(interrupted(dict(end='done',error='402 Payment Required')))
+        self.assertTrue(interrupted({}))
+        g=StopGate()
+        g.observe(Mock(status_code=200))
+        g.check(None)
+        with self.assertRaises(BillingPause):g.observe(Mock(status_code=402))
+        with self.assertRaises(BillingPause):g.check(None)
+
     def test_public_input(self):
         self.assertEqual(studio.parse_repo('https://github.com/acme/demo.git/'),'acme/demo')
         for url in ['http://github.com/a/b','https://github.com.evil/a/b','https://github.com/o/a/p',
