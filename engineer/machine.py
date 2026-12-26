@@ -16,7 +16,7 @@ class VM:
     def boot(self):
         self.proc=run('run','--rm','-i','--name',self.name,'--label','launchkit=engineer','--pull=never',
         '--network','none','--read-only','--cap-drop','ALL','--device','/dev/kvm','--security-opt','no-new-privileges',
-        '--pids-limit','65','--cpus','2','--memory',str(self.memory+1900)+'m','--memory-swap',str(self.memory+1900)+'m',
+        '--pids-limit','256','--cpus','2','--memory',str(self.memory+1900)+'m','--memory-swap',str(self.memory+1900)+'m',
         '--tmpfs','/tmp:rw,noexec,nosuid,size=1550m','-e','MEM='+str(self.memory),IMAGE)
         payload=(BASE/'vm/guest.py').read_bytes()
         self.proc.stdin.write(struct.pack('>I',len(payload))+payload)
@@ -47,7 +47,7 @@ class VM:
     def load(self,src):
         self.upload(src,'/tmp/source.zip')
         # Extract in the untrusted guest only. No paths or symlinks are copied back.
-        return self.shell("python -m zipfile -e /tmp/source.zip /tmp/checkout && cp -a /tmp/checkout/*/. /work/ && rm /tmp/source.zip && chown -R pilot:pilot /work && ls -A | head -80",62)
+        return self.shell("unzip -qo /tmp/source.zip -d /tmp/checkout && cp -a /tmp/checkout/*/. /work/ && rm /tmp/source.zip && chown -R pilot:pilot /work && ls -A | head -80",62)
     def serve(self):
         from packages import Broker
         self.broker=Broker()

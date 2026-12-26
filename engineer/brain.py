@@ -72,7 +72,9 @@ def loop(run,rounds,limit):
                 if name=='finish':
                     run.data['finish']=args;run.save();return
                 result=run.execute(name,args)
-            except Exception as ex:result=dict(error=clean(ex)[:290])
+            except Exception as ex:
+                if run.vm.dead or run.vm.proc.poll() is not None:raise
+                result=dict(error=clean(ex)[:290])
             info=clean(json.dumps(result,ensure_ascii=False,default=str))[:5500]
             run.log(name,args,info)
             history.append(dict(role='tool',tool_call_id=t['id'],content=f'剩余 {rounds-turn-1} 轮，约 {int(limit-time.monotonic()+begin)} 秒。'+info))

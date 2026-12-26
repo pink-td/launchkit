@@ -7,7 +7,7 @@ def main():
     settings()
     rows=listing('cohort')
     assert len(rows)==len({row[1].lower() for row in rows})==100
-    root=DATA/'tests'/'fixed'
+    root=DATA/'tests'/'validation'
     cfg=dict(names=[r[1] for r in rows],turns=16,seconds=185,source=fingerprint(),image=sp.check_output(['docker','image','inspect','--format','{{.Id}}','launchkit/worker:kvm1']).decode().strip())
     if (root/'protocol.json').exists():
         if load(root/'protocol.json')!=cfg:raise RuntimeError('Frozen release changed')
