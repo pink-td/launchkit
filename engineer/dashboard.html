@@ -1,0 +1,74 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LaunchKit · 部署实验室</title>
+<style>
+*{box-sizing:border-box}html{font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;color:#192427;background:#f6f7f8}body{margin:auto;max-width:1560px;padding:26px 4% 60px}header,nav,.row,.tools,.bits{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.row,nav{justify-content:space-between}strong{font-weight:650}header{margin-bottom:35px}header b{font-size:19px;letter-spacing:-.6px}.logo{background:#172b2b;color:#c6ff82;padding:5px 10px;border-radius:9px;margin-right:10px}small,summary,.muted{font-size:13px;color:#5e6d70}small{line-height:1.6}summary{cursor:pointer}h1{font-size:clamp(24px,2.4vw,38px);margin:0 0 8px;letter-spacing:-1px;overflow-wrap:anywhere}p{line-height:1.7;margin:10px 0;overflow-wrap:anywhere;font-size:14px}a{text-decoration:none;color:#1c6964}button,input{font:inherit;font-size:14px;color:inherit;border:1px solid #d6dcdf;background:white;padding:10px 15px;cursor:pointer;border-radius:10px}button:hover{border-color:#53817b}button.active,.primary{background:#172b2b;color:#fff;border-color:#172b2b}button:disabled{opacity:.45}input{width:100%;cursor:text}nav{border-bottom:1px solid #dce1e4;margin-bottom:26px;padding:0 0 18px}.main{display:grid;grid-template-columns:minmax(248px,25%) minmax(0,1fr);gap:32px}.list{max-height:79vh;overflow:auto;padding-right:6px}.items{display:grid;gap:5px;margin:12px 0}.items button{background:transparent;border-color:transparent;text-align:left;width:100%;overflow:hidden;padding:12px 10px}.items button.active{border-color:#bccbc9;background:#fff;color:inherit}.items button:hover{background:#edf1f1}.items b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-bottom:6px}.status{font-size:12px;padding:3px 8px;border-radius:7px;background:#e7e9ed;color:#445359}.good{background:#d5f4e1;color:#136444}.warn{background:#ffedcf;color:#855614}.tools{margin:20px 0 14px}.film{background:#172125;border-radius:15px;padding:8px;overflow:hidden;text-align:center}.film img{display:block;width:100%;aspect-ratio:1366/820;object-fit:contain;background:#fff;border-radius:8px;outline:none}.film img.live{cursor:crosshair;touch-action:none}.bits{margin:12px 0;gap:8px}.bits button{padding:6px 11px;font-size:13px}.block{background:white;border:1px solid #e1e5e7;padding:18px 20px;border-radius:14px;margin:18px 0}.block p:last-child{margin-bottom:0}code,pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;font:12px/1.6 Consolas,monospace}#line{font-size:14px;color:#51646a}#online{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}#online input{flex:1;min-width:120px}#bar{font-size:14px}#room{margin:12px 0}.empty{padding:26px 5px}details{margin-top:14px}#liveImg{max-height:74vh}#stamp{font-weight:500}button:focus-visible,input:focus-visible{outline:3px solid #66c6c3} [hidden]{display:none!important}@media(max-width:760px){body{padding:18px 4%}.main{grid-template-columns:1fr;gap:18px}.list{max-height:215px}.items{gap:0}.items button{padding:8px}.items b{display:inline;margin-right:10px;font-size:12px}.items button span:last-child{display:none}header{margin-bottom:20px}button{padding:8px 10px}nav{margin-bottom:18px}.tools{margin-top:10px}}
+</style>
+<header><b><span class="logo">↗</span>LaunchKit　<span id="stamp">部署实验室</span></b><a href="audit.csv" download>导出验收表 ↓</a></header>
+<nav><div id="groups" class="tools" style="margin:0"></div><span id="bar"></span></nav>
+<div class="main"><aside><input id="find" placeholder="搜索仓库或分类" aria-label="搜索仓库或分类"><div class="list"><div class="items" id="items"></div></div></aside>
+<article id="detail"></article></div>
+<script>
+const
+token="__TOKEN__",rows=/*DATA*/[],server=location.protocol==='http:',el=id=>document.getElementById(id)
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const status=x=>'<span class="status '+(x.verified?(x.sample?'warn':'good'):'')+'">'+esc(x.status)+'</span>'
+const faults={'port':'端口占用','missing-config':'配置引用失效','resource-root':'资源路径错误','database-init':'SQLite 扩展缺失',dependency:'依赖索引关闭'}
+let entry=rows.find(x=>x.key===location.hash.slice(1))||rows.find(x=>x.verified&&!x.sample&&x.group==='首轮')||rows[0],group=entry?.group,mode='history',timer=null,step=0
+function pick(x){entry=x;group=x.group;mode='history';step=0;history.replaceState(null,'','#'+x.key);draw()}
+function list(){
+const source=rows.filter(x=>x.group===group),ok=source.filter(x=>x.verified&&!x.sample),examples=source.filter(x=>x.verified&&x.sample)
+el('groups').innerHTML=['首轮','故障','原名单','我的测试'].map((k,i)=>'<button class="'+(k===group?'active':'')+'" data-k="'+k+'">'+['01　陌生仓库','02　故障恢复','03　固定百仓','04　我的测试'][i]+'</button>').join('')
+el('groups').querySelectorAll('button').forEach(b=>b.onclick=()=>{el('find').value='';let a=rows.filter(x=>x.group===b.dataset.k);if(a.length)pick(a.find(v=>v.verified&&!v.sample)||a[0])})
+el('bar').textContent=group==='故障'?'恢复并验收 '+(ok.length+examples.length)+' / '+source.length:'实操通过 '+ok.length+'　·　示例通过 '+examples.length+'　·　已记录 '+source.length
+const items=source.filter(x=>(x.repo+' '+x.status+' '+(faults[x.kind]||x.kind)).toLowerCase().includes(el('find').value.trim().toLowerCase()))
+el('items').innerHTML=items.map(x=>'<button data-id="'+x.key+'" class="'+(entry===x?'active':'')+'"><b>'+x.index+'. '+esc(group==='故障'?faults[x.kind]:x.repo.split('/')[1])+'</b>'+status(x)+' <span class="muted">'+esc(group==='故障'?x.repo.split('/')[1]:x.kind)+'</span></button>').join('')||'<p>没有匹配结果</p>'
+el('items').querySelectorAll('button').forEach(b=>b.onclick=()=>pick(rows.find(x=>x.key===b.dataset.id)))
+}
+function draw(){
+clearTimeout(timer);list();if(!entry){el('detail').textContent='尚未部署项目。在终端运行 Engineer.cmd 和 GitHub 地址后，刷新此页。';return}const x=entry;el('detail').innerHTML='<div class="row"><h1>'+esc(x.repo)+'</h1>'+status(x)+'</div><small>'+esc(faults[x.kind]||x.kind)+'　/　'+esc(x.source)+(x.assets.length?'　/　另取发行物':'')+'　/　DeepSeek '+x.calls+' 次　/　'+x.tokens.toLocaleString()+' tokens　 <a href="https://github.com/'+esc(x.repo)+'" target="_blank" rel="noreferrer">GitHub ↗</a></small><div class="tools"><button id="history" class="'+(mode==='history'?'active':'')+'">操作记录 · '+x.images.length+' 帧</button>'+(server&&x.verified&&group!=='故障'?'<button id="live" class="'+(mode==='live'?'active':'')+'">进入真实环境 →</button>':'')+'</div><div id="stage"></div><div class="block"><strong>验收依据</strong><p>'+esc(x.note)+'</p><details><summary>部署工程师提交的说明</summary><p>'+esc(x.claim||'未提交')+'</p></details></div><details class="block"><summary>执行轨迹 · '+x.steps.length+' 次工具调用</summary><p>'+esc(x.ref)+'</p><pre>'+x.steps.map(t=>esc(t.time+' '+t.tool+'  '+t.action+(t.out.trim()?'\n↳ '+t.out:''))).join('\n\n')+'</pre></details><small>操作记录是测试过程的快照。'+(server?'进入真实环境会在独立虚拟机内重新执行启动步骤，启动其他项目会关闭原虚拟机。':'如需实际操作，请运行本机启动脚本。')+'请使用测试数据。</small>'
+el('history').onclick=()=>{mode='history';draw()}
+if(el('live'))el('live').onclick=()=>{mode='live';draw()}
+if(mode==='history')frame();else room()
+}
+function frame(){
+let x=entry;el('stage').innerHTML=x.images.length?'<div class="film"><img alt="浏览器操作记录" src="'+esc(x.images[step])+'"></div><div class="bits">'+x.images.map((s,i)=>'<button class="'+(i===step?'active':'')+'" data-i="'+i+'">'+(i+1)+'</button>').join('')+'</div><div id="line">第 '+(step+1)+' 帧　'+esc(x.events[step])+'</div>':'<div class="empty muted">本次未记录到浏览器画面</div>'
+el('stage').querySelectorAll('button').forEach(b=>b.onclick=()=>{step=+b.dataset.i;frame()})
+}
+async function api(path,body){
+let r=await fetch('/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-Session':token},body:JSON.stringify(body)}:{});let d=await r.json();if(!r.ok)throw Error(d.error||'请稍后重试');return d
+}
+async function room(){
+const x=entry;el('stage').innerHTML='<div id="line">连接本地服务…</div><div id="room"></div><div id="online" hidden><button id="advance" hidden>重演下一步</button><button id="peek">查看当前状态</button><input id="words" placeholder="点选输入框后在这里输入文字"><button id="send">输入</button><button id="enter">回车</button><button id="reload">刷新应用</button><button id="stop">关闭</button></div><small>可逐步重演原操作，也可以直接点击画面接管。手动操作后结束重演。默认只保留一个运行环境，一小时未使用后释放。请勿输入私人信息。</small>'
+let active=()=>entry===x&&mode==='live'
+function show(d){
+if(!active())return
+el('line').textContent=d.message
+if(d.busy){timer=setTimeout(()=>refresh(),1400);return}
+if(d.image&&d.key===x.key){
+el('online').hidden=false;el('advance').hidden=!d.remaining;el('advance').textContent='重演下一步 · 剩 '+d.remaining+' 步'
+if(!el('liveImg')){
+el('room').innerHTML='<div class="film"><img id="liveImg" tabindex="0" class="live" alt="运行中的虚拟机浏览器"></div>'
+const img=el('liveImg');let start
+function xy(e){let r=img.getBoundingClientRect();return {x:Math.round((e.clientX-r.left)*1366/r.width),y:Math.round((e.clientY-r.top)*820/r.height)}}
+img.onpointerdown=e=>{img.setPointerCapture(e.pointerId);start=xy(e);img.focus();e.preventDefault()}
+img.onpointerup=e=>{if(!start)return;let q=xy(e);act(Math.hypot(start.x-q.x,start.y-q.y)>6?{op:'drag',...start,x2:q.x,y2:q.y}:{op:'click',...q});start=null}
+img.onkeydown=e=>{if(!['Enter','Tab','Escape','ArrowDown','ArrowUp','Backspace'].includes(e.key))return;e.preventDefault();act({op:'key',text:e.key})}
+img.onwheel=e=>{e.preventDefault();act({op:'scroll',y:e.deltaY>0?410:-410})}
+}
+el('liveImg').src='data:image/jpeg;base64,'+d.image
+}else{el('room').innerHTML='<button id="restart">重新启动</button>';el('restart').onclick=()=>refresh(true);el('online').hidden=true}
+}
+let pending=false
+async function act(a){if(pending)return;pending=true;try{show(await api('act',{key:x.key,steps:[a]}))}catch(e){if(active())el('line').textContent=e.message}finally{pending=false}}
+async function refresh(force=false){try{let d=await api('room');if(!active())return;if(!d.busy&&(force||d.key!==x.key))d=await api('launch',{key:x.key});show(d)}catch(e){if(active())el('line').textContent=e.message}}
+el('advance').onclick=async()=>{if(pending)return;pending=true;try{show(await api('advance',{key:x.key}))}catch(e){if(active())el('line').textContent=e.message}finally{pending=false}}
+el('peek').onclick=async()=>{try{show(await api('act',{key:x.key,steps:[]}))}catch(e){if(active())el('line').textContent=e.message}}
+el('send').onclick=()=>{act({op:'type',text:el('words').value});el('words').value=''}
+el('words').onkeydown=e=>{if(e.key==='Enter')el('send').click()}
+el('enter').onclick=()=>act({op:'key',text:'Enter'})
+el('reload').onclick=()=>act({op:'reload'})
+el('stop').onclick=async()=>show(await api('close',{key:x.key}))
+refresh()
+}
+el('find').oninput=list;draw()
+</script></html>
