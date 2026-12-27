@@ -1,0 +1,336 @@
+"""Directed edit decisions expressed against actual recorded events, not absolute pixels."""
+
+from writers import *
+from projector import Reader
+from PIL import Image, ImageChops, ImageStat
+from io import BytesIO
+import math, bisect
+
+
+def geometry(take):
+    a = load(take / "time.json")
+    duration = a["end"] - a["start"]
+    events = []
+    for row in a["events"]:
+        if "input" in row:
+            events.append(dict(row["input"], at=row["time"], id=len(events)))
+        elif events:
+            events[-1].update(
+                view=row.get("view", "")[:430],
+                layers=row.get("layers", []),
+                nodes=row.get("nodes", []),
+                until=row["time"],
+            )
+    rd = Reader(take)
+    try:
+
+        def raster(t):
+            return (
+                Image.open(BytesIO(rd.data(rd.index(t))))
+                .convert("RGB")
+                .resize((128, 72))
+            )
+
+        for e in events:
+            e.setdefault("until", min(duration, e["at"] + 1.2))
+            pre = raster(e["at"] - 0.04)
+            post = raster(e["until"])
+            # Same gesture and same pair of visual states, even under distinct event IDs.
+            motion = [e.get(k) for k in ("op", "x", "y", "x2", "y2", "text")]
+            e["transitionKey"] = digest(
+                [
+                    motion,
+                    *(
+                        bytes(
+                            i // 12 for i in img.resize((32, 18)).convert("L").tobytes()
+                        ).hex()
+                        for img in (pre, post)
+                    ),
+                ]
+            )
+            delta = ImageChops.difference(pre, post).convert("L")
+            bounds = delta.point(lambda x: 255 if x > 12 else 0).getbbox()
+            e["changed"] = [int(a * 12) for a in bounds] if bounds else []
+            e["motion"] = round(ImageStat.Stat(delta).mean[0], 2)
+    finally:
+        rd.file.close()
+    return dict(duration=duration, events=events)
+
+
+def summary_events(data):
+    out = []
+    last = ""
+    for e in data["events"]:
+        view = e.get("view", "")
+        out.append(
+            {
+                k: v
+                for k, v in e.items()
+                if k not in ["layers", "nodes", "view", "until", "at", "transitionKey"]
+            }
+            | {"view": view[:195] if last != view else "="}
+        )
+        last = view
+    return out
+
+
+def compile_cut(d, assets):
+    scenes = []
+    events = []
+    clips = []
+    used = set()
+    now = 0
+    if not isinstance(d["scenes"], list) or len(d["scenes"]) > 32:
+        raise ValueError("scenes must be array up to 32 scenes")
+    for i, raw in enumerate(d["scenes"]):
+        frames = round(float(raw["seconds"]) * 30)
+        if frames < 8 or frames > 3600:
+            raise ValueError("scene seconds")
+        s = dict(
+            id=i,
+            start=now,
+            end=now + frames,
+            seconds=frames / 30,
+            visual=raw["visual"],
+            purpose=raw["purpose"],
+            words=raw.get("words", ""),
+            sound=raw.get("sound", ""),
+            transition=raw.get("transition", ""),
+            events=[],
+            layers=[],
+        )
+        ids = raw.get("use") or []
+        if not isinstance(ids, list) or len(ids) > 30:
+            raise ValueError("use must be list of exact event numbers")
+        if ids != sorted(ids):
+            raise ValueError("keep order of events inside one scene")
+        first = len(clips)
+        pieces = []
+        for eid in ids:
+            if type(eid) != int or not 0 <= eid < len(assets["events"]):
+                raise ValueError("unknown event " + str(eid))
+            if eid in used:
+                raise ValueError("duplicate operation " + str(eid))
+            used.add(eid)
+            e = assets["events"][eid]
+            if e["op"] in ("open", "wait", "reload"):
+                raise ValueError("navigation/wait is not a product moment")
+            lo = max(0, e["at"] - 0.23)
+            hi = min(assets["duration"], e["until"] + 0.09)
+            if hi <= lo:
+                raise ValueError("invalid source range")
+            pieces.append((lo, hi, e))
+        if pieces:
+            n = sum(hi - lo for lo, hi, _ in pieces)
+            if frames < max(len(ids) * 8, n * 7):
+                raise ValueError("unreadable time compression in scene " + str(i))
+            if frames > n * 30 * 3.8 + 36:
+                raise ValueError(
+                    "too much time on operation in scene "
+                    + str(i)
+                    + "; trim or move graphics to separate scene"
+                )
+            offset = now
+            for j, (lo, hi, e) in enumerate(pieces):
+                stop = (
+                    now + frames
+                    if j + 1 == len(pieces)
+                    else offset + round(frames * (hi - lo) / n)
+                )
+                if stop <= offset:
+                    raise ValueError("empty clip")
+                clips.append([offset, stop, lo, hi])
+                evt = {
+                    k: v
+                    for k, v in e.items()
+                    if k not in ("view", "nodes", "layers", "until", "at", "url")
+                }
+                evt.update(
+                    time=round(
+                        (offset + (e["at"] - lo) * (stop - offset) / (hi - lo)) / 30, 5
+                    ),
+                    begin=offset,
+                    stop=stop,
+                )
+                events.append(evt)
+                s["events"].append(evt)
+                boxes = [
+                    r
+                    for r in e.get("layers", [])
+                    if len(r) == 7 and r[5] > 3 and r[6] > 3
+                ]
+                s["layers"].append(boxes)
+                offset = stop
+        if first == len(clips):
+            t = clips[-1][-1] if clips else 0
+            clips.append([now, now + frames, t, t])
+        now += frames
+        scenes.append(s)
+    if not 450 <= now <= 3600:
+        raise ValueError("duration outside 15–120 s: " + str(now / 30))
+    if assets["events"] and not events:
+        raise ValueError("include at least one meaningful recorded product action")
+    return dict(
+        scenes=scenes,
+        clips=clips,
+        events=events,
+        frames=now,
+        brand=str(d["brand"])[:100],
+        idea=d["idea"],
+        art=d["art"],
+    )
+
+
+def briefplan(plan):
+    return {k: v for k, v in plan.items() if k not in ("clips", "events", "scenes")} | {
+        "scenes": [
+            {k: v for k, v in s.items() if k != "layers"} for s in plan["scenes"]
+        ]
+    }
+
+
+def attach(t):
+    register_capture(t)
+
+    async def media(goal):
+        a = t.snapshot("take")
+        if a.get("unavailable"):
+            return dict(duration=0, events=[])
+        return await asyncio.to_thread(geometry, t.path / a["folder"])
+
+    async def verify(goal):
+        proof = t.snapshot("take")
+        if not proof.get("folder"):
+            return dict(
+                usable=[],
+                reject=[],
+                limits="仅可依据原始仓库事实制作概念示意，不得模拟或声称真实操作。",
+                pickup="",
+            )
+        if proof.get("folder"):
+            a = load(t.path / proof["folder"] / "recipe.json")
+            proof = dict(
+                location=a["actions"][0] if a["actions"] else None,
+                media=proof["measure"],
+                observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
+                mode=proof["mode"],
+            )
+        return await t.decide(
+            "review",
+            "独立核对拍摄记录。列出 usable 确实展示有效结果的事件数字ID数组，reject 无效或试错事件，limits 禁止宣传的内容，pickup 缺少关键实拍则给出可行补拍工单，否则空字符串。不要根据鼠标按下推断成功，比较前后状态和变化区域 changed。"
+            + J([proof, summary_events(t.snapshot("assets"))])[:19000],
+            "usable reject limits pickup",
+        )
+
+    async def edit(goal):
+        a = t.snapshot("assets")
+        evidence = t.snapshot("inspection")
+        evidence["usable"] = editorial_ids(a, evidence["usable"])
+        seen = [e for e in summary_events(a) if e["id"] in evidence["usable"]]
+        context = [
+            t.snapshot("understanding"),
+            t.snapshot("story")["brief"],
+            evidence,
+            seen,
+        ]
+        if not evidence["usable"]:
+            a = dict(duration=0, events=[])
+            seen = []
+            context[-1] = []
+        prompt = """你决定最终发布短片。只根据可核实的产品和实拍效果。上次粗剪中存在无效特写、提案中的虚构效果和重复动作。严格按本次实际操作选取内容，不要为无法演示的功能填时间，反复点同一个区域或无实质状态变化的请跳过。每场只说一件事，动态图形和真实局部穿插，片头就交代产品功能，并设计产品名的收束。不要把未验证动作写进文案。单句文案用通顺中文；禁止煽情空话。宁可拆分动作让节奏轻快，每一段的创意须有新的信息或视觉变化。对陌生用户明确产品用途、迫切动机、带来的改变。多场景建立递进关系，全片统一的创意主角；预留让人读懂的短瞬间，避免夸大和教程。时长根据可以讲清的独特内容自行确定，15–120秒。结构不预设，勿为了时长重复，开头立刻吸引。参考高端软件发布广告：把观众问题本身做成视觉演示，让动作触发下一种形态、布局或材质，动词直接变为对象，产品结果带来情绪高潮。短中文词嵌入视觉运动，读完能复述一句话，禁止标题卡、段落说明、无关装饰。
+返回 {"brand":"准确品牌","idea":"核心一句话","art":"定制的视觉母题，色板，跨场景构图和字体","scenes":[{"seconds":秒数,"purpose":"场景信息","visual":"具体发生的对象变化、构图和视觉设计","use":[真实事件整数id],"words":"必要的中文文案，允许空","transition":"跨镜头连续变化","sound":"声音意图"}]}。use 数组严格按数字从小到大列入所选每个动作的id，全片不可重复，不是区间！只用有效实际动作，避开等待、刷新、导航、失败尝试。每个操作源约1.2秒。use 为空则自由图形创作，不能出现伪造软件界面。无有效操作则明确概念示意边界。\n"""
+
+        def check(d):
+            d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
+            compile_cut(d, a)
+            for row in d["scenes"]:
+                if row.get("use") and float(row["seconds"]) > len(row["use"]) * 3.6:
+                    raise ValueError(
+                        "镜头把单次操作拉得过慢，应拆出有独立内容的场景表达"
+                    )
+            if not a["events"] and any(s.get("use") for s in d["scenes"]):
+                raise ValueError("C 概念示意所有use必须为空")
+            if evidence["usable"]:
+                for s in d["scenes"]:
+                    if any(i not in evidence["usable"] for i in s["use"]):
+                        raise ValueError("only use ids " + J(evidence["usable"]))
+
+        if len(evidence["usable"]) <= 3:
+            prompt += (
+                "实拍极少。请先构思独立于界面的品牌动效短片：可从用户痛点、产品解决思路、对象原理演绎、用途、用户收益中自主选择不同角度，"
+                "用原创具象动画形成连续新信息，不得用插画冒充真实软件。每个实拍ID全片只允许出现一次，每个ID最多3.6秒，不能重复展示。"
+                f"因此 use=[] 的原创动画必须总计至少 {max(0, 15 - len(evidence['usable']) * 3.6):.1f} 秒。"
+                "请自行加总各场秒数再交付。不得用重复画面、长时间品牌或空镜头凑时长。"
+            )
+        data = await t.decide(
+            "director",
+            prompt
+            + J(context)[:28000]
+            + "\n严格保留原始离散编号，use 只可选 "
+            + J(evidence["usable"])
+            + "。"
+            + goal
+            + t.brief,
+            "brand idea art scenes",
+            src="review",
+            valid=check,
+        )
+        return compile_cut(data, a)
+
+    t.register("assets", "builder", ["take"], media)
+    t.ledger.put("evidencePolicy", dict(version=2))
+    t.register("inspection", "review", ["assets", "take", "evidencePolicy"], verify)
+    t.register("cut", "director", ["inspection", "design", "position", "assets"], edit)
+
+
+def editorial_ids(data, proposed):
+    seen = set()
+    out = []
+    for event in data["events"]:
+        if event["op"] in ("wait", "open", "reload") or event["id"] not in proposed:
+            continue
+        key = event.get("transitionKey", event["id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(event["id"])
+    return out
+
+
+def unique_actions(scenes, allowed):
+    """An action split across several proposed shots can be consumed only once."""
+    result, used = [], set()
+    for s in scenes:
+        wanted = s.get("use") or []
+        if not isinstance(wanted, list):
+            raise ValueError("use must be an array")
+        chosen = []
+        for x in wanted:
+            if type(x) is int and x in allowed and x not in used:
+                chosen.append(x)
+                used.add(x)
+        if wanted and not chosen:
+            continue
+        clip = dict(s, use=chosen)
+        if chosen:
+            clip["seconds"] = min(float(s["seconds"]), len(chosen) * 3.6)
+        result.append(clip)
+    if sum(float(s["seconds"]) for s in result) < 15:
+        raise ValueError(
+            "重复或拒绝的动作已删，剩余不足15秒。用全屏图形演绎用户痛点和用途，use=[]。不要复述被删的结果。"
+        )
+    return result
+
+
+async def work(repo):
+    t = Crew(repo)
+    try:
+        attach(t)
+        await t.complete(["cut", "soundBrief"])
+        print(briefplan(t.snapshot("cut"))["frames"])
+    finally:
+        await t.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(work(sys.argv[1]))

@@ -1,0 +1,178 @@
+"""Make a local review print from an existing, versioned rehearsal. Never approves a cut."""
+
+import json, sqlite3, re, sys, shutil
+from pathlib import Path
+from hub import save, load, digest, sha
+from projector import vm, setup, Reader, encode_range, mux, HERE
+from choreography import package
+from composition import change_bands
+from audit import read_metrics
+from rhythm import profile
+from picture import check_frames
+
+
+def disputed(report):
+    flagged = set()
+    for row in report.get("issues", []):
+        if not isinstance(row, dict):
+            continue
+        flagged.update(int(n) for n in re.findall(r"\d+", str(row.get("scene", ""))))
+    return flagged
+
+
+def fetch_version(db, key):
+    x = db.execute(
+        "select content,parents from versions where hash=?", (key,)
+    ).fetchone()
+    if not x:
+        raise ValueError("missing source revision")
+    return json.loads(x[0]), json.loads(x[1])
+
+
+def review(f, dest):
+    dest.mkdir(exist_ok=True, parents=True)
+    db = sqlite3.connect((f / "ledger.db").as_uri() + "?mode=ro", uri=True)
+    assembly = db.execute(
+        "select hash from versions where scope='assembly' order by ts desc limit 1"
+    ).fetchone()[0]
+    a, links = fetch_version(db, assembly)
+    p, refs = fetch_version(db, links["cut"])
+    assets, raw = fetch_version(db, refs["assets"])
+    take, _ = fetch_version(db, raw["take"])
+    sound, buses = fetch_version(db, links["soundLock"])
+    tag = sound["choose"]
+    bus, _ = fetch_version(db, buses["mix" + tag])
+    text, _ = fetch_version(db, links["typeMap"])
+    p.update(
+        bpm=bus["bpm"], score=tag, cues=bus["cue"], typeMap=text.get("typeMap", {})
+    )
+    if not take.get("folder"):
+        raise ValueError("no capture in assembly")
+    media = f / take["folder"]
+    for k, c in [
+        ("video.bin", take["raw"]),
+        ("time.json", take["events"]),
+        ("operation.mp4", take["measure"]["digest"]),
+    ]:
+        if sha(media / k) != c:
+            raise ValueError("capture mismatch")
+    score = f / ("master" + tag + ".wav")
+    mix = "original"
+    archived = f / "tracks" / (bus["hash"] + ".wav")
+    if archived.is_file() and sha(archived) == bus["hash"]:
+        score = archived
+    if not score.exists() or sha(score) != bus["hash"]:
+        score = f / a["file"]
+        if sha(score) != a["hash"]:
+            raise ValueError("no matching audio")
+        mix = "archived rehearsal audio"
+    audit = load(f / "audit.json")
+    objections = set()
+    for kind, content, parents in db.execute(
+        "select scope,content,parents from versions where scope in ('visualRead','critique')"
+    ):
+        if json.loads(parents).get("assembly") != assembly:
+            continue
+        v = json.loads(content)
+        if kind == "visualRead":
+            objections.update(disputed(v.get("report", {})))
+        elif v.get("returnTo") != "none":
+            objections.add(v["scene"])
+    if audit.get("approval", {}).get("assembly") == assembly:
+        objections.update(disputed(audit.get("finalFrameRead", {}).get("report", {})))
+    bands = change_bands(media, assets["events"])
+    srcs = []
+    removed = []
+    for s in p["scenes"]:
+        i = s["id"]
+        meta, _ = fetch_version(db, links["scene." + str(i)])
+        file = f / (meta["hash"] + ".js")
+        js = file.read_text("utf8")
+        if digest(js) != meta["hash"]:
+            raise ValueError("script mismatch")
+        srcs.append(js)
+        if not s["events"]:
+            continue
+        for e in s["events"]:
+            e["bands"] = bands.get(e["id"], [])
+        # Keep the introduction. Withhold disputed and unsupported result captions.
+        s["words"] = text.get("copy", {}).get(str(i), s["words"])
+        if i > 0 and (i in objections or not audit.get("finalFrameRead")):
+            removed.append(i)
+            s["words"] = ""
+    db.close()
+    script = package(srcs)
+    rd = Reader(media)
+    print(
+        f.name,
+        "review only",
+        p["frames"],
+        "frames",
+        mix,
+        "suppressed",
+        removed,
+        flush=True,
+    )
+    files = []
+    log = []
+    try:
+        with vm(1400) as v:
+            setup(v, dest, p, script)
+            for s, js in zip(p["scenes"], srcs):
+                key = digest(
+                    [
+                        s,
+                        js,
+                        sha(HERE / "typeset.js"),
+                        sha(HERE / "motionkit.js"),
+                        sha(HERE / "stage.js"),
+                        take["raw"],
+                        p["typeMap"],
+                        p["frames"],
+                        p["brand"],
+                        p["bpm"],
+                        p["cues"],
+                    ]
+                )
+                out = encode_range(v, rd, dest, p, s["start"], s["end"], key)
+                files.append(out)
+                log.extend(load(out.with_suffix(".json"))["frames"])
+    finally:
+        rd.file.close()
+    shots = check_frames(p, log)
+    if any(item["missing"] for item in shots):
+        raise ValueError("missing footage")
+    movie = dest / "review.mp4"
+    mux(dest, files, score, movie, p["frames"] / 30)
+    stats = read_metrics(movie)
+    if (
+        stats["frames"] != p["frames"]
+        or not stats["fullHD"]
+        or not stats["fps30"]
+        or not -25 < float(stats["lufs"]) < -10
+        or float(stats["truePeak"]) >= 0
+    ):
+        raise ValueError(stats)
+    shutil.copyfile(media / "operation.mp4", dest / "operation.mp4")
+    save(
+        dest / "review.json",
+        dict(
+            assembly=assembly,
+            movie=sha(movie),
+            audio=mix,
+            source=take["folder"],
+            sourceHash=take["raw"],
+            stats=stats,
+            profile=profile(movie),
+            shots=shots,
+            captionOmissions=removed,
+            release=False,
+        ),
+    )
+    print(f.name, stats["frames"], stats["lufs"], flush=True)
+
+
+if __name__ == "__main__":
+    for path in sys.argv[1:]:
+        src = Path(path).resolve()
+        review(src, src / "review-print")

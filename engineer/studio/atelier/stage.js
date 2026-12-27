@@ -1,10 +1,22 @@
 "use strict";
 const out=document.createElement('canvas'), C=out.getContext('2d',{alpha:false});
 const W=1920,H=1080,PI=Math.PI,TAU=PI*2,clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x)),
- mix=(a,b,u)=>a+(b-a)*u,smooth=x=>clamp(x)**2*(3-2*clamp(x)),
+ mix=(a,b,u)=>typeof a==='string' && typeof b==='string' ? blendInk(a,b,u) : a+(b-a)*u,smooth=x=>clamp(x)**2*(3-2*clamp(x)),
  ramp=(a,b,t)=>smooth((t-a)/(b-a)), ease=x=>1-(1-clamp(x))**4,
  spring=x=>1-Math.exp(-7*clamp(x))*Math.cos(10*clamp(x));
 const fit=(x,a,b)=>clamp((x-a)/(b-a));
+function blendInk(a,b,u){
+ function rgba(v){
+  if(v[0]==='#'){
+   let h=v.slice(1);if(h.length<=4)h=h.split('').map(k=>k+k).join('');
+   return [0,2,4,6].map(i=>i===6?(h.length===8?parseInt(h.slice(6),16)/255:1):parseInt(h.slice(i,i+2),16))
+  }
+  let q=v.match(/[.\d]+/g)?.map(Number)||[0,0,0];
+  return [...q.slice(0,3),q[3]??1]
+ }
+ const r=rgba(a),s=rgba(b);
+ return 'rgba('+r.map((v,i)=>v+(s[i]-v)*clamp(u)).join(',')+')'
+}
 let frame=new Image(), serial=-1, marks=[], seen=false, glyphs=[], objects={};
 function color(c){C.fillStyle=c}
 function rect(x,y,w,h,c,r=0){
@@ -16,7 +28,8 @@ function local(x,y,s,a,fn,alpha=1){
  C.save();C.globalAlpha*=clamp(alpha);C.translate(x,y);C.rotate(a);C.scale(s,s);fn();C.restore()
 }
 function grad(x,y,x1,y1,...colors){
- let g=C.createLinearGradient(x,y,x1,y1);colors.forEach((c,i)=>g.addColorStop(i/(colors.length-1),c));return g
+ if(colors.length===1 && Array.isArray(colors[0]))colors=colors[0];
+ let g=C.createLinearGradient(x,y,x1,y1);colors.forEach((c,i)=>Array.isArray(c)?g.addColorStop(c[0],c[1]):g.addColorStop(i/Math.max(1,colors.length-1),c));return g
 }
 function glow(x,y,r,c){
  if(r<=0)return;let g=C.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,c);g.addColorStop(1,'rgba(0,0,0,0)');disk(x,y,r,g)

@@ -1,0 +1,135 @@
+"""Stateful B route. Rehearse against the original frontend, then shoot on a new guest."""
+
+from record import *
+from build import prepare, build
+from discover import sourcepack
+from explorer import Expedition
+
+
+async def tour(t, v, brief):
+    state = await asyncio.to_thread(op, v, "init")
+    history = []
+    for turn in range(24):
+        report = J(trimlog(traffic(v))[-9:])[-1700:]
+        task = (
+            """执行导演的场景需求，不要固定为单字段编辑。只能操作隔离机中当前真实前端与演示服务。先根据可见状态验证入口、必要时演示账号登录，排练核心任务。操作必须有明确结果。禁止执行脚本或改DOM。返回JSON {"note":"看到的变化","actions":[{"op":"click","x":整数,"y":整数}]}。支持click/fill(加text)/key(text)/button(text)/scroll/drag(增加x2,y2)/reload/goto(route本地相对路径)。视图1536x864。页面变化等下一轮观察。结束给 {"done":true,"result":"可见结果和限制"}，服务缺陷给 {"repair":"具体证据"}。"""
+            + brief[:3400]
+            + " 服务摘要 "
+            + t.text("service.py")[:2100]
+            + "历史"
+            + J(history)[-1600:]
+            + "状态"
+            + summary(state)
+            + "流量"
+            + report
+        )
+        a = parsed(await t.ask("builder", task, "director", turns=1))
+        if a.get("repair"):
+            raise ValueError(str(a["repair"])[:530] + report)
+        if a.get("done") and any(
+            x["op"] in ["click", "fill", "drag", "button", "key"] for x in history
+        ):
+            return dict(actions=history, conclusion=a.get("result", ""))
+        for x in a.get("actions", [])[:6]:
+            if x.get("op") not in (
+                "goto",
+                "click",
+                "button",
+                "fill",
+                "key",
+                "scroll",
+                "drag",
+                "reload",
+                "wait",
+            ):
+                continue
+            try:
+                state = await asyncio.to_thread(op, v, "step", actions=[x])
+                history.extend(state["actions"])
+            except ValueError:
+                state = await asyncio.to_thread(op, v, "step", actions=[])
+                break
+    raise ValueError("incomplete rehearsal " + report)
+
+
+def film_b(t, name, recipe):
+    f = t.path / name
+    f.mkdir(exist_ok=True)
+    with vm(1460) as v:
+        deploy(v, t.path)
+        state = op(v, "init")
+        op(v, "startCamera")
+        views = [state["state"]]
+        try:
+            for x in recipe["actions"]:
+                state = op(v, "step", actions=[x])
+                views.append(state["state"])
+        finally:
+            op(v, "stopCamera")
+        for key in ["time.json", "video.bin"]:
+            pull(v, key, f / key, 185000000)
+        rows = traffic(v)
+    if not rows or not any(200 <= int(r["status"]) < 300 for r in rows):
+        raise ValueError("no service response")
+    save(f / "recipe.json", recipe)
+    save(f / "evidence.json", dict(views=views, traffic=rows))
+    encode(f)
+    return dict(
+        folder=name,
+        mode="stateful",
+        measure=load(f / "measure.json"),
+        raw=sha(f / "video.bin"),
+        events=sha(f / "time.json"),
+        notes=recipe["conclusion"],
+        route=dict(
+            path="B",
+            boundary="原始前端与本地模拟服务，不能证明生产后端行为、权限、性能或持久化",
+        ),
+    )
+
+
+async def stateful(crew, brief):
+    await asyncio.to_thread(prepare, crew.repo)
+    t = Project(crew.repo)
+    try:
+
+        async def model_service():
+            t.store("facts.md", J(crew.snapshot("understanding")))
+            t.store("shoot-brief.md", brief)
+            req = await t.ask(
+                "builder",
+                "查阅原前端真实调用与后端契约，根据导演的操作目标设计有状态模拟协议。列出认证、路由、数据结构、请求响应、异常与关联状态。仅在本地演示。"
+                + brief
+                + sourcepack(t)[:8400],
+                "director",
+                turns=7,
+            )
+            t.store("contract.md", req)
+            t.ledger.put("contract", req, ["source"])
+            await mock(
+                t,
+                "根据实际场景生成数据和接口，关键状态必须可以通过页面读回。"
+                + brief[:2100],
+            )
+
+        async def web():
+            if not (t.path / "app.tgz").is_file():
+                await asyncio.to_thread(build, crew.repo)
+
+        for x in await asyncio.gather(web(), model_service(), return_exceptions=True):
+            if isinstance(x, Exception):
+                raise x
+        for i in range(3):
+            try:
+                with vm(1440) as v:
+                    deploy(v, t.path)
+                    recipe = await tour(t, v, brief)
+                return await asyncio.to_thread(
+                    film_b, t, "raw-" + digest([brief, recipe])[:10], recipe
+                )
+            except (KeyError, ValueError) as exc:
+                if i == 2:
+                    raise
+                await mock(t, str(exc)[:1700])
+    finally:
+        await t.closeall()

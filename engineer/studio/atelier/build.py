@@ -111,7 +111,52 @@ def clients(repo):
 
 
 @contextlib.contextmanager
+def worker_slot():
+    """Bound the combined memory footprint of independent CLI and web workers."""
+    DATA.mkdir(parents=True, exist_ok=True)
+    with (DATA / "atelier-vm.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            if not lock.tell():
+                lock.write(b"0")
+                lock.flush()
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (11, 13, 36):
+                        raise
+                    if (ROOT / "cancel").exists():
+                        raise RuntimeError("cancelled")
+                    time.sleep(0.45)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
 def vm(memory=1800):
+    with worker_slot(), contextlib.ExitStack() as stack:
+        for attempt in range(2):
+            try:
+                guest = stack.enter_context(boot_worker(memory))
+                break
+            except (RuntimeError, BrokenPipeError) as exc:
+                if attempt or not any(
+                    k in str(exc) for k in ("KVM", "kernel", "guest connection", "pipe")
+                ):
+                    raise
+                time.sleep(2)
+        yield guest
+
+
+@contextlib.contextmanager
+def boot_worker(memory):
     with tempfile.TemporaryDirectory() as tmp:
         spec = importlib.util.spec_from_file_location(
             "atelier_machine", machine.__file__
@@ -129,6 +174,13 @@ def vm(memory=1800):
         p.write_text(
             (machine.BASE / "vm/guest.py")
             .read_text("utf8")
+            .replace(
+                "        if x.get('id')==seq:",
+                """        if x.get('method')=='Page.javascriptDialogOpening':
+            events.append('dismissed native dialog: '+str(x.get('params',{}).get('type')))
+            web.send(json.dumps(dict(id=1000000+seq,method='Page.handleJavaScriptDialog',params=dict(accept=False))))
+        if x.get('id')==seq:""",
+            )
             .replace("def dispatch(x):", extra + "\n    "),
             encoding="utf8",
             newline="\n",

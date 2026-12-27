@@ -20,6 +20,8 @@ class Expedition:
     def execute(self, name, a):
         if name == "shell":
             cmd = a["command"]
+            if re.search(r"\bsleep\s+(?:[6-9]|\d\d+)\b", cmd):
+                return "不可用长时间sleep等待。用短命令查看启动日志，或转到其他入口。"
             if self.stage == "component" and (
                 re.search(r"(^|[;& ])sleep\s+[1-9]\d", cmd)
                 or re.search(r"(pnpm|yarn|npm) (ci|install)(\s*($|[;&]))", cmd)
@@ -68,6 +70,21 @@ class Expedition:
             self.t.emit("builder", op, "observation", str(result)[:2300])
             return str(result)[:4400]
 
+    def rebuild(self):
+        """Replay the saved guest commands in a fresh VM, never on the host."""
+        recipe = load(self.f / "recipe.json")
+        if not recipe.get("actions"):
+            raise ValueError("missing recorded inputs")
+        with vm(1500) as v:
+            self.v = v
+            v.serve()
+            if v.load(self.archive)["status"] != 0:
+                raise ValueError("source unpack")
+            op(v, "init")
+            for x in recipe["commands"]:
+                self.execute("shell", x)
+            self.playback(v)
+
     def playback(self, v):
         recipe = load(self.f / "recipe.json")
         attempts = recipe["actions"]
@@ -81,7 +98,7 @@ class Expedition:
         op(v, "startCamera")
         views = [before["state"]]
         try:
-            for a in attempts[i + 1 :]:
+            for a in attempts[i + 1 : 60]:
                 r = op(v, "step", actions=[a])
                 views.append(r["state"])
         finally:
@@ -112,9 +129,10 @@ class Expedition:
                 result = await t.ask(
                     "builder",
                     """用隔离虚拟机运行原软件或仓库附带的真实示例，并在 Chromium 完成一个有意义的输入→反馈→结果。shell 仅在隔离机 /work，绝对禁止改产品代码、伪造UI/结果、访问外网或实际账号。可写最小加载器引用仓库已有库。只有本地回环和受控依赖代理。优先仓库已有构建文件、示例和原生启动脚本，长服务使用background=true。browser 仅执行 open 本地地址、click、fill、drag、key、scroll 等真实操作。末尾简明说明证实了什么和没能证明什么。没有成功必须明确失败。"""
-                    + goal,
+                    + goal
+                    + "\n环境已自动录制动作，完成后用自然语言只总结本次实际操作和限制，禁止重复前面规划JSON。最多18个浏览器动作，遇到原生对话框自动取消，不要反复点击或长时间等待。",
                     "director",
-                    turns=18 if self.stage == "component" else 13,
+                    turns=18 if self.stage == "component" else 22,
                 )
                 save(
                     self.f / "recipe.json",

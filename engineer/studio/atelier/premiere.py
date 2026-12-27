@@ -1,0 +1,344 @@
+"""Only pinned media is exportable. A technical candidate always needs an audience review."""
+
+from choreography import *
+from picture import Blank
+from screening import watch, evidence_titles
+import shutil
+
+
+def effective_story(t):
+    p = plan_for(t)
+    return dict(
+        brand=p["brand"],
+        task=t.snapshot("sourceCopy"),
+        scenes=[
+            dict(id=s["id"], words=s["words"], actions=len(s["events"]))
+            for s in p["scenes"]
+        ],
+    )
+
+
+def text_summary(t):
+    a = t.snapshot("assembly")
+    return dict(
+        measured=a["profile"],
+        scenes=a["scenes"],
+        claims=t.snapshot("inspection"),
+        story=effective_story(t),
+        sound=t.snapshot("soundLock"),
+        observed=t.snapshot("visualRead"),
+    )
+
+
+async def critique(t, goal):
+    ctx = text_summary(t)
+
+    def valid(d):
+        if d["returnTo"] not in (
+            "director",
+            "motion",
+            "music",
+            "builder",
+            "none",
+            "research",
+            "marketing",
+        ):
+            raise ValueError("returnTo")
+        if type(d["scene"]) != int or not 0 <= d["scene"] < len(ctx["scenes"]):
+            raise ValueError("scene number")
+
+    return await t.decide(
+        "review",
+        "你审的是成片日志、信号统计和叙事，不得假称看过画面、听过音频。纯图形、动态文字、品牌场景本就不应使用实拍，used=0 在无实际事件的场景合法。missing 数组才标识有实拍计划却没有出现的动作。指出最严重的一项可执行缺陷，只有能证实且能通过实际重新制作改善才退回。静止占比quietFrames，视觉变化motion，音头accentRate只作参考。镜头漏用、焦点错失、声画错位、重复、文案跨越证据都需要核查。返回 verdict 结论，scene 场景号从0起，returnTo 写 motion(换该场动画)、music(重写音乐)、director(重剪)、builder(重拍)、research、marketing 或 none，task 具体修改要求和验收依据。仅推测或主观不确定留待用户审片。"
+        + J(ctx)[:14000]
+        + goal,
+        "verdict scene returnTo task",
+        valid=valid,
+    )
+
+
+async def revise(t, order, author="review"):
+    target = order["returnTo"]
+    if target == "none":
+        return False
+    label = {
+        "director": "cut",
+        "music": "mix" + t.snapshot("soundLock")["choose"],
+        "motion": "scene." + str(order["scene"]),
+        "builder": "take",
+        "research": "understanding",
+        "marketing": "position",
+    }[target]
+    job = str(order["task"])[:1000]
+    token = digest([label, job, t.ledger.head(label)])
+    if t.ledger.head("repair." + token):
+        return False
+    t.note(author, target, "finding", dict(task=job, scope=label))
+    previous = t.ledger.head(label)
+    try:
+        await t.execute(label, author, job, fresh=True)
+        if not t.ledger.head(label):
+            return False
+        t.ledger.put(
+            "repair." + token, dict(old=previous, new=t.ledger.head(label), reason=job)
+        )
+        return t.ledger.head(label) != previous
+    except (RuntimeError, ValueError) as ex:
+        if str(ex) == "DeepSeek HTTP 402":
+            raise
+        t.note(target, author, "blocked", dict(error=str(ex)[:400]))
+        if not t.ledger.head(label):
+            raise
+        return False
+
+
+async def approve(t, goal):
+    s = t.snapshot("critique")
+    data = await t.decide(
+        "director",
+        "请逐条核对实拍、文案、音画信号和审片决定。不得声称自己看过音视频。没有事件的场景允许纯图形和动态字，missing数组为空则没有漏用已选事件。记录summary及releaseBlockers数组。候选仅供人工诊断，存在阻断项不能标成可发布。"
+        + J([s, effective_story(t), t.snapshot("assembly")["profile"]])
+        + goal,
+        "summary releaseBlockers",
+        src="review",
+    )
+    return dict(
+        decision=data,
+        assembly=t.ledger.head("assembly"),
+        score=t.ledger.head("soundLock"),
+        cut=t.ledger.head("cut"),
+        humanApproved=False,
+    )
+
+
+async def review_cut(t):
+    await animatic(t)
+
+    async def frame_read(goal):
+        return await watch(t, t.path / t.snapshot("assembly")["file"], plan_for(t))
+
+    t.register("visualRead", "review", ["assembly"], frame_read)
+
+    async def verify_copy(goal):
+        return await evidence_titles(t, plan_for(t))
+
+    t.register("sourceCopy", "marketing", ["take", "cut"], verify_copy)
+    t.register(
+        "critique",
+        "review",
+        ["assembly", "inspection", "visualRead"],
+        lambda goal: critique(t, goal),
+    )
+    t.register(
+        "candidate",
+        "director",
+        ["assembly", "critique", "soundLock", "cut"],
+        lambda goal: approve(t, goal),
+    )
+    seen_issues = set()
+    for attempt in range(4):
+        await t.execute("visualRead", "director")
+        correction = await t.execute("sourceCopy", "review")
+        if (
+            t.snapshot("typeMap").get("screened") != t.ledger.head("sourceCopy")
+            and correction["copy"]
+        ):
+            old = t.snapshot("typeMap")
+            t.ledger.put(
+                "typeMap",
+                dict(
+                    old, screened=t.ledger.head("sourceCopy"), copy=correction["copy"]
+                ),
+                ["artDirection"],
+            )
+            await animatic(t)
+            await t.execute("visualRead", "director")
+        order = await t.execute("critique", "director")
+        delegated = t.scene_db.execute(
+            "select count(*) from jobs where src='review' and goal like 'take %'"
+        ).fetchone()[0]
+        problem = (order["returnTo"], order["scene"])
+        if (
+            attempt >= 3
+            or problem in seen_issues
+            or (order["returnTo"] == "builder" and delegated)
+            or not await revise(t, order)
+        ):
+            break
+        seen_issues.add(problem)
+        await animatic(t)
+    await t.execute("candidate", "review")
+
+
+def output(t):
+    p = plan_for(t)
+    f = t.path
+    active = t.snapshot("candidate")
+    a = t.snapshot("assembly")
+    take = t.snapshot("take")
+    if (
+        active["assembly"] != t.ledger.head("assembly")
+        or active["score"] != t.ledger.head("soundLock")
+        or active["cut"] != t.ledger.head("cut")
+    ):
+        raise ValueError("stale candidate")
+    script = (f / a["program"]).read_text("utf8")
+    wav = f / ("master" + p["score"] + ".wav")
+    if (
+        digest(script) != a["codeHash"]
+        or sha(wav) != t.snapshot("mix" + p["score"])["hash"]
+    ):
+        raise ValueError("stale source")
+    recorded = bool(take.get("folder") and p["events"])
+    if recorded and not valid_take(t, take):
+        raise ValueError("raw source was replaced")
+    rd = Reader(f / take["folder"]) if recorded else Blank()
+    files = []
+    parts = []
+    evidence = []
+    try:
+        with vm(1390) as v:
+            setup(v, f, p, script)
+            for s in p["scenes"]:
+                if (ROOT / "cancel").exists():
+                    raise asyncio.CancelledError
+                scope = "scene." + str(s["id"])
+                key = digest(
+                    [
+                        t.ledger.head(scope),
+                        s,
+                        sha(HERE / "stage.js"),
+                        sha(HERE / "motionkit.js"),
+                        take.get("raw"),
+                        p["bpm"],
+                        p["cues"],
+                        p["brand"],
+                        p["frames"],
+                        p["typeMap"],
+                        sha(HERE / "typeset.js"),
+                    ]
+                )
+                t.notify("合成镜头 " + str(s["id"] + 1) + " / " + str(len(p["scenes"])))
+                path = encode_range(v, rd, f, p, s["start"], s["end"], key)
+                files.append(path)
+                parts.append(
+                    dict(
+                        file=path.name,
+                        fromFrame=s["start"],
+                        end=s["end"],
+                        sha=sha(path),
+                    )
+                )
+                evidence.extend(load(path.with_suffix(".json"))["frames"])
+    finally:
+        rd.file.close()
+    record = check_frames(p, evidence)
+    if any(s["missing"] for s in record):
+        raise ValueError("missing capture in final")
+    name = "cut-" + t.ledger.head("candidate")[:16] + ".mp4"
+    mux(f, files, wav, f / name, p["frames"] / 30)
+    metrics = read_metrics(f / name)
+    if not (
+        metrics["fullHD"]
+        and metrics["fps30"]
+        and metrics["frames"] == p["frames"]
+        and -22 < float(metrics["lufs"]) < -10
+        and float(metrics["truePeak"]) < 0
+    ):
+        raise ValueError("technical export failed " + J(metrics)[:380])
+    if len(metrics["flat"]) > max(8, 0.03 * p["frames"]):
+        raise ValueError("excess blank frames")
+    route = (
+        take.get("route", {})
+        if recorded
+        else dict(path="C", boundary="源码概念示意，无实拍证明")
+    )
+    result = dict(
+        repo=t.repo,
+        verified=True,
+        version=t.ledger.head("candidate"),
+        sha=sha(f / name),
+        media=metrics,
+        route=route,
+        mainCapture=take["folder"] + "/operation.mp4" if recorded else "none",
+        disclosure=(
+            "隔离环境交互录像 · 仅证明演示范围 · 待审片"
+            if recorded
+            else "概念示意 · 未验证真实交互"
+        )
+        if route.get("path") != "B"
+        else "原前端 + 模拟服务 · 待审片",
+        full=name,
+        profile=profile(f / name),
+        shots=record,
+        critique=t.snapshot("critique"),
+        visualRead=t.snapshot("visualRead"),
+        approval=active,
+        parts=parts,
+        humanReview="pending",
+        creativeRating=None,
+        recorded=recorded,
+    )
+    if active["decision"].get("releaseBlockers"):
+        result["disclosure"] = "存在审片异议 · " + result["disclosure"]
+    save(
+        f / "manifest.json",
+        dict(
+            plan=p,
+            technical=result,
+            script=a["program"],
+            wav=wav.name,
+            source=take,
+            sourceCode=t.snapshot("repository"),
+        ),
+    )
+    shutil.copyfile(f / name, f / "spot.pending")
+    (f / "spot.pending").replace(f / "spot.mp4")
+    save(f / "audit.json", result)
+    return result
+
+
+async def produce(repo):
+    t = Crew(repo)
+    try:
+        register(t)
+        await review_cut(t)
+        prior = load(t.path / "audit.json")
+        if (
+            prior.get("version") == t.ledger.head("candidate")
+            and (t.path / "spot.mp4").exists()
+            and prior.get("sha") == sha(t.path / "spot.mp4")
+        ):
+            if prior.get("finalFrameRead", {}).get("media") == prior["sha"]:
+                return prior
+            result = prior
+        else:
+            result = output(t)
+        result["finalFrameRead"] = await watch(t, t.path / "spot.mp4", plan_for(t))
+        save(t.path / "audit.json", result)
+        t.ledger.put("reviewFile", result, ["candidate"])
+        t.notify("已生成待审片版本 · " + str(result["media"]["frames"] / 30) + " 秒")
+        return result
+    finally:
+        await t.close()
+
+
+async def worker(repo):
+    state = "incomplete"
+    failure = None
+    try:
+        await produce(repo)
+        state = "review"
+    except asyncio.CancelledError:
+        state = "cancelled"
+    except Exception as exc:
+        if str(exc) == "DeepSeek HTTP 402":
+            failure = "billing"
+        traceback.print_exc()
+    finally:
+        save(ROOT / "state.json", dict(state=state, failure=failure))
+    return state
+
+
+if __name__ == "__main__":
+    asyncio.run(produce(sys.argv[1]))

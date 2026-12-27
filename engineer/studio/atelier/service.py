@@ -89,7 +89,7 @@ def execute(i):
             (folder / "state.json").unlink(missing_ok=True)
             with (folder / "worker.log").open("ab") as log:
                 child = subprocess.Popen(
-                    [sys.executable, "-S", str(HERE / "workflow.py"), p["repo"]],
+                    [sys.executable, "-S", str(HERE / "production.py"), p["repo"]],
                     env=dict(
                         os.environ,
                         LK_FILMS=str(folder),
@@ -152,15 +152,25 @@ def cuts(i: str):
         or sha(f / "spot.mp4") != q["sha"]
     ):
         return []
+    review=load(f/"review-print/review.json")
+    selected="spot.mp4"
+    if (review and review.get("assembly")==q.get("approval",{}).get("assembly")
+        and (f/"review-print/review.mp4").is_file()
+        and sha(f/"review-print/review.mp4")==review["movie"]):
+        selected="review-print/review.mp4"
+        q["version"]=review["movie"]
+        q["disclosure"]="实拍审片稿 · 尚未通过发布验收"
     return [
         dict(
             file=k,
             src=f"/projects/{i}/media/{k}",
             version=q["version"],
-            disclosure="原项目前端操作 · 本地模拟服务和数据 · 待审片",
+            disclosure=q.get(
+                "disclosure", "原项目前端操作 · 本地模拟服务和数据 · 待审片"
+            ),
         )
         for k in [
-            "spot.mp4",
+            selected,
             q.get("mainCapture", "master/operation.mp4"),
             "masterA.wav",
             "masterB.wav",
@@ -186,10 +196,19 @@ def events(i, after=0):
 def status(i):
     p = find(i)
     e = events(i)
+    folder = Path(p["path"]).parent
+    billing = False
+    if p["state"] == "incomplete":
+        billing = load(folder / "state.json").get("failure") == "billing"
+        if not billing and (folder / "worker.log").is_file():
+            with (folder / "worker.log").open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, 2) - 256))
+                billing = stream.read().strip().endswith(b"DeepSeek HTTP 402")
     return dict(
         id=i,
         repo=p["repo"],
         state=p["state"],
+        billing=billing,
         message=e[-1]["message"] if e else "",
         cuts=cuts(i) if p["state"] == "review" else [],
     )
@@ -300,7 +319,7 @@ def media(i: str, key: str):
 
 
 def demo_index():
-    for path in ROOT.glob("*--*/audit.json"):
+    for path in [*ROOT.glob("*--*/audit.json"), *ROOT.glob("cinema/*--*/audit.json")]:
         a = load(path)
         if not a.get("verified"):
             continue

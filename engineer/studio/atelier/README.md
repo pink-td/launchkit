@@ -1,5 +1,7 @@
 # LaunchKit 本地试映分支
 
+当前网页和命令行已切换到 [多场景制作引擎](PRODUCTION.md)。以下首版实验记录仅供回归对照。使用本地试映稿请打开 `engineer/runs/atelier/screening.html`。
+
 入口为本目录的 `Trial.cmd`，保留旧入口以便比较。依赖沿用 LAUNCHKIT-Studio 下的 .runtime、node_modules、.env 和隔离工作镜像。不要在源仓目录内保存密钥。仅限本地开发机使用。
 
 ## 使用

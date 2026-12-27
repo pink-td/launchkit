@@ -134,7 +134,7 @@ class Ledger:
             self.event(status, d, s, dict(id=task, reason=reason, goal=goal))
             return task
 
-    def claim(self, w, ttl=480):
+    def claim(self, w, ttl=480, task_id=None):
         db = self.db
         with db:
             db.execute(
@@ -142,9 +142,9 @@ class Ledger:
                 (time.time(),),
             )
             row = db.execute(
-                """select * from jobs j where dst=? and state='ready' and not exists
+                """select * from jobs j where dst=? and (? is null or j.id=?) and state='ready' and not exists
         (select 1 from deps d join jobs p on d.parent=p.id where child=j.id and p.state!='accepted') order by id limit 1""",
-                (w,),
+                (w, task_id, task_id),
             ).fetchone()
             if not row:
                 return
