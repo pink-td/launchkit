@@ -1,5 +1,11 @@
 # LaunchKit Studio
 
+> **当前开发请从这里开始**　[架构共识](docs/共识.md) · [开发实施与验收手册](docs/开发实施与验收手册.md) · [逐项交付验收单](docs/交付验收单模板.md) · [开发交接](docs/开发交接.md)
+>
+> 当前本地制作入口为 [Trial.cmd](engineer/studio/atelier/Trial.cmd)，运行条件见 [制作说明](engineer/studio/atelier/PRODUCTION.md)。下方旧版的安装、录制与默认无声导出说明仅作历史对照。
+
+## 历史版本说明
+
 LaunchKit Studio 把公开 GitHub 上的浏览器项目做成展示产品功能的短片。它从固定提交开始，启动实际应用，录下关键操作和结果，再将原生画面剪成可回看的 MP4。
 
 ## 功能
