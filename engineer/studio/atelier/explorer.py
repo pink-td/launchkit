@@ -199,12 +199,18 @@ class Expedition:
                 if name in ["shell", "browser"]:
                     t.extra[name] = (menu, lambda a, k=name: self.invoke(k, a))
             try:
+                sample=None
                 if self.stage == "component":
+                    from showcase import try_sample
+                    try:
+                        sample=await try_sample(self,goal)
+                    except (ValueError,KeyError,TypeError) as exc:
+                        t.note("builder","director","mountFailure",dict(error=str(exc)[:200]))
                     goal = (
                         "【重点】上轮整库依赖构建未提供可靠的交互证据。切换到真实组件挂载或仓库自带示例。不要安装整个项目，不要重复等待。先定位所需独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
                         + goal
                     )
-                result = await t.ask(
+                result = sample or await t.ask(
                     "builder",
                     """用隔离虚拟机运行原软件或仓库附带的真实示例，并在 Chromium 完成一个有意义的输入→反馈→结果。shell 仅在隔离机 /work，绝对禁止改产品代码、伪造UI/结果、访问外网或实际账号。可写最小加载器引用仓库已有库。只有本地回环和受控依赖代理。优先仓库已有构建文件、示例和原生启动脚本，长服务使用background=true。browser 仅执行 open 本地地址、click、fill、drag、key、scroll 等真实操作。末尾简明说明证实了什么和没能证明什么。没有成功必须明确失败。"""
                     + goal
@@ -217,6 +223,7 @@ class Expedition:
                     dict(
                         commands=self.shells,
                         actions=select_run(self.steps),
+                        mount=getattr(self,"mount",None),
                         conclusion=result,
                     ),
                 )

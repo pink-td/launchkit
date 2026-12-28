@@ -41,7 +41,20 @@ def review(f, dest):
     take, _ = fetch_version(db, raw["take"])
     sound, buses = fetch_version(db, links["soundLock"])
     tag = sound["choose"]
-    bus, _ = fetch_version(db, buses["mix" + tag])
+    bus, mix_inputs = fetch_version(db, buses["mix" + tag])
+    if "concert" in mix_inputs:
+        from phrasing import conform
+        if mix_inputs["cut"] != links["cut"]:
+            raise ValueError("score and picture use different edits")
+        meeting, _ = fetch_version(db, mix_inputs["concert"])
+        p = conform(p, meeting)
+        p["sync"] = meeting["brief"]["hits"]
+        p["treatments"] = meeting["shots"]
+        if "blocking" in mix_inputs:
+            camera, _ = fetch_version(db, mix_inputs["blocking"])
+            p["paths"] = camera["tracks"]
+            for scene, treatment in camera.get("treatments", {}).items():
+                p["treatments"][int(scene)]["treatment"] = treatment
     text, _ = fetch_version(db, links["typeMap"])
     p.update(
         bpm=bus["bpm"], score=tag, cues=bus["cue"], typeMap=text.get("typeMap", {})
@@ -81,6 +94,9 @@ def review(f, dest):
     if audit.get("approval", {}).get("assembly") == assembly:
         objections.update(disputed(audit.get("finalFrameRead", {}).get("report", {})))
     bands = change_bands(media, assets["events"])
+    if "blocking" in mix_inputs:
+        from framing import study
+        p["details"] = study(media, p)
     srcs = []
     removed = []
     for s in p["scenes"]:

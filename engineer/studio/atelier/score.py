@@ -5,6 +5,7 @@ from audio_design import normalize, write
 from instruments import Mixer, BANK, FX, SR, np, effect
 import subprocess as sp
 from projector import FF
+from phrasing import performed
 
 voices = (
     list(BANK)
@@ -126,6 +127,8 @@ def measure(x):
 
 
 def session(folder, plan, score, tag):
+    from groove import pulse_map
+    alignment=[]
     D = plan["frames"] / 30
     beat = 60 / float(score["bpm"])
     music = Mixer(D)
@@ -147,6 +150,9 @@ def session(folder, plan, score, tag):
             start if part.get("reset") else math.ceil((start - 0.00001) / beat) * beat
         )
         for i, (k, notes) in enumerate(part["tracks"].items()):
+            if i == 0:
+                warp, cues = pulse_map(s,part,score,first,beat,swing)
+                alignment.extend(cues)
             for rep in range(math.ceil(length / period)):
                 for b, n, d, g in notes:
                     nbeat = float(b)
@@ -159,6 +165,7 @@ def session(folder, plan, score, tag):
                     )
                     if t >= end - 0.015:
                         continue
+                    t = warp(t)
                     g = float(g) * 0.48
                     if k in ("hat", "brushed", "tick"):
                         g *= 0.48
@@ -250,7 +257,7 @@ def session(folder, plan, score, tag):
     music.buf += pulse.buf
     save(
         folder / ("timing" + tag + ".json"),
-        dict(notes=timing, actions=cue, hardSync=sorted(strong), ensemble=added),
+        dict(notes=timing, actions=cue, hardSync=sorted(strong), ensemble=added, alignment=alignment),
     )
     selected = score.get("licensed")
     if selected and selected not in sources:
@@ -320,6 +327,7 @@ def session(folder, plan, score, tag):
         hash=audio_hash,
         cue=cue,
         analysis=measure(music.buf),
+        alignment=alignment,
         bpm=license.get("bpm", analysis["estimatedBpm"]) if selected else score["bpm"],
         idea=score["idea"],
     )
@@ -329,6 +337,8 @@ def register_audio(t):
     from studio_room import register as room
 
     room(t)
+    import blocking
+    blocking.register(t)
     sources = catalog()
     t.ledger.put(
         "scorePolicy",
@@ -341,6 +351,7 @@ def register_audio(t):
                     "instruments.py",
                     "mastering.py",
                     "arrangement.py",
+                    "groove.py",
                 )
             ],
             mode="original-music",
@@ -351,7 +362,7 @@ def register_audio(t):
     )
 
     async def compose(tag, goal):
-        plan = t.snapshot("cut")
+        plan = performed(t)
         points = [
             (s["id"], s["seconds"], s["sound"], s["purpose"]) for s in plan["scenes"]
         ]
@@ -362,6 +373,7 @@ def register_audio(t):
             else options
         )
         meeting = t.snapshot("concert")
+        blocks = t.snapshot("blocking")["tracks"]
         style = meeting["music"][tag]
         tracks = J({k: describe(wav) for k, (wav, _) in sources.items()})
         prompt = (
@@ -389,11 +401,11 @@ def register_audio(t):
         prompt += J(
             dict(
                 anchors=meeting["brief"]["hits"],
-                events=[[e["id"], e["time"]] for e in plan["events"]],
+                events=[[e["id"], e["time"], round(blocks[str(e["id"])]["turn"]/30,3)] for e in plan["events"]],
                 decision=meeting["brief"]["decisions"]["music"],
             )
         )
-        prompt += " 必须严格使用已定bpm，不可出错。曲谱中全部key只能来自给定清单，不得嵌套额外层级。"
+        prompt += " events每行是事件号、动作秒、动效师提交的结果转折秒。用旋律回应结果，保留弱起与呼吸。开头要有明确辨识度的动机。请为各段写出不同的句尾和力度。必须严格使用已定bpm。曲谱中全部key只能来自给定清单，不得嵌套额外层级。"
         fail = ""
         for _ in range(4):
             m = await t.llm(
@@ -416,6 +428,7 @@ def register_audio(t):
         else:
             raise ValueError(fail)
         score["sync"] = meeting["brief"]["hits"]
+        score["turns"] = {k:v["turn"] for k,v in blocks.items()}
         save(t.path / ("composition" + tag + ".json"), score)
         return await asyncio.to_thread(session, t.path, plan, score, tag)
 
@@ -423,7 +436,7 @@ def register_audio(t):
         t.register(
             "mix" + tag,
             "music",
-            ["cut", "soundBrief", "scorePolicy", "concert"],
+            ["cut", "soundBrief", "scorePolicy", "concert", "blocking"],
             lambda g, x=tag: compose(x, g),
             lambda d, x=tag: (
                 (t.path / ("master" + x + ".wav")).exists()
@@ -442,7 +455,7 @@ def register_audio(t):
             "director",
             "请根据创意方向判断。根据分段能量、实际音头、剧情节奏、动机比较两个试听候选。只看到信号分析，不能声称听过。选择 choose A或B 并写 reason。"
             + J(evidence)
-            + J(briefplan(t.snapshot("cut")))
+            + J(briefplan(performed(t)))
             + goal,
             "choose reason",
             valid=check,

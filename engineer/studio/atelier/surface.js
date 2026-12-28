@@ -36,7 +36,8 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const revealAt=clamp(pose.reveal,.29,.71);
  const duration=(e.stop-e.begin)/30;
  const start=Math.max((e.time*30-e.begin)/(e.stop-e.begin)+.08,revealAt-.06);
- const k=ramp(start,Math.min(.94,start+Math.min(.23,.31/duration)),part);
+ const clock=exposure(s,t,e);
+ const k=clock?clock.pass:ramp(start,Math.min(.94,start+Math.min(.23,.31/duration)),part);
  const phase=ramp(0,.7,u);
  const hx=clamp(pose.x,.22,.78),hy=clamp(pose.y,.27,.73);
  const prev=plan.treatments[s.id-1];
@@ -54,13 +55,13 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const hx0=W*(.3+.37*hx+Math.sin(v*.28)*.24);
  const hy0=H*(.24+.53*hy-Math.cos(v*.27)*.28);
  // Preserve the source ink. Sweep light behind it, using the source palette and global beat.
- const edge=blendInk(hue,ink?base:'#fff',ink ? .78 : .48);
- const lake=ink?base:blendInk(hue,'#fff',.73);
+ const edge=blendInk(hue,ink?base:'#fff',ink ? .78 : .82);
+ const lake=ink?base:blendInk(hue,'#fff',.91);
  const radiant=ink?fg:blendInk(hue,'#6d70fa',.46);
  const sweep=(.5+.5*Math.sin(v*.22+.7));
  const origin=mix(-W*.37,W*.23,sweep);
  C.save();
- C.globalAlpha=ink ? .87 : .965;
+ C.globalAlpha=clock?(ink?.94:.967):(ink ? .87 : .965);
  fill(grad(0,H,W,0,ink?base:edge,lake,ink?bg:'#fff',lake));
  C.globalAlpha=1;
  const field=(x,y,size,c)=>{
@@ -68,19 +69,36 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
    style.addColorStop(0,c);style.addColorStop(1,blendInk(c,c,1).replace(/,1[)]$/,',0)'));
    C.fillStyle=style;C.fillRect(0,0,W,H);
  };
- C.globalAlpha=ink ? .26:.51;
+ C.globalAlpha=ink ? .23:.22;
  field(hx0,hy0,1020+320*punch,hue);
- C.globalAlpha=ink ? .14:.44;
+ C.globalAlpha=ink ? .14:.23;
  field(1840-280*sweep,1180-220*sweep,1100,radiant);
  C.globalAlpha=ink ? .23:.45;
  C.beginPath();C.moveTo(origin-200,H+100);
  C.bezierCurveTo(origin+960,H*.65,1750-230*sweep,930-200*k,2280,-90);
  C.lineTo(2180,1200);C.closePath();
  C.fillStyle=grad(500,260,W,H,edge,ink?bg:'#fff',radiant);C.fill();
+ if(clock){
+   // Carry a coloured light along the gaze path. Its speed and falloff follow the action,
+   // not an independent loop. Keep the high-energy edge clear of the recorded type.
+   const vec=clock.focus;
+   const vals=light.match(/[a-f0-9]{2}/gi).map(ch=>parseInt(ch,16));
+   const hi=Math.max(...vals),lo=Math.min(...vals);
+   const chroma=vals.map(value=>Math.round((value-lo)*230/Math.max(24,hi-lo)+16));
+   const beam='rgb('+chroma.join(',')+')';
+   const arc=ramp(clock.begin,clock.end,t);
+   const spin=clamp(1-vec[0],.12,.9);
+   C.globalAlpha=ink?.66:.33;
+   C.globalCompositeOperation=ink?'screen':'multiply';
+   field(W*spin+W*(clock.pass-.51)*.89,H*(1.23-.34*arc),990+270*clock.shock,beam);
+   C.globalAlpha=ink?.37:.19;
+   field(W*(1-spin),-H*.13+120*(1-clock.pass),990-300*clock.push,beam);
+ }
  C.restore();
  const paint=texture(native?'#000000':fg);
  const closing=s.end===plan.frames&&u*s.seconds>s.seconds-1.15;
  const close=closing?ramp(s.seconds-1.15,s.seconds-.52,u*s.seconds):0;
+ if(clock && actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry))return true;
  const z=clamp(geometry[4]||1,1,1.7);
  const tool=Number.isFinite(e.x);
  const horizontal=hx>.5?1:-1;

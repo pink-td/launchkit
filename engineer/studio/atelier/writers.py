@@ -312,7 +312,7 @@ class Crew(Team):
             if not error:
                 task += ' 如需其他成员先交付专业判断，允许仅返回 {"askRole":"research/marketing/director/builder/motion/music/review 之一","question":"具体待决问题"}。不要为讨论而讨论。'
             if turns > 1:
-                raw = await self.ask(who, system + task, src, turns=turns)
+                raw = await self.ask(who, "可以先使用只读工具核实资料。最终答复只给 JSON。"+task, src, turns=turns)
             else:
                 msg = await self.llm(
                     who,
@@ -490,7 +490,7 @@ async def capture(t, goal):
                 + desc,
                 "order reason",
             )
-            if not t.snapshot("take")
+            if not t.snapshot("take") or t.snapshot("take").get("unavailable")
             else {"order": [t.snapshot("take").get("route", {}).get("path")]}
         )
         modes = {"D": "exploration", "B": "stateful", "A": "component"}
@@ -560,6 +560,7 @@ async def capture(t, goal):
                             raw=sha(cam.f / "video.bin"),
                             events=sha(cam.f / "time.json"),
                             notes=str(data["conclusion"])[:770],
+                            mount=load(cam.f / "recipe.json").get("mount"),
                         )
                         result["route"] = await t.decide(
                             "builder",
@@ -569,14 +570,14 @@ async def capture(t, goal):
                                     load(cam.f / "recipe.json")["actions"][:24],
                                     load(cam.f / "time.json")["events"][-1].get("view"),
                                     m,
-                                    mode,
+                                    mode,result["mount"],
                                 ]
                             )[:3400],
                             "path boundary",
                         )
                         return result
                 records.append(data)
-                if data["actions"]:
+                if not data["recorded"] or data["actions"]:
                     report = (
                         "未能证明目标变化。" + str(data.get("conclusion", ""))[:350]
                     )
@@ -609,10 +610,11 @@ async def capture(t, goal):
 
 def register_capture(t):
     register_story(t)
+    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),api=2))
     t.register(
         "take",
         "builder",
-        ["design", "scout"],
+        ["design", "scout","capturePolicy"],
         lambda g: capture(t, g),
         lambda d: valid_take(t, d) if "folder" in d else bool(d.get("unavailable")),
     )

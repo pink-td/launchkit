@@ -5,7 +5,7 @@ from pathlib import Path
 import hashlib, sys, random
 
 
-def verify(folder):
+def verify(folder, width=1920):
     m = load(folder / "diagnostic.json")
     p = m["plan"]
     t = m["source"]
@@ -32,7 +32,7 @@ def verify(folder):
             try:
                 return {
                     meta["i"]: (hashlib.sha256(jpg).hexdigest(), meta)
-                    for jpg, meta in samples(v, rd, p, indices, 640)
+                    for jpg, meta in samples(v, rd, p, indices, width)
                 }
             finally:
                 rd.file.close()
@@ -42,7 +42,7 @@ def verify(folder):
     missing = [i for i in ids if first[i] != second[i]]
     result = dict(
         movie=m["technical"]["sha"],
-        width=640,
+        width=width,
         frames=len(ids),
         missing=missing,
         samples=[

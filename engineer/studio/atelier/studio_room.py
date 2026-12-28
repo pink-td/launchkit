@@ -7,6 +7,13 @@ from source import sha
 from PIL import Image
 from io import BytesIO
 import numpy as np
+from phrasing import constraints, proposals, options, decide, conform
+
+EDIT_BRIEF = (
+    " 你有剪辑决定建议权。timing 行为[场号,原时长帧,最短帧,最长帧]，30fps。"
+    "按证据决定哪些镜头过长或缺阅读时间。edits 为数组，每项仅三个值[整数场号,建议的新总帧数,简短依据]。"
+    "每场最多一项，帧数必须在允许范围内。无必要可为空数组。不要把场号与事件编号混淆。"
+)
 
 roles = ("motion", "music", "builder")
 
@@ -33,6 +40,7 @@ def facts(t):
     hints = {
         "brand": cut["brand"],
         "purpose": cut["idea"],
+        "timing": constraints(cut),
         "events": [],
         "objects": [
             [r["id"], r["event"], r["bounds"]]
@@ -65,6 +73,8 @@ def facts(t):
             hints["events"].append(
                 dict(
                     id=e["id"],
+                    scene=next(s["id"] for s in cut["scenes"] if any(
+                        row["id"] == e["id"] for row in s["events"])),
                     op=e["op"],
                     paper=round(paper, 2),
                     evidence=evidence(original[e["id"]]),
@@ -79,6 +89,7 @@ def facts(t):
 
 def compact(data):
     return {k: data[k] for k in ("brand", "purpose", "objects", "scenes")} | {
+        "timing": data["timing"],
         "events": [
             [
                 e["id"],
@@ -87,6 +98,7 @@ def compact(data):
                 len(e["zones"]),
                 e["time"],
                 e.get("evidence"),
+                e["scene"],
             ]
             for e in data["events"]
         ]
@@ -94,6 +106,7 @@ def compact(data):
 
 
 def validate(offer, role, ctx):
+    proposals(offer,ctx.get("timing",[]))
     if not isinstance(offer.get("idea"), str) or not offer["idea"].strip():
         raise ValueError("missing idea")
     ask = offer.get("to")
@@ -187,8 +200,35 @@ def record(t, src, dst, kind, body):
         return t.ledger.event(kind, src, dst, body)
 
 
+def feasible_vote(vote,bounds,choices):
+    """Only retain director-selected edits. Never invent time, repeat shots, or stretch a take."""
+    selected=vote.get("adopt")
+    if not isinstance(selected,list):
+        raise ValueError("adopt must be a list")
+    totals={sum(b[1] for b in bounds):()}
+    seen=set()
+    for priority,key in enumerate(selected):
+        if not isinstance(key,str) or key not in choices:raise ValueError("unknown timing candidate")
+        i=choices[key]["scene"]
+        if i in seen:raise ValueError("one choice per scene")
+        seen.add(i)
+        delta=choices[key]["frames"]-bounds[i][1]
+        for frames,ids in list(totals.items()):
+            revised=frames+delta
+            keep=ids+(priority,)
+            other=totals.get(revised)
+            if other is None or (-len(keep),keep)<(-len(other),other):
+                totals[revised]=keep
+    valid=[p for count,p in totals.items() if 450<=count<=3600]
+    if not valid:raise ValueError("source edit is outside duration bounds")
+    chosen=min(valid,key=lambda path:(-len(path),path))
+    vote["durationVeto"]=[key for n,key in enumerate(selected) if n not in chosen]
+    vote["adopt"]=[selected[i] for i in chosen]
+    return decide(vote,bounds,choices)
+
+
 def register(t):
-    t.ledger.put("roomPolicy", dict(api=3))
+    t.ledger.put("roomPolicy", dict(api=4, engine=sha(Path(__file__).with_name("phrasing.py"))))
 
     async def survey(goal):
         from types import SimpleNamespace
@@ -211,7 +251,7 @@ def register(t):
 
         async def offer(goal, who=who):
             ctx = t.snapshot("coverageMap")
-            schema = {"idea": "方案说明", "to": "none", "question": "可选的跨角色请求"}
+            schema = {"idea": "方案说明", "to": "none", "question": "可选的跨角色请求","edits":[]}
             if who == "music":
                 schema.update(
                     A={"bpm": 99, "arc": "原创构思"},
@@ -235,6 +275,7 @@ def register(t):
                 )
             spec = (
                 RULES[who]
+                + (" 没有实拍事件。hits 只能为空数组，场号不能用作事件号；仅按图形节奏编曲。" if not ctx["events"] else "")
                 + " 严格按此顶层 JSON schema 输出，不得增加嵌套，字段名区分大小写。示意值自定，shots 若存在必须展开为"
                 + str(len(ctx["scenes"]))
                 + "个完整对象。"
@@ -245,9 +286,9 @@ def register(t):
                 who,
                 spec
                 + " 给出 idea 字符串、to 单一英文角色名（只能选 motion、builder、music、director、none 中一个，不得是自己）、question 字符串。事件依次为编号、类型、白色比例、分离区域数、时刻秒、实际控件和结果。只允许引用已确认控件，不能猜测点击身份。"
-                + J(compact(ctx)),
+                + " 事件最后一个字段为所属场号。" + EDIT_BRIEF + J(compact(ctx)),
                 lambda d: validate(d, who, ctx),
-                3300 if who == "motion" else 1300,
+                3900 if who == "motion" else 1850,
             )
 
         t.register(k, who, ["coverageMap"], offer)
@@ -268,6 +309,7 @@ def register(t):
 
             async def answer(q):
                 def check(x):
+                    proposals(x,ctx["timing"])
                     if (
                         x["decision"] not in ("accept", "counter", "reject")
                         or not x["reason"]
@@ -283,9 +325,10 @@ def register(t):
                     + " 你的方案 "
                     + str(offers.get(dst, {}).get("idea", ""))
                     + "。选择 decision 为 accept、counter 或 reject，给 reason 和具体 alternative。须以真实事件为依据。"
-                    + J(compact(ctx)),
+                    + " 对方提议的时长调整 " + J(o.get("edits",[]))
+                    + " 如有改案请用 edits，若拒绝则勿复述原提案。" + EDIT_BRIEF + J(compact(ctx)),
                     check,
-                    850,
+                    1150,
                 )
 
             t.register(name, dst, deps, answer)
@@ -301,8 +344,10 @@ def register(t):
             if isinstance(response, BaseException):
                 raise response
         replies = [v for v in responses if v]
+        choices = options(ctx["timing"],offers,replies)
 
         def check(d):
+            feasible_vote(d,ctx["timing"],choices)
             if not d["reason"] or not isinstance(d["decisions"], dict):
                 raise ValueError("reason decisions")
             for k in roles:
@@ -326,21 +371,28 @@ def register(t):
             t,
             "director",
             "严格按单层格式提交，每个角色的处理意见是一个简短字符串，全部不超过400字。请裁决每个提案，说明采用或拒绝的具体理由。返回 decisions 对象(分别用 motion,music,builder 为键写明处理意见)，reason 为全片主线，native 为必须保留原生色彩的场景编号数组，hits 是音乐建议中保留的硬同步事件编号数组。勿为口号牺牲可读性。"
-            + J([compact(ctx), offers, replies]),
+            + " 另返回 adopt 字符串数组，填入同意执行的时长候选键，每场至多一个键，未选场保留原时长。"
+            "最终帧数须在450至3600。按优先级排序，若冲突将只保留尽量多的高优先级改动，其他场次恢复你的原剪点。结合操作耗时、阅读难度与乐句，重复展示相似操作时优先压缩。"
+            "说明反提案如何改变实际镜头或拒绝原因。native 仅供颜色承载产品信息的场景，白色背景本身不要求保留。"
+            + J(dict(context=compact(ctx),offers=offers,replies=replies,candidates=choices)),
             check,
-            1800,
+            2400,
         )
         shots = offers["motion"]["shots"]
         for i in vote["native"]:
             shots[i]["treatment"] = "native"
         # Preserve structured facts over conflicting natural-language descriptions.
+        timing=decide(vote,ctx["timing"],choices)
+        performed=conform(t.snapshot("cut"),{"timing":timing})
+        stamps={e["id"]:e["time"] for e in performed["events"]}
         vote["verifiedActions"] = [
             dict(
-                id=e["id"], op=e["op"], control=e["evidence"]["control"], time=e["time"]
+                id=e["id"], op=e["op"], control=e["evidence"]["control"], time=stamps[e["id"]]
             )
             for e in ctx["events"]
         ]
         result = dict(
+            timing=timing,
             brief=vote,
             shots=shots,
             music=offers["music"],
@@ -353,7 +405,7 @@ def register(t):
             "review",
             "decision",
             dict(
-                inputs={k: t.ledger.head(k) for k in keys}, replies=replies, vote=vote
+                inputs={k: t.ledger.head(k) for k in keys}, replies=replies, vote=vote, timing=timing
             ),
         )
         return result

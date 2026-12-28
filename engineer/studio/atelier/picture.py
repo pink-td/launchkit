@@ -7,10 +7,11 @@ from rhythm import profile
 
 
 def plan_for(t):
-    p = t.snapshot("cut")
+    p = performed(t)
     take = t.snapshot("take")
     if take.get("folder"):
         from composition import change_bands
+        from framing import study
 
         if getattr(t, "_bands_for", None) != take["raw"]:
             t._bands = change_bands(
@@ -20,6 +21,18 @@ def plan_for(t):
         for scene in p["scenes"]:
             for event in scene["events"]:
                 event["bands"] = t._bands.get(event["id"], [])
+        p["coverage"] = {str(x["id"]):x for x in (t.snapshot("coverageMap") or {}).get("events",[])}
+        stamp=(take["raw"],t.ledger.head("cut"),t.ledger.head("concert"),t.ledger.head("coverageMap"))
+        if getattr(t,"_detail_stamp",None)!=stamp:
+            t._details=study(t.path / take["folder"],p)
+            t._detail_stamp=stamp
+        p["details"]=t._details
+        for scene in p["scenes"]:
+            for event in scene["events"]:
+                detail=p["details"].get(str(event["id"]))
+                if detail and not event.get("bands"):
+                    event["bands"]=[box for box,_ in detail]
+                    event["splitBySpace"]=True
     from plates import tracks
 
     p["actorTracks"] = tracks(
@@ -31,6 +44,10 @@ def plan_for(t):
     if concert:
         comparison = t.snapshot("viewChoice") if t.snapshot("comparison") else None
         p["treatments"] = (comparison or {}).get("shots", concert["shots"])
+        blocking = t.snapshot("blocking") or {}
+        p["paths"] = blocking.get("tracks",{})
+        for scene, surface in blocking.get("treatments",{}).items():
+            p["treatments"][int(scene)]["treatment"]=surface
         p["visualDecision"] = (comparison or {}).get("choice", "director")
         p["coverage"] = {str(x["id"]): x for x in t.snapshot("coverageMap")["events"]}
         p["sync"] = concert["brief"]["hits"]

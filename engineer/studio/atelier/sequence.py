@@ -58,6 +58,7 @@ def geometry(take):
 
 
 def summary_events(data):
+    from studio_room import evidence
     out = []
     last = ""
     for e in data["events"]:
@@ -68,7 +69,8 @@ def summary_events(data):
                 for k, v in e.items()
                 if k not in ["layers", "nodes", "view", "until", "at", "transitionKey"]
             }
-            | {"view": view[:195] if last != view else "="}
+            | {"view": view[:195] if last != view else "=",
+               "control":evidence(e)["control"]}
         )
         last = view
     return out
@@ -215,10 +217,13 @@ def attach(t):
                 observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
                 mode=proof["mode"],
                 route=proof.get("route"),
+                inputs=verified_mount(t,proof,a),
             )
         return await t.decide(
             "review",
             "独立核对拍摄记录。列出 usable 确实展示有效结果的事件数字ID数组，reject 无效或试错事件，limits 禁止宣传的内容，pickup 缺少关键实拍则给出可行补拍工单，否则空字符串。不要根据鼠标按下推断成功，比较前后状态和变化区域 changed。"
+            + " control 是按记录坐标和当帧控件边界核对的目标。inputs 存在时仅替换示例的依赖引用。"
+              "相同操作若没有新效果必须拒绝。可见变化需要与控件语义相符。"
             + J([proof, summary_events(t.snapshot("assets"))])[:19000],
             "usable reject limits pickup",
         )
@@ -284,10 +289,17 @@ def attach(t):
 
         def check(d):
             selected = [i for scene in d["scenes"] for i in scene.get("use", [])]
+            total = sum(round(float(s["seconds"])*30) for s in d["scenes"])
+            errors=[]
+            if not 450<=total<=3600:
+                errors.append(f"总帧数{total}不在450到3600，重新编排事件与乐句")
             if not all(type(i) == int and i in evidence["usable"] for i in selected):
                 raise ValueError("包含不可用动作，请重新分配镜头，不允许静默删减")
             if len(set(selected)) != len(selected):
-                raise ValueError("重复使用事件，重排场景与时长，不能靠重复动作填充")
+                duplicates=[i for i in set(selected) if selected.count(i)>1]
+                errors.append("重复使用事件"+J(duplicates)+"。各事件只能用一次，结尾不得重放旧动作。剩余未选事件"+J([i for i in evidence["usable"] if i not in selected]))
+            if errors:
+                raise ValueError(" / ".join(errors))
             if a["events"] and not selected:
                 raise ValueError("已有可用实拍却没有采用；说明缺口或选择有效事件")
             d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
@@ -312,6 +324,7 @@ def attach(t):
         prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。若证据少，主动要求补拍或缩小承诺。"
         context.append(t.snapshot("soundBrief"))
         context.append(t.snapshot("plates"))
+        context.append(dict(verifiedMount=verified_mount(t,t.snapshot("take"),load(t.path/t.snapshot("take")["folder"]/"recipe.json")) if t.snapshot("take").get("folder") else None))
         prompt += " 目标是直接让人看到产品的价值。真实素材足够时，开场尽快给出核心改变，不能先放多段无实拍的介绍。纯图形段不要描述没有画面证据的工具操作。能用独立图层时尽量以它作为节点衔接场景，明确其所在实拍事件在场内的节奏。无事件素材无法证实功能。"
 
         data = await t.decide(
@@ -320,7 +333,10 @@ def attach(t):
             + J(context)
             + "\n严格保留原始离散编号，use 只可选 "
             + J(evidence["usable"])
-            + "。"
+            + "。先心算全片时长，至少450帧，最多3600帧。按可见内容分配，不重复用已出现的任何动作。"
+            "开场和结尾不可复用同一事件号。若要图形收束，用空use，不得模拟界面。真实操作按时间顺序。"
+            "拍摄后按此列表的控件名与结果判断，图层的event字段只作来源记录，不代表应额外使用。"
+            +J([[e['id'],e['op'],e['control'],e.get('motion')] for e in seen])
             + goal
             + t.brief,
             "brand idea art scenes durationReason",
@@ -330,16 +346,16 @@ def attach(t):
         return compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
 
     t.register("assets", "builder", ["take"], media)
-    t.ledger.put("evidencePolicy", dict(version=2))
+    t.ledger.put("evidencePolicy", dict(version=3))
     t.register("inspection", "review", ["assets", "take", "evidencePolicy"], verify)
     t.register(
         "layerRequest", "motion", ["inspection", "design", "assets"], layer_request
     )
-    t.ledger.put("platePolicy", dict(version=2))
+    t.ledger.put("platePolicy", dict(version=3))
     t.register(
         "plates", "builder", ["layerRequest", "take", "assets", "platePolicy"], layers
     )
-    t.ledger.put("storyPolicy", dict(version=2))
+    t.ledger.put("storyPolicy", dict(version=3))
     t.register(
         "cut",
         "director",
@@ -356,11 +372,30 @@ def attach(t):
     )
 
 
+def verified_mount(team,proof,recipe):
+    from showcase import launch
+    import hashlib
+    mount=proof.get("mount")
+    if not mount or mount!=recipe.get("mount"):return None
+    page,bundle=mount.get("page"),mount.get("bundle")
+    if page not in team.files or (bundle and bundle not in team.files):return None
+    command,url=launch(page,bundle)
+    if len(recipe.get("commands",()))!=1 or recipe["commands"][0].get("command")!=command:
+        return None
+    if not recipe.get("actions") or recipe["actions"][0].get("url")!=url:
+        return None
+    return dict(page=page,bundle=bundle,
+                boundary="仓库示例及同仓浏览器包，保留 DOM 和内联逻辑，非完整部署" if bundle else "仓库原页面",
+                sources={p:hashlib.sha256(team.z.read(team.files[p])).hexdigest() for p in (page,bundle) if p})
+
+
 def editorial_ids(data, proposed):
     seen = set()
     out = []
     for event in data["events"]:
         if event["op"] in ("wait", "open", "reload") or event["id"] not in proposed:
+            continue
+        if "changed" in event and not event["changed"] and not event.get("motion"):
             continue
         key = event.get("transitionKey", event["id"])
         if key in seen:

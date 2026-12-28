@@ -39,7 +39,9 @@ def context_for(t):
 
 def package(programs):
     helper = (
-        (HERE / "surface.js").read_text("utf8")
+        (HERE / "follow.js").read_text("utf8")
+        + "\n"
+        + (HERE / "surface.js").read_text("utf8")
         + "\n"
         + (HERE / "handover.js").read_text("utf8")
         + "\n"
@@ -55,7 +57,7 @@ def package(programs):
       focus:(z,margin=0,r=0)=>live(s,t,z,margin,r),layer:id=>layer(s,t,id),event:s.events[locate(s,t)]};
       D.take=(...args)=>photograph(s,t,...args);
       const draw=filmShots[s.id];
-      try{if(s.events.length)composeLive(s,u,t,beat,D,draw);else draw(s,u,t,beat,D)}catch(err){throw Error("SCENE="+s.id+" "+err)}
+      try{if(s.events.length)composeLive(s,u,t,beat,D,draw);else titlePass(()=>draw(s,u,t,beat,D))}catch(err){throw Error("SCENE="+s.id+" "+err)}
     }""")
     return helper + "\n" + "\n".join(defs)
 
@@ -207,6 +209,9 @@ def shots(t):
             for name in (
                 "typeset.js",
                 "surface.js",
+                "follow.js",
+                "framing.py",
+                "picture.py",
                 "plates.py",
                 "handover.js",
                 "choreography.py",

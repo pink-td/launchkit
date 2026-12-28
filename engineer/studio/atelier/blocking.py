@@ -1,0 +1,68 @@
+"""A motion designer submits camera paths against the approved edit, before orchestration."""
+from studio_room import ask, J, sha, Path
+from phrasing import performed
+import math
+
+
+def resolve(rows, plan):
+    events={e["id"]:e for e in plan["events"]}
+    if not isinstance(rows,list) or len(rows)!=len(events):
+        raise ValueError("one numeric row per event")
+    tracks={}
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=11:
+            raise ValueError("expected flat 11-number row [id,phase,x0,y0,w0,x1,y1,w1,x2,y2,w2]")
+        key,phase,*points=row
+        if type(key)!=int or key not in events or str(key) in tracks:
+            raise ValueError("unique event IDs needed")
+        if any(type(a) not in (int,float) or not math.isfinite(a) or not 0<=a<=1 for a in row[1:]):
+            raise ValueError("all normalized coordinates from 0 to 1")
+        if not .1<=phase<=.95 or min(points[2::3])<.2:
+            raise ValueError("phase .1.. .95 and widths .2..1")
+        e=events[key]
+        a,b=e["begin"],e["stop"]
+        # The reveal cannot precede the real interaction. Always retain its source time.
+        turn=min(b-2,max(round(a+phase*(b-a)),math.ceil(e["time"]*30)+2))
+        tracks[str(key)]=dict(turn=turn,poses=[points[i:i+3] for i in (0,3,6)])
+    return tracks
+
+
+def register(t):
+    t.ledger.put("blockingPolicy",sha(Path(__file__)))
+    async def choreograph(goal):
+        plan=performed(t)
+        if not plan["events"]:
+            return dict(tracks={},idea="no capture",treatments={})
+        resolution=t.snapshot("concert")
+        coverage={e["id"]:e for e in t.snapshot("coverageMap")["events"]}
+        fields=[]
+        for s in plan["scenes"]:
+            for e in s["events"]:
+                obs=coverage[e["id"]]
+                fields.append([e["id"],s["id"],e["op"],obs["evidence"]["control"],
+                               e["begin"],round(e["time"]*30),e["stop"],len(obs["zones"])])
+        def check(d):
+            resolve(d["moves"],plan)
+            if not isinstance(d["idea"],str) or not d["idea"].strip():
+                raise ValueError("idea")
+            if not isinstance(d.get("treatments",{}),dict):
+                raise ValueError("treatments object")
+            for k,v in d.get("treatments",{}).items():
+                if k not in {str(s["id"]) for s in plan["scenes"]} or v not in ("native","ink","paper"):
+                    raise ValueError("scene ID and one of native/ink/paper required")
+        response=await ask(t,"motion",
+            '在导演已裁决的时间线上设计镜头并向音乐交付转折时刻。实际记录的每次动作都给出专属轨迹。'
+            '按真实对象的因果关系设计构图，前后镜动势衔接，变化和停顿交替。避免固定并列、反复缩放、居中平铺。'
+            '只给JSON {"idea":"简述","moves":[[事件编号,转折相位,x0,y0,w0,x1,y1,w1,x2,y2,w2]],"treatments":{}}。'
+            '每个事件一行11个数字。转折相位0.1到0.95为动作区间中结果开始占主导的位置，点按后尽早切入。'
+            '0为主体入画，1为交接后操作对象，2为交接后结果。三组均为归一化中心和占屏宽度0.2到1。'
+            '双区域时1和2要错开，大幅强调结果时将1移向边缘。单区域时在同一片原画上连续运镜。'
+            '若导演文字与提案色彩冲突，仅对需要调整的场号在treatments填入ink或native或paper。'
+            '动作数据为事件编号,场号,类型,控件,起帧,触发帧,结束帧,区域数。'+
+            J(dict(events=fields,goals=[s["purpose"] for s in plan["scenes"]],decision=resolution["brief"]["decisions"],
+                   treatments=[s["treatment"] for s in resolution["shots"]],sync=resolution["brief"]["hits"])),
+            check,min(7000,1200+len(fields)*110))
+        return dict(idea=response["idea"],tracks=resolve(response["moves"],plan),
+                    treatments=response.get("treatments",{}))
+
+    t.register("blocking","motion",["concert","blockingPolicy"],choreograph)

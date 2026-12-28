@@ -3,6 +3,7 @@
 from choreography import *
 from picture import Blank
 from screening import watch, evidence_titles
+from integrity import approved_media, archive_print
 import shutil
 
 
@@ -342,6 +343,12 @@ def output(t, diagnostic=False):
                         sha(HERE / "typeset.js"),
                         sha(HERE / "handover.js"),
                         sha(HERE / "surface.js"),
+                        sha(HERE / "follow.js"),
+                        sha(HERE / "framing.py"),
+                        [(e["id"],p.get("paths",{}).get(str(e["id"])),
+                          p.get("details",{}).get(str(e["id"])), e["id"] in p.get("sync",[]))
+                         for e in s["events"]],
+                        p["treatments"][s["id"]-1] if s["id"] and p.get("treatments") else None,
                         (p.get("treatments") or [None] * len(p["scenes"]))[s["id"]],
                         sha(HERE / "composition.py"),
                         [
@@ -436,6 +443,10 @@ def output(t, diagnostic=False):
     )
     if diagnostic:
         return result
+    previous = load(f / "audit.json")
+    if previous.get("sha") and (f / "spot.mp4").is_file() and sha(f / "spot.mp4") == previous["sha"]:
+        archive_print(f, f / "spot.mp4", previous["sha"])
+    archive_print(f, f / name, result["sha"])
     shutil.copyfile(f / name, f / "spot.pending")
     (f / "spot.pending").replace(f / "spot.mp4")
     save(f / "audit.json", result)
@@ -451,8 +462,7 @@ async def produce(repo):
         prior = load(t.path / "audit.json")
         if (
             prior.get("version") == t.ledger.head("candidate")
-            and (t.path / "spot.mp4").exists()
-            and prior.get("sha") == sha(t.path / "spot.mp4")
+            and approved_media(t.path, prior)
         ):
             if prior.get("finalFrameRead", {}).get("media") == prior["sha"]:
                 return prior

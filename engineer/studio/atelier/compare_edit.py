@@ -107,6 +107,10 @@ async def run(args):
             await t.execute("concert")
         if args.stage == "concert":
             return
+        if not args.offline_score:
+            await t.execute("blocking", "music")
+        if args.stage == "blocking":
+            return
         if args.offline_score:
             from source import load, sha
 
@@ -168,5 +172,5 @@ if __name__ == "__main__":
     p.add_argument("--offline-score", choices=["A", "B"])
     p.add_argument("repo")
     p.add_argument("source", type=Path)
-    p.add_argument("stage", choices=["concert", "sound", "preview", "export"])
+    p.add_argument("stage", choices=["concert", "blocking", "sound", "preview", "export"])
     asyncio.run(run(p.parse_args()))

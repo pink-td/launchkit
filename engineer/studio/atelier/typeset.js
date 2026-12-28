@@ -1,3 +1,38 @@
+// Collect large title marks in screen coordinates. Preserve position and rotation
+// unless separate phrases collide, then distribute the words along their shared baseline.
+function titlePass(draw){
+ const title=type, jobs=[], unit=out.width/W;
+ type=function(str,x,y,size,ink,weight=800,align='center',width=1820){
+   const m=C.getTransform(),p=m.transformPoint({x,y}),factor=Math.hypot(m.a,m.b)/unit;
+   if(size*factor<82||align!=='center'||String(str).length<2)return title(...arguments);
+   C.save(); C.font=weight+' '+size+'px "Arial","Noto Sans CJK SC","WenQuanYi Micro Hei",sans-serif';
+   const w=Math.min(width,C.measureText(String(str)).width)*factor;
+   C.restore();
+   jobs.push({m,args:[...arguments],alpha:C.globalAlpha,h:size*factor,w,x:p.x/unit,y:p.y/unit});
+ };
+ try{draw()}finally{type=title}
+ const groups=[];
+ for(const q of jobs){
+   const g=groups.find(row=>row.some(j=>j.args[0]!==q.args[0]&&Math.abs(j.x-q.x)<(j.w+q.w)*.44&&Math.abs(j.y-q.y)<(j.h+q.h)*.45));
+   if(g)g.push(q);else groups.push([q]);
+ }
+ for(const row of groups){
+   const slot=j=>(j.w+Math.min(86,j.h*.42))*Math.sqrt(j.alpha);
+   const length=row.reduce((a,q)=>a+slot(q),0);
+   const k=Math.min(1,(W-130)/Math.max(1,length));
+   let offset=(W-length*k)/2;
+   for(const q of row){
+     C.save();C.globalAlpha=q.alpha;
+     if(row.length>1){
+       const sz=k*Math.sqrt(q.alpha),w=slot(q)*k;
+       C.setTransform(unit,0,0,unit,0,0);C.translate(offset+w/2,q.y);
+       C.rotate(Math.atan2(q.m.b,q.m.a));C.scale(sz*Math.hypot(q.m.a,q.m.b)/unit,sz*Math.hypot(q.m.c,q.m.d)/unit);
+       C.translate(-q.args[1],-q.args[2]);offset+=w;
+     }else C.setTransform(q.m);
+     title(...q.args);C.restore()
+   }
+ }
+}
 // Partition a moving shot into its media aperture and type-safe area.
 // Coordinates are always in output space. Keep the authored timing and camera motion.
 function composeLive(s,u,t,beat,D,draw) {
@@ -31,6 +66,8 @@ function composeLive(s,u,t,beat,D,draw) {
  if(![x,y,w,h,z,angle,r].every(Number.isFinite)||w<=0||h<=0)throw Error('invalid shot geometry');
  const e=s.events[locate(s,t)];
  if(!e)throw Error('missing capture clock');
+ const clock=exposure(s,t,e);
+ if(clock&&pose)return nativeRun(s,u,t,pose,e,a,copy,clock);
  const age=t-e.time,elapsed=(t-e.begin/30),length=(e.stop-e.begin)/30;
  const target=Number.isFinite(e.x)&&Number.isFinite(e.y);
  const manual=Array.isArray(focus)&&focus.length===3&&focus.every(Number.isFinite);

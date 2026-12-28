@@ -148,20 +148,29 @@ def action(i, cmd):
     return status(i)
 
 
+def historical(f):
+    # The demo index imports old, offline projects only from these two locations.
+    return f.parent in (ROOT, ROOT / "cinema")
+
+
 def cuts(i: str):
     f = Path(find(i)["path"])
     q = load(f / "audit.json")
+    from integrity import approved_media
+    current = not historical(f)
+    if q.get("diagnostic") or (current and not approved_media(f,q)):
+        return []
     winner = load(f / "review-pointer.json")
-    if winner:
+    if winner and not current:
         f = f.parent / "review" / f.name / winner["code"]
         q = load(f / "report.json")
     if (
         not q.get("verified")
         or not (f / "spot.mp4").exists()
-        or sha(f / "spot.mp4") != q["sha"]
+        or (not current and sha(f / "spot.mp4") != q.get("sha"))
     ):
         return []
-    review = load(f / "review-print/review.json")
+    review = {} if current else load(f / "review-print/review.json")
     selected = "spot.mp4"
     if (
         review
@@ -172,6 +181,8 @@ def cuts(i: str):
         selected = "review-print/review.mp4"
         q["version"] = review["movie"]
         q["disclosure"] = "实拍审片稿 · 尚未通过发布验收"
+    if not current:
+        q["disclosure"] = "历史审片稿 · 不代表当前版本 · " + q.get("disclosure","仅供对照")
     return [
         dict(
             file=k,
@@ -336,13 +347,26 @@ def control(i: str, cmd: str):
     return action(i, cmd)
 
 
+@app.get("/projects/{i}/history")
+def history(i: str):
+    from integrity import prior_prints
+    return [dict(row,src=f"/projects/{i}/history/{row['sha']}") for row in prior_prints(find(i)["path"])]
+
+
+@app.get("/projects/{i}/history/{key}")
+def prior_movie(i: str, key: str):
+    if not any(row["sha"] == key for row in history(i)):
+        raise HTTPException(404)
+    return FileResponse(Path(find(i)["path"])/"prints"/(key+".mp4"),filename="expired-review-"+key[:12]+".mp4")
+
+
 @app.get("/projects/{i}/media/{key:path}")
 def media(i: str, key: str):
     if not any(x["file"] == key for x in cuts(i)):
         raise HTTPException(404)
     f = Path(find(i)["path"])
     winner = load(f / "review-pointer.json")
-    if winner:
+    if winner and historical(f):
         f = f.parent / "review" / f.name / winner["code"]
     return FileResponse(f / key)
 

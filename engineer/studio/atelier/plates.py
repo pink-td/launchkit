@@ -36,8 +36,8 @@ def assess(before, base, subject, box):
     return rect, restored, diff, round(err, 4)
 
 
-def extract(v, root, point, slot, key):
-    meta = op(v, "separate", point=point, slot=slot)
+def extract(v, root, point, slot, key, change=None):
+    meta = op(v, "separate", point=point, slot=slot, change=change or [])
     if not meta.get("box"):
         return
     out = root / key
@@ -122,7 +122,7 @@ def recover_layers(t, take, assets, requested):
                     continue
                 key = f"anchor-{eid}-{slot}"
                 try:
-                    info = extract(v, out, point, slot, key)
+                    info = extract(v, out, point, slot, key, e.get("changed"))
                     if info:
                         objects.append(dict(info, event=eid, purpose=purpose))
                     else:

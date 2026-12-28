@@ -25,6 +25,18 @@ function carry(i,tr) {
  const dy=mix(k*cy,clamp(tr.y,obj.height*zoom/2+28,H-obj.height*zoom/2-28),u);
  const scale=out.width/W;
  C.save();C.setTransform(scale,0,0,scale,0,0);
+ if(plan.paths){
+    const pad=Math.min(8,11/zoom);
+    const dw=obj.width*zoom,dh=obj.height*zoom;
+    const travel=clamp(u);
+    C.globalAlpha=ramp(.02,.52,travel);
+    C.translate(x,dy);C.scale(zoom,zoom);
+    C.shadowColor='rgba(0,0,0,.18)';C.shadowBlur=scale*22*travel;
+    C.drawImage(plate,l-pad,y-pad,obj.width+pad*2,obj.height+pad*2,
+        -obj.width/2-pad,-obj.height/2-pad,obj.width+pad*2,obj.height+pad*2);
+    C.shadowBlur=0;C.drawImage(obj,-obj.width/2,-obj.height/2);
+    C.restore();objects[tr.id]=[x,dy,dw,dh,phase];return
+ }
  // A single travelling mask replaces the aperture. No transparent double exposure.
  const radius=Math.hypot(Math.max(x,W-x),Math.max(dy,H-dy))*ease(u);
  C.beginPath();C.arc(x,dy,Math.max(.001,radius),0,TAU);C.clip();
@@ -47,6 +59,10 @@ function carry(i,tr) {
 }
 async function paintActors(i){
  for(const tr of plan.actorTracks||[]) if(i>=tr.start&&i<=tr.end){
+   // A measured source projection already contains the moving control at this instant.
+   if(marks.some(m=>m.layer==='input'&&m.weight>.1))continue;
+   const active=plan.scenes.find(s=>s.start<=i&&i<s.end);
+   if(active&&!active.events.length&&plan.paths)continue;
    await decodeActor(tr);carry(i,tr)
  }
 }

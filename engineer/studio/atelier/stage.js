@@ -1,7 +1,7 @@
 "use strict";
 const out=document.createElement('canvas'), C=out.getContext('2d',{alpha:false});
 const W=1920,H=1080,PI=Math.PI,TAU=PI*2,clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b,x)),
- mix=(a,b,u)=>typeof a==='string' && typeof b==='string' ? blendInk(a,b,u) : a+(b-a)*u,smooth=x=>clamp(x)**2*(3-2*clamp(x)),
+ mix=(a,b,u)=>Array.isArray(a)&&Array.isArray(b)?a.map((v,i)=>mix(v,b[i],u)):typeof a==='string' && typeof b==='string' ? blendInk(a,b,u) : a+(b-a)*u,smooth=x=>clamp(x)**2*(3-2*clamp(x)),
  ramp=(a,b,t)=>smooth((t-a)/(b-a)), ease=x=>1-(1-clamp(x))**4,
  spring=x=>1-Math.exp(-7*clamp(x))*Math.cos(10*clamp(x));
 const fit=(x,a,b)=>clamp((x-a)/(b-a));

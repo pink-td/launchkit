@@ -263,7 +263,9 @@ class Collaboration(IsolatedAsyncioTestCase):
         for key in ("assets", "take", "plates"):
             t.ledger.put(key, {})
         t.ledger.put(
-            "cut", dict(brand="test", idea="illustration", events=[], scenes=[])
+            "cut", dict(brand="test", idea="illustration", events=[], frames=510,
+                        scenes=[dict(id=0,events=[],start=0,end=510,seconds=17,purpose="demo",words="")],
+                        clips=[[0,510,0,0]])
         )
 
         async def answer(team, who, prompt, check, cap=1800):
@@ -271,15 +273,18 @@ class Collaboration(IsolatedAsyncioTestCase):
                 obj = dict(
                     decisions={k: "ok" for k in ("motion", "music", "builder")},
                     reason="bounds",
+                    adopt=["reply-motion.0"],
                     native=[],
                     hits=[],
                 )
             elif "alternative" in prompt:
                 obj = dict(
-                    decision="counter", reason="recording absent", alternative="brief"
+                    decision="counter", reason="recording absent", alternative="brief",
+                    edits=[[0,456,"remove unsupported hold"]]
                 )
             elif who == "motion":
-                obj = dict(idea="focus", to="builder", question="available?", shots=[])
+                obj = dict(idea="focus", to="builder", question="available?",
+                           shots=[dict(treatment="ink",base="#111111",light="#ffffff",x=.5,y=.4,reveal=.5)])
             elif who == "music":
                 obj = dict(
                     idea="intro",
@@ -297,6 +302,9 @@ class Collaboration(IsolatedAsyncioTestCase):
             register(t)
             await t.complete(["concert"])
             self.assertEqual(len(t.snapshot("concert")["replies"]), 1)
+            from phrasing import performed
+            self.assertEqual(performed(t)["frames"],456)
+            self.assertEqual(t.snapshot("cut")["frames"],510)
             self.assertEqual(mock.await_count, 5)
             register(t)
             await t.complete(["concert"])
