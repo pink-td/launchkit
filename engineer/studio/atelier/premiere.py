@@ -393,7 +393,8 @@ def output(t, diagnostic=False):
         rd.file.close()
     record = check_frames(p, evidence)
     if any(s["missing"] for s in record):
-        raise ValueError("missing capture in final")
+        missing = next(s for s in record if s["missing"])
+        raise ValueError(f"SCENE={missing['scene']} missing capture in final {missing['missing']}")
     version = active["assembly"] if diagnostic else t.ledger.head("candidate")
     name = ("diagnostic-" if diagnostic else "cut-") + version[:16] + ".mp4"
     mux(f, files, wav, f / name, p["frames"] / 30)

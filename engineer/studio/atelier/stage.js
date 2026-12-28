@@ -7,6 +7,7 @@ const W=1920,H=1080,PI=Math.PI,TAU=PI*2,clamp=(x,a=0,b=1)=>Math.max(a,Math.min(b
 const fit=(x,a,b)=>clamp((x-a)/(b-a));
 function blendInk(a,b,u){
  function rgba(v){
+  checkedInk(v);
   if(v[0]==='#'){
    let h=v.slice(1);if(h.length<=4)h=h.split('').map(k=>k+k).join('');
    return [0,2,4,6].map(i=>i===6?(h.length===8?parseInt(h.slice(6),16)/255:1):parseInt(h.slice(i,i+2),16))
@@ -16,6 +17,38 @@ function blendInk(a,b,u){
  }
  const r=rgba(a),s=rgba(b);
  return 'rgba('+r.map((v,i)=>v+(s[i]-v)*clamp(u)).join(',')+')'
+}
+// Canvas normally keeps the previous style or silently skips invalid coordinates.
+let drawingOps=0;
+function charge(){
+ if(++drawingOps>50000)throw Error("frame drawing budget exceeded")
+}
+function checkedInk(value){
+ if(typeof value==="string" && CSS.supports("color",value) &&
+    !/var\(|currentcolor|inherit|initial|unset|revert/i.test(value))return;
+ if(value instanceof CanvasGradient || value instanceof CanvasPattern)return;
+ throw Error("invalid color "+String(value).slice(0,80))
+}
+for(const prop of ["fillStyle","strokeStyle","shadowColor"]){
+ const slot=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(C),prop);
+ Object.defineProperty(C,prop,{get(){return slot.get.call(C)},set(value){
+  checkedInk(value);slot.set.call(C,value)
+ }})
+}
+for(const name of ["translate","scale","rotate","transform","moveTo","lineTo","arc","arcTo",
+ "bezierCurveTo","quadraticCurveTo","ellipse","rect","roundRect","fillRect","strokeRect",
+ "clearRect","fillText","strokeText","drawImage","save","restore","fill","stroke","clip"]){
+ const run=C[name].bind(C);
+ C[name]=function(...args){
+  charge();
+  let start=["fillText","strokeText","drawImage"].includes(name)?1:0;
+  if(!["fill","stroke","clip"].includes(name))for(let k=start;k<args.length;k++){
+   const v=args[k];
+   if((typeof v==="number" && (!Number.isFinite(v)||Math.abs(v)>1e7))||v===undefined)
+    throw Error("invalid geometry "+name)
+  }
+  return run(...args)
+ }
 }
 let frame=new Image(), serial=-1, marks=[], seen=false, glyphs=[], objects={};
 function color(c){C.fillStyle=c}
@@ -48,6 +81,7 @@ function keys(t,rows){
  let a=rows[i],b=rows[i+1],p=ramp(a[0],b[0],t);return a.slice(1).map((v,j)=>mix(v,b[j+1],p))
 }
 function image(sx=0,sy=0,sw=1536,sh=864,x=0,y=0,w=W,h=H){
+ if(![sx,sy,sw,sh,x,y,w,h].every(Number.isFinite)||Math.min(sw,sh,w,h)<=0||sx>=1536||sy>=864||sx+sw<=0||sy+sh<=0)throw Error("invalid geometry image");
  seen=true;marks.push([sx,sy,sw,sh,x,y,w,h]);C.drawImage(frame,sx*frame.width/1536,sy*frame.height/864,sw*frame.width/1536,sh*frame.height/864,x,y,w,h)
 }
 function cursor(t,x,y,age,scale=1){
@@ -71,8 +105,12 @@ function camera(t,cx=768,cy=432,z=1,x=0,y=0,w=W,h=H,r=0,hand=true){
  }}
  C.restore()
 }
+async function decodeFrame(idx,data){
+ frame.src="data:image/jpeg;base64,"+data;await frame.decode();serial=idx
+}
 async function snap(i,width,idx,data){
- if(data){frame.src="data:image/jpeg;base64,"+data;await frame.decode();serial=idx}
+ if(data)await decodeFrame(idx,data);
+ drawingOps=0;
  if(idx!==serial)throw Error("media cache");
  out.width=width;out.height=width*9/16;C.scale(width/W,width/W);C.imageSmoothingQuality='high';
  marks=[];seen=false;glyphs=[];objects={};let t=i/30;

@@ -71,10 +71,21 @@ def samples(v, reader, plan, indices, width):
         src = at(plan, i)
         j = reader.index(src)
         data = "" if last == j else base64.b64encode(reader.data(j)).decode()
-        r = op(v, "expose", idx=j, data=data, width=width, i=i)["values"]
+        scene = next((s["id"] for s in plan.get("scenes",[]) if s["start"]<=i<s["end"]), None)
+        try:
+            r = op(v, "expose", idx=j, data=data, width=width, i=i)["values"]
+            if len(r[0]) > 3466668:
+                raise ValueError("frame too large")
+            raw = base64.b64decode(r[0])
+            if len(raw)>2600000:
+                raise ValueError("frame too large")
+        except (ValueError, TimeoutError, RuntimeError) as exc:
+            if scene is None or "SCENE=" in str(exc):
+                raise
+            raise ValueError(f"SCENE={scene} frame {i} {type(exc).__name__} {str(exc)[:400]}") from exc
         last = j
         yield (
-            base64.b64decode(r[0]),
+            raw,
             dict(
                 i=i, time=src, media=j, used=r[1], marks=r[2], text=r[3], objects=r[4]
             ),
@@ -162,8 +173,6 @@ def encode_range(v, reader, f, plan, lo, hi, key, width=1920):
     records = []
     try:
         for raw, r in samples(v, reader, plan, range(lo, hi), width):
-            if len(raw) > 2600000:
-                raise ValueError("frame too large")
             proc.stdin.write(raw)
             records.append(r)
     finally:
