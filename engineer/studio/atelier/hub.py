@@ -29,6 +29,9 @@ class Ledger:
     create table if not exists deps(child,parent,primary key(child,parent));
     create table if not exists events(id integer primary key,ts real,kind,src,dst,body,seen default 0);
     create table if not exists inbox(seq integer,receiver,state,token,until,primary key(seq,receiver));
+    create table if not exists subscriptions(request integer primary key, batch text not null,
+        scope text not null, owner text not null, receiver text not null, receipt integer unique);
+    create index if not exists waiting_result on subscriptions(batch,scope) where receipt is null;
     create table if not exists findings(id integer primary key,event unique,status,scope,reviewed);
     create table if not exists versions(hash primary key,scope,content,parents,ts real);
     create table if not exists heads(scope primary key,hash,state);
@@ -194,7 +197,36 @@ class Ledger:
             d.execute("begin immediate")
             return self._publish(k, v, parents, expected)
 
-    def commit_task(self, job, key, value, parents, deps, expected):
+    def _receipts(self, batch, key, rev):
+        # The outbox and the new head must become visible in the same transaction.
+        if not self.db.in_transaction or not rev or self.head(key) != rev:
+            raise ValueError("uncommitted or stale receipt " + key)
+        rows = self.db.execute(
+            "select request,owner,receiver from subscriptions "
+            "where batch=? and scope=? and receipt is null order by request",
+            (batch, key),
+        ).fetchall()
+        for number, owner, receiver in rows:
+            seq = self.event(
+                "receipt", owner, receiver, dict(request=number, scope=key, version=rev)
+            )
+            self.db.execute(
+                "update subscriptions set receipt=? where request=?", (seq, number)
+            )
+
+    def cached_receipt(self, request, batch, key, rev):
+        with self.db:
+            self.db.execute("begin immediate")
+            row = self.db.execute(
+                "select receipt from subscriptions where request=? and batch=? and scope=?",
+                (request, batch, key),
+            ).fetchone()
+            if not row:
+                raise ValueError("unknown subscription")
+            if row[0] is None:
+                self._receipts(batch, key, rev)
+
+    def commit_task(self, job, key, value, parents, deps, expected, batch=None):
         with self.db:
             self.db.execute("begin immediate")
             if deps != [self.head(n) for n in parents]:
@@ -215,6 +247,8 @@ class Ledger:
                 "director",
                 dict(id=job["id"], reason="verified " + rev),
             )
+            if batch is not None:
+                self._receipts(batch, key, rev)
             return rev
 
     def _publish(self, k, v, parents, expected):

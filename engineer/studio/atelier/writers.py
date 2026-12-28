@@ -111,7 +111,7 @@ class Crew(Team):
             raise ValueError("cyclic wait " + parent + " -> " + key)
         outgoing = graph.setdefault(parent, {})
         outgoing[key] = outgoing.get(key, 0) + 1
-        claim_id = digest([goal, parents, fresh])
+        claim_id = digest([key, owner, goal, sorted(parents.items()), fresh, self.ledger.head(key)])
         signatures = self.__dict__.setdefault("_inflight", {})
         try:
             if key in signatures and signatures[key] != claim_id:
@@ -123,21 +123,26 @@ class Crew(Team):
                 )
                 raise ValueError("conflicting pending revision " + key)
             signatures[key] = claim_id
-            result = await self._deliver(key, source, goal, fresh)
-            self.note(
-                owner,
-                source,
-                "receipt",
-                dict(request=number, scope=key, version=self.ledger.head(key)),
-            )
+            with db:
+                db.execute(
+                    "insert into subscriptions(request,batch,scope,owner,receiver) values(?,?,?,?,?)",
+                    (number, claim_id, key, owner, source),
+                )
+            result = await self._deliver(key, source, goal, fresh, claim_id)
+            # A valid cache hit has no publication transaction of its own.
+            self.ledger.cached_receipt(number, claim_id, key, self.ledger.head(key))
             return result
         except BaseException as ex:
-            self.note(
-                owner,
-                source,
-                "undelivered",
-                dict(request=number, scope=key, reason=str(ex)[:180]),
-            )
+            with db:
+                row = db.execute(
+                    "select receipt from subscriptions where request=?", (number,)
+                ).fetchone()
+                if not row or row[0] is None:
+                    db.execute("delete from subscriptions where request=?", (number,))
+                    self.ledger.event(
+                        "undelivered", owner, source,
+                        dict(request=number, scope=key, reason=str(ex)[:180]),
+                    )
             raise
         finally:
             outgoing[key] -= 1
@@ -148,7 +153,7 @@ class Crew(Team):
             if key not in self.claims:
                 signatures.pop(key, None)
 
-    async def _deliver(self, key, source="runtime", goal="", fresh=False):
+    async def _deliver(self, key, source="runtime", goal="", fresh=False, batch=None):
         if (ROOT / "cancel").exists():
             raise asyncio.CancelledError
         who, needs, fn, check, priority = self.board[key]
@@ -234,7 +239,7 @@ class Crew(Team):
                         raise ValueError("pickup cannot replace master")
                 if deps != [l.head(n) for n in needs]:
                     raise ValueError("stale inputs " + key)
-                l.commit_task(job, key, result, needs, deps, prev)
+                l.commit_task(job, key, result, needs, deps, prev, batch=batch)
                 return result
             except BaseException as e:
                 with l.db:

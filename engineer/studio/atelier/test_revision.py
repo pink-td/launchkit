@@ -50,6 +50,72 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             ("unused", "test", "fixture"),
         )
 
+    async def test_offline_disables_calls(self):
+        with patch.dict("os.environ", LK_OFFLINE="1"):
+            with self.assertRaises(costs.Halt):
+                await self.call()
+        self.t.client.post.assert_not_awaited()
+        self.assertEqual(
+            self.db.execute("select count(*) from requests").fetchone()[0], 0
+        )
+
+    async def test_throttle_is_bounded(self):
+        self.t.client.post.return_value = httpx.Response(429)
+        with patch("costs.asyncio.sleep", new_callable=AsyncMock) as sleeper:
+            with self.assertRaisesRegex(costs.Halt, "429"):
+                await self.call()
+        self.assertEqual(sleeper.await_count, 2)
+        self.assertEqual(
+            [a.kwargs["json"]["model"] for a in self.t.client.post.await_args_list],
+            ["fixture"] * 3,
+        )
+        self.assertEqual(
+            tuple(
+                self.db.execute(
+                    "select count(*),sum(total) from requests where status='rate_limit'"
+                ).fetchone()
+            ),
+            (3, 0),
+        )
+
+    async def test_truncation_accounts_both_requests(self):
+        partial = httpx.Response(
+            200,
+            json=dict(
+                id="partial",
+                usage=dict(total_tokens=33),
+                choices=[dict(finish_reason="length", message=dict(content="cut"))],
+            ),
+        )
+        self.t.client.post.side_effect = [partial, self.t.client.post.return_value]
+        self.assertEqual((await self.call())["content"], "OK")
+        self.assertEqual(
+            tuple(
+                self.db.execute("select count(*),sum(total) from requests").fetchone()
+            ),
+            (2, 121),
+        )
+        self.assertEqual(self.t.client.post.await_count, 2)
+        self.assertTrue(
+            all(
+                x.kwargs["json"]["model"] == "fixture"
+                for x in self.t.client.post.await_args_list
+            )
+        )
+
+    async def test_read_error_persists_on_restart(self):
+        self.t.client.post.side_effect = httpx.ReadError("interrupted")
+        with self.assertRaises(costs.Halt):
+            await self.call()
+        self.db.close()
+        self.t.ledger = self.ledger = Ledger(self.p)
+        self.db = self.ledger.db
+        costs.initialise(self.db)
+        with self.assertRaises(costs.Halt):
+            await self.call()
+        self.assertEqual(self.t.client.post.await_count, 1)
+        self.assertEqual(costs.report(self.db)[0]["unknown"], 1)
+
     async def test_duplicate_and_unknown_cache(self):
         await self.call()
         await self.call()

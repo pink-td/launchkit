@@ -6,6 +6,7 @@ from studio_room import evidence, validate
 from unittest import IsolatedAsyncioTestCase
 from pathlib import Path
 import tempfile, json, asyncio
+from unittest.mock import patch
 from instruments import Mixer, np
 from arrangement import build_ensemble
 
@@ -53,6 +54,66 @@ class Collaboration(IsolatedAsyncioTestCase):
             },
             {"director", "music"},
         )
+
+    async def test_receipts_survive_exit_before_callers_resume(self):
+        t = self.t
+        async def run(goal):
+            await asyncio.sleep(0)
+            return {"motion": 7}
+
+        t.register("render", "motion", ["root"], run)
+        # Simulate exit between publication and resuming both waiting callers.
+        with patch.object(t.ledger, "cached_receipt", side_effect=InterruptedError):
+            results = await asyncio.gather(
+                t.execute("render", "director"), t.execute("render", "music"),
+                return_exceptions=True,
+            )
+        self.assertTrue(all(isinstance(e, InterruptedError) for e in results))
+        t.scene_db.close()
+        t.ledger = Ledger(t.path)
+        t.scene_db = t.ledger.db
+        self.assertEqual(t.snapshot("render"), {"motion": 7})
+        self.assertEqual(t.scene_db.execute(
+            "select count(*) from events where kind='undelivered'").fetchone()[0], 0)
+        for role in ("director", "music"):
+            receipts = []
+            while (msg := t.ledger.dispatch(role)):
+                if msg["kind"] == "receipt":
+                    receipts.append(json.loads(msg["body"])["version"])
+                t.ledger.ack(msg)
+            self.assertEqual(receipts, [t.ledger.head("render")])
+        self.assertEqual(await t.execute("render", "review"), {"motion": 7})
+        self.assertEqual(t.scene_db.execute("select count(*) from jobs").fetchone()[0], 1)
+        self.assertEqual(t.scene_db.execute(
+            "select count(distinct receipt) from subscriptions").fetchone()[0], 3)
+
+    async def test_outbox_failure_rolls_back_publication_and_retry(self):
+        t = self.t
+        async def run(goal):
+            await asyncio.sleep(0)
+            return 8
+        t.register("render", "motion", ["root"], run)
+        t.scene_db.execute(
+            "create trigger interrupt before insert on events "
+            "when new.kind='receipt' and new.dst='music' "
+            "begin select raise(abort, 'no space'); end"
+        )
+        results = await asyncio.gather(
+            t.execute("render", "director"), t.execute("render", "music"),
+            return_exceptions=True,
+        )
+        self.assertTrue(all("no space" in str(e) for e in results))
+        self.assertFalse(t.ledger.head("render"))
+        self.assertEqual(t.scene_db.execute(
+            "select count(*) from events where kind='receipt'").fetchone()[0], 0)
+        self.assertEqual(t.scene_db.execute(
+            "select count(*) from versions where scope='render'").fetchone()[0], 0)
+        t.scene_db.execute("drop trigger interrupt")
+        self.assertEqual(await t.execute("render", "director"), 8)
+        self.assertEqual(t.scene_db.execute(
+            "select dst from events where kind='receipt'").fetchall()[0][0], "director")
+        self.assertEqual(t.scene_db.execute(
+            "select count(*) from events where kind='receipt'").fetchone()[0], 1)
 
     async def test_runtime_cycle_and_parallel_task(self):
         t = self.t
