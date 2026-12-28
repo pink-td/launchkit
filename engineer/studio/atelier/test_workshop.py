@@ -248,6 +248,34 @@ class Collaboration(IsolatedAsyncioTestCase):
         self.assertEqual(before, [l.head(k) for k in ("take", "cut", "artDirection")])
         self.assertFalse(l.head("candidate"))
 
+    async def test_graphic_claim_withdrawal_is_local(self):
+        t = self.t
+        l = t.ledger
+        l.put("cut", dict(scenes=[dict(events=[])]))
+        l.put("artDirection", {}, ["cut"])
+        l.put("typeMap", dict(copy={}), ["artDirection"])
+        l.put("assembly", {}, ["typeMap"])
+        order = dict(returnTo="builder", scene=0, kind="copy", task="remove unverified benefit")
+        decision = classify_repair(order, dict(events=[]),dict(missing=[],used=0),None)
+        self.assertEqual(decision["returnTo"], "marketing")
+        self.assertTrue(await revise(t,decision))
+        self.assertEqual(t.snapshot("typeMap")["withdrawn"],["0"])
+        self.assertFalse(l.head("assembly"))
+        self.assertFalse(await revise(t,decision))
+
+    async def test_no_capture_requirement_for_graphic_scene(self):
+        order=dict(returnTo="builder",scene=0,kind="source",task="used=0")
+        result=classify_repair(order,dict(events=[],words=""),dict(used=0,missing=[]),None)
+        self.assertEqual(result["returnTo"],"none")
+
+    async def test_evidence_overrides_incorrect_reviewer(self):
+        scene=dict(events=[dict(id=3)])
+        order=dict(returnTo="motion",scene=0,kind="source",task="missing result")
+        failed=dict(missing=[3],offscreenPointer=0)
+        self.assertEqual(classify_repair(order,scene,failed,False)["returnTo"],"builder")
+        self.assertEqual(classify_repair(order,scene,failed,True)["returnTo"],"motion")
+        self.assertEqual(classify_repair(order,scene,failed,None)["returnTo"],"director")
+
     async def test_stale_audio_and_lease(self):
         t = self.t
         l = t.ledger

@@ -1,6 +1,20 @@
 // Collect large title marks in screen coordinates. Preserve position and rotation
 // unless separate phrases collide, then distribute the words along their shared baseline.
-function titlePass(draw){
+function titlePass(draw,s,u){
+ if(s?.withdrawCopy){
+   // A generated shot can draw words directly on the canvas, bypassing type().
+   const fill=C.fillText,stroke=C.strokeText,count=glyphs.length;
+   C.save();
+   try{C.fillText=C.strokeText=()=>{};draw()}
+   finally{C.fillText=fill;C.strokeText=stroke;glyphs.length=count;C.restore()}
+   if(s.end===plan.frames){
+     const pose=plan.treatments?.[s.id];
+     C.save();C.shadowColor='rgba(0,0,0,.8)';C.shadowBlur=18;
+     releaseMark(ramp(.05,.55,u),pose&&luminance(pose.base)>.7?'#141824':'#fff');
+     C.restore()
+   }
+   return
+ }
  const title=type, jobs=[], unit=out.width/W;
  type=function(str,x,y,size,ink,weight=800,align='center',width=1820){
    const m=C.getTransform(),p=m.transformPoint({x,y}),factor=Math.hypot(m.a,m.b)/unit;

@@ -37,10 +37,21 @@ def classify_repair(order, scene, material, capture):
     target = order["returnTo"]
     if target == "none":
         return order
-    if not scene["events"]:
-        return dict(order, returnTo="motion") if target == "builder" else order
     if order.get("kind") == "copy":
         return dict(order, returnTo="marketing")
+    if not scene["events"]:
+        if (target=="builder" and order.get("kind")=="source" and material.get("used")==0
+                and not material.get("missing") and not scene.get("words")):
+            return dict(order, returnTo="none", reason="纯图形场无实拍任务，不因未使用素材发起补拍")
+        return dict(order, returnTo="motion") if target == "builder" else order
+    if order.get("kind")=="source" and target in ("builder","motion","director"):
+        if capture is False:
+            return dict(order, returnTo="builder")
+        if capture is None:
+            return dict(order, returnTo="director",
+                        task="先核实原始证据或收窄未验证的主张。"+order["task"])
+        target = "motion"
+        order = dict(order,returnTo=target)
     if target not in ("builder", "motion", "director"):
         return order
     if (
@@ -54,8 +65,6 @@ def classify_repair(order, scene, material, capture):
             returnTo="motion",
             task="保留录像，修正当前镜头取景、可读性或遮挡。" + order["task"],
         )
-    if order.get("kind") == "source" and capture is False:
-        return dict(order, returnTo="builder")
     if target == "builder" and capture is not False:
         return dict(
             order,
@@ -102,16 +111,18 @@ async def revise(t, order, author="review"):
     if target == "marketing" and order.get("kind") == "copy":
         # Remove an unsubstantiated line without invalidating footage, music, or the campaign brief.
         i = str(order["scene"])
-        if not t.snapshot("cut")["scenes"][int(i)]["events"]:
-            return False
+        graphic = not t.snapshot("cut")["scenes"][int(i)]["events"]
         old = t.snapshot("typeMap")
         copy = dict(old.get("copy", {}))
-        if copy.get(i) == "":
+        withdrawn = set(old.get("withdrawn", []))
+        if i in withdrawn or (not graphic and copy.get(i) == ""):
             return False
         copy[i] = ""
+        if graphic:
+            withdrawn.add(i)
         previous = t.ledger.head("typeMap")
         updated = t.ledger.put(
-            "typeMap", dict(old, copy=copy), ["artDirection"], expected=previous
+            "typeMap", dict(old, copy=copy, withdrawn=sorted(withdrawn)), ["artDirection"], expected=previous
         )
         t.ledger.put(
             "repair." + digest([previous, i]),
@@ -251,15 +262,22 @@ async def review_cut(t):
         proof = correction.get("evidence")
         lines = proof.get("lines", []) if isinstance(proof, dict) else []
         proved = next(
-            (row.get("proved") for row in lines if str(row.get("id")) == str(i)), None
+            (row.get("proved") for row in lines if str(row.get("id")) == str(i)
+             and type(row.get("proved")) is bool), None
         )
         revised = classify_repair(
             order, scene, t.snapshot("assembly")["scenes"][i], proved
         )
         if order["returnTo"] != "none":
+            revised = dict(revised, evidence=dict(
+                assembly=t.ledger.head("assembly"), take=t.ledger.head("take"),
+                sourceCopy=t.ledger.head("sourceCopy"), visualRead=t.ledger.head("visualRead"),
+                frames=[scene["start"], scene["end"]], rawProved=proved,
+                events=[event["id"] for event in scene["events"]]),
+                expected=revised["task"])
             t.note(
                 "review",
-                revised["returnTo"],
+                "director" if revised["returnTo"]=="none" else revised["returnTo"],
                 "diagnosis",
                 dict(
                     assembly=t.ledger.head("assembly"),

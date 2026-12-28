@@ -58,7 +58,7 @@ def package(programs):
       focus:(z,margin=0,r=0)=>live(s,t,z,margin,r),layer:id=>layer(s,t,id),event:s.events[locate(s,t)]};
       D.take=(...args)=>photograph(s,t,...args);
       const draw=filmShots[s.id];
-      try{if(s.events.length)composeLive(s,u,t,beat,D,draw);else titlePass(()=>draw(s,u,t,beat,D))}catch(err){throw Error("SCENE="+s.id+" "+err)}
+      try{if(s.events.length)composeLive(s,u,t,beat,D,draw);else titlePass(()=>draw(s,u,t,beat,D),s,u)}catch(err){throw Error("SCENE="+s.id+" "+err)}
     }""")
     return helper + "\n" + "\n".join(defs)
 
