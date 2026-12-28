@@ -107,6 +107,40 @@ def sample():
     return data
 
 
+def camera_context():
+    return js("""(()=>{const e=document.activeElement;
+      return {viewport:[innerWidth,innerHeight],pixelRatio:devicePixelRatio,
+       zoom:visualViewport.scale,scroll:[scrollX,scrollY],
+       focus:e?[e.tagName,e.id.slice(0,80)]:null,url:location.pathname.slice(0,240)}})()""")
+
+
+def drag_input(a):
+    x,y,tx,ty=(float(a[k]) for k in ("x","y","x2","y2"))
+    if not (0<=x<1536 and 0<=tx<1536 and 0<=y<864 and 0<=ty<864):
+        raise ValueError("drag outside viewport")
+    mouse("mouseMoved",x,y,"none")
+    points=[]
+    def mark(kind,x,y):
+        if rec:
+            points.append([kind,round(instant()-rec["start"],6),x,y])
+    mark("press",x,y)
+    mouse("mousePressed",x,y,down=1)
+    try:
+        for i in range(1,18):
+            px,py=x+(tx-x)*i/17,y+(ty-y)*i/17
+            mark("move",px,py)
+            mouse("mouseMoved",px,py,down=1)
+            time.sleep(.016)
+        if a.get("cancel") is True:
+            mark("escape",tx,ty)
+            action(dict(op="key",text="Escape"))
+    finally:
+        mark("release",tx,ty)
+        mouse("mouseReleased",tx,ty)
+    if rec:
+        rec.setdefault("gestures",[]).append(dict(start=points[0][1],end=points[-1][1],points=points))
+
+
 def perform(actions):
     rows = []
     for a in actions[:25]:
@@ -140,9 +174,15 @@ def perform(actions):
                 raise ValueError("element not found")
             a = {k: v for k, v in a.items() if k != "id"}
             a.update(x=xy[0], y=xy[1])
-        log_event({"input": a})
-        action(dict(a, op="click") if op == "button" else a)
+        if rec:
+            log_event(dict(input=a,before=camera_context()))
+        if op=="drag":
+            drag_input(a)
+        else:
+            action(dict(a, op="click") if op == "button" else a)
         time.sleep(0.48)
+        if rec:
+            rec["events"][-1]["after"]=camera_context()
         rows.append(a)
     time.sleep(0.75)
     state = sample()
