@@ -77,6 +77,12 @@ def approved_media(folder, audit):
                 base=name+"/layers/"+layer["id"]+"/"
                 for stem,key in (("object","subject"),("plate","plate"),("before","source")):
                     expected[base+stem+".png"]=layer[key]
+                if "reconstruction" in layer:
+                    for file in ("restored.png", "comparison.png", "difference.png",
+                                 "errors.json", "subject.png"):
+                        expected[base+file]=layer["reconstruction"][file]
+                    for region in ("edge", "target", "background"):
+                        expected[base+region+"-error.png"]=layer["regions"][region]["sha"]
         return all((root/n).resolve().is_relative_to(root) and (root/n).is_file()
                    and sha(root/n)==v for n,v in expected.items())
     except (sqlite3.Error,KeyError,TypeError,ValueError,OSError,AttributeError):

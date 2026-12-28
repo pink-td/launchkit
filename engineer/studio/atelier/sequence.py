@@ -393,7 +393,7 @@ def attach(t):
     t.register(
         "layerRequest", "motion", ["inspection", "design", "assets"], layer_request
     )
-    t.ledger.put("platePolicy", dict(version=3))
+    t.ledger.put("platePolicy", dict(version=4))
     t.register(
         "plates", "builder", ["layerRequest", "take", "assets", "platePolicy"], layers
     )

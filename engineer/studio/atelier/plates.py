@@ -5,7 +5,32 @@ from PIL import Image, ImageStat, ImageChops
 import math
 
 
-def assess(before, base, subject, box):
+def region_errors(diff, alpha, out=None):
+    import numpy as np
+    from PIL import ImageFilter
+
+    error = np.asarray(diff).max(axis=2)
+    opacity = np.asarray(alpha)
+    # Include translucent interiors and a two-pixel band on both sides of the silhouette.
+    edge = ((np.asarray(alpha.filter(ImageFilter.MaxFilter(5))) > 0)
+            & (np.asarray(alpha.filter(ImageFilter.MinFilter(5))) < 255))
+    metrics = {}
+    for name, mask in (("edge", edge), ("target", opacity > 0),
+                       ("background", (opacity == 0) & ~edge)):
+        values = error[mask]
+        stats = dict(pixels=int(values.size), peak=int(values.max(initial=0)),
+                     mean=round(float(values.mean()), 5) if values.size else 0)
+        if out is not None:
+            path = out / (name + "-error.png")
+            heat = np.where(mask, np.minimum(error.astype("uint16") * 16, 255), 0)
+            Image.fromarray(heat.astype("uint8")).save(path)
+            stats.update(file=path.name, sha=sha(path))
+        metrics[name] = stats
+    return metrics
+
+
+def assess(before, base, subject, box, out=None):
+
     if before.size != base.size or subject.size != base.size:
         raise ValueError("size mismatch")
     alpha = subject.getchannel("A")
@@ -23,6 +48,21 @@ def assess(before, base, subject, box):
         base.convert("RGBA"), subject.convert("RGBA")
     ).convert("RGB")
     diff = ImageChops.difference(restored, prior)
+    regions = region_errors(diff, alpha, out)
+    if out is not None:
+        save(out/"errors.json", regions)
+        restored.save(out/"restored.png")
+        diff.save(out/"difference.png")
+        left, top, right, bottom = rect
+        crop = (max(0,left-12), max(0,top-12), min(prior.width,right+12),
+                min(prior.height,bottom+12))
+        w, h = prior.crop(crop).size
+        pair = Image.new("RGB", (2*w+2, h), "#777777")
+        pair.paste(prior.crop(crop))
+        pair.paste(restored.crop(crop), (w+2,0))
+        pair.save(out/"comparison.png")
+    if any(row["peak"] > 16 or row["mean"] > 1.8 for row in regions.values()):
+        raise ValueError("local reconstruction error: " + max(regions, key=lambda k: regions[k]["peak"]))
     err = max(ImageStat.Stat(diff.crop(rect)).mean)
     impact = max(
         ImageStat.Stat(
@@ -49,9 +89,7 @@ def extract(v, root, point, slot, key, change=None):
             images.append(img.convert("RGBA"))
     scale = [a / b for a, b in zip(images[0].size, meta["viewport"])]
     box = [round(x * scale[i % 2]) for i, x in enumerate(meta["box"])]
-    rect, restored, diff, err = assess(*images, box)
-    restored.save(out / "restored.png")
-    diff.save(out / "difference.png")
+    rect, _, _, err = assess(*images, box, out)
     images[2].crop(rect).save(out / "object.png")
     return dict(
         id=key,
@@ -59,6 +97,9 @@ def extract(v, root, point, slot, key, change=None):
         bounds=list(rect),
         imageSize=images[0].size,
         mae=err,
+        regions=load(out/"errors.json"),
+        reconstruction={p:sha(out/p) for p in ("restored.png", "comparison.png",
+                        "difference.png", "errors.json", "subject.png")},
         source=sha(out / "before.png"),
         plate=sha(out / "plate.png"),
         subject=sha(out / "object.png"),
