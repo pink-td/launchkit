@@ -2,19 +2,20 @@
 
 from projector import *
 import numpy as np
+import re
 
 
 def read_metrics(path):
     cmd = [
         FF,
         "-nostdin",
-        "-hide_banner",
+        "-hide_banner", "-nostats", "-xerror",
         "-i",
         str(path),
         "-fps_mode",
         "passthrough",
         "-vf",
-        "scale=96:54,format=gray",
+        "scale=96:54,format=gray,showinfo=checksum=0",
         "-an",
         "-f",
         "rawvideo",
@@ -39,16 +40,58 @@ def read_metrics(path):
         if i - start >= 23:
             still.append([int(start), int(i)])
         start = i + 1
+    info = text.partition("Stream mapping:")[0]
+    video = next((line for line in info.splitlines() if "Video:" in line),"")
+    sound = next((line for line in info.splitlines() if "Audio:" in line),"")
+    timestamps = [float(v) for v in re.findall(r"showinfo[^\n]*?pts_time:\s*([-+0-9.eE]+)",text)]
     return dict(
         frames=len(frames),
+        black=np.flatnonzero(frames.max(axis=(1,2))<=8).tolist(),
+        stereo="48000 Hz, stereo" in sound,
+        clock=(len(timestamps)==len(frames) and
+               all(abs(t-i/30)<.001 for i,t in enumerate(timestamps))),
         lufs=meter["input_i"],
         truePeak=meter["input_tp"],
         range=meter["input_lra"],
         flat=empty.tolist(),
         holds=still,
-        fullHD="1920x1080" in text,
-        fps30="30 fps" in text,
+        fullHD="1920x1080" in video,
+        fps30="30 fps" in video,
     )
+
+
+def check_delivery(path, master, count):
+    """Verify the decoded MP4 against the approved PCM, including AAC padding."""
+    try:
+        metrics = read_metrics(path)
+    except sp.CalledProcessError as error:
+        raise ValueError("video/audio decode failed") from error
+    if metrics["frames"]!=count or not all(metrics[k] for k in ("clock","fullHD","fps30","stereo")):
+        raise ValueError("delivery timing or stream format mismatch: "+str(metrics)[:360])
+    if metrics["black"]:
+        raise ValueError("black frames: "+str(metrics["black"][:10]))
+
+    def decode(file):
+        data = sp.check_output([FF,"-nostdin","-loglevel","error","-xerror","-i",str(file),
+            "-map","0:a:0","-af","aresample=48000:async=1:first_pts=0",
+            "-ac","2","-f","f32le","-"])
+        return np.frombuffer(data,"<f4").reshape(-1,2)
+
+    expected, played = decode(master),decode(path)
+    length=count*1600
+    if abs(len(expected)-length)>1 or not length-1<=len(played)<length+1024:
+        raise ValueError("audio duration mismatch")
+    # Per-window comparison catches a local substitution hidden by a loud passage.
+    n=min(len(expected),len(played))
+    worst=0.
+    for i in range(0,n,12000):
+        a,b=expected[i:min(n,i+12000)],played[i:min(n,i+12000)]
+        rms=float(np.mean(a*a)**.5)
+        diff=float(np.mean((a-b)**2)**.5)
+        if not np.isfinite(diff) or diff>max(.0025,rms*.25):
+            raise ValueError("soundtrack differs at %.3fs"%(i/48000))
+        worst=max(worst,diff)
+    return dict(metrics,audioSamples=len(played),maxWindowError=round(worst,6),master=sha(master))
 
 
 def verify_take(f):

@@ -397,7 +397,8 @@ def output(t, diagnostic=False):
     version = active["assembly"] if diagnostic else t.ledger.head("candidate")
     name = ("diagnostic-" if diagnostic else "cut-") + version[:16] + ".mp4"
     mux(f, files, wav, f / name, p["frames"] / 30)
-    metrics = read_metrics(f / name)
+    from audit import check_delivery
+    metrics = check_delivery(f / name, wav, p["frames"])
     if not (
         metrics["fullHD"]
         and metrics["fps30"]
