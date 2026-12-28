@@ -64,3 +64,36 @@ class SoundCheck(TestCase):
         self.assertGreater(np.max(np.abs(m.buf[SR:SR+2000])),.01)
         self.assertFalse(m.buf[:SR].any())
         self.assertEqual(shape_phrases(Mixer(2),self.plan,self.score,notes,[[2,"answer",.92,1]],.5),[])
+
+
+    def test_equal_length_recuts_and_bad_master(self):
+        from copy import deepcopy
+        from source import sha
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp)
+            rec = session(f,self.plan,self.score,"A")
+            self.assertTrue(verified_mix(f,"A",rec,self.plan))
+            moved = deepcopy(self.plan)
+            moved["scenes"][0]["events"][0]["time"] += .1
+            self.assertFalse(verified_mix(f,"A",rec,moved))
+            master = f/"masterA.wav"
+            original = master.read_bytes()
+            for offset, value in ((-4,8000),(-16000,32767)):
+                data = bytearray(original)
+                data[offset:offset+2] = value.to_bytes(2,"little")
+                master.write_bytes(data)
+                self.assertFalse(verified_mix(f,"A",dict(rec,hash=sha(master)),self.plan))
+            master.write_bytes(original)
+            (f/"timingA.json").write_text("{}")
+            self.assertFalse(verified_mix(f,"A",rec,self.plan))
+
+    def test_focus_mix_is_local_and_deterministic(self):
+        from mastering import focus_mix
+        base = np.zeros((SR,2),dtype="float32")
+        fx = base.copy()
+        fx[SR//2]=.5
+        def mix(hit):
+            return focus_mix(base,fx,[[.5,"tap",3]],[],hit)
+        self.assertGreater(mix([3])[SR//2,0],mix([])[SR//2,0])
+        np.testing.assert_array_equal(mix([3]),mix([3]))
+        self.assertFalse(mix([3])[:SR//2].any())

@@ -45,6 +45,45 @@ def space(audio, bpm):
     return np.tanh(mixed * 1.3)
 
 
+def focus_mix(music, effects, cue, alignment, hard):
+    """Make room in the presence band before an action and release on its reply."""
+    if music.shape != effects.shape or music.ndim != 2 or music.shape[1] != 2:
+        raise ValueError("stereo buses must match")
+    if not np.isfinite(music).all() or not np.isfinite(effects).all():
+        raise ValueError("invalid audio")
+    hard = set(hard)
+    duck = np.zeros(len(music), dtype="float32")
+    lift = np.zeros_like(duck)
+    replies = {eid: target for eid,kind,_,target in alignment if kind=="answer"}
+
+    def envelope(bus, a, b, c, d, depth):
+        start, stop = max(0,round(a*SR)), min(len(bus),round(d*SR))
+        if start >= stop:
+            return
+        points = np.arange(start,stop)/SR
+        ramp = np.interp(points, [a,b,c,d], [0,1,1,0])
+        section = bus[start:stop]
+        np.maximum(section, depth*ramp*ramp*(3-2*ramp), out=section)
+
+    for entry in cue:
+        if len(entry)!=3:
+            continue
+        t, _, eid = entry
+        strong = eid in hard
+        answer = replies.get(eid, t+.24)
+        hold = max(.035,min(.26, answer-t-.105))
+        envelope(duck,t-.135,t-.012,t+hold,t+hold+.16,.53 if strong else .24)
+        envelope(lift,t-.022,t-.003,t+.066,t+.18,.24 if strong else .12)
+    # Leave bass and rhythmic pulse audible through the pause.
+    low = sosfilt(butter(2,220,fs=SR,btype="lowpass",output="sos"), music,axis=0)
+    bed = music - (music - low*.78)*duck[:,None]
+    result = np.tanh(bed + effects*(.18+lift[:,None]))
+    n = min(len(result), round(.032*SR))
+    if n:
+        result[-n:] *= np.linspace(1,0,n)[:,None]
+    return result.astype("float32")
+
+
 def remaster(directory):
     """Apply to an existing review print, retaining the pre-master for listening comparisons."""
     target = directory / "review-print"

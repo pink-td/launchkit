@@ -331,7 +331,7 @@ def output(t, diagnostic=False):
     from score import verified_mix
     mix = t.snapshot("mix" + p["score"])
     rights = mix.get("rights")
-    if not diagnostic and (mix.get("frames") != p["frames"] or not verified_mix(f, p["score"], mix)):
+    if not diagnostic and (mix.get("frames") != p["frames"] or not verified_mix(f, p["score"], mix, p)):
         raise ValueError("unverified soundtrack, stems or duration")
     recorded = bool(take.get("folder") and p["events"])
     if recorded and not valid_take(t, take):

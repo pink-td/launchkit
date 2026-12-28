@@ -267,6 +267,7 @@ def session(folder, plan, score, tag):
                 "type": "key",
                 "button": "tap",
                 "drag": "slide",
+                "scroll": "slide",
                 "fill": "key",
                 "key": "key",
             }.get(e["op"])
@@ -367,7 +368,8 @@ def session(folder, plan, score, tag):
         from mastering import space
 
         music.buf[:] = space(music.buf, float(score["bpm"]))
-    music.buf[:] = np.tanh(music.buf + 0.12 * foley.buf)
+    from mastering import focus_mix
+    music.buf[:] = focus_mix(music.buf, foley.buf, cue, alignment, strong)
     write(music, folder / ("mix" + tag + ".wav"))
     normalize(folder, "mix" + tag + ".wav", "master" + tag + ".wav")
     master = folder / ("master" + tag + ".wav")
@@ -380,6 +382,8 @@ def session(folder, plan, score, tag):
         shutil.copyfile(master, archive)
     return dict(
         id=tag,
+        timingHash=sha(folder / ("timing" + tag + ".json")),
+        clock=audio_clock(plan),
         frames=plan["frames"],
         stems={stem:sha(folder / (stem+tag+".wav")) for stem in ("music","effects","mix")},
         rights=rights,
@@ -395,9 +399,31 @@ def session(folder, plan, score, tag):
     )
 
 
-def verified_mix(folder, tag, rec):
+def audio_clock(plan):
+    return digest([[s["id"],s["start"],s["end"],
+                    [[e["id"],e["op"],e["time"]] for e in s["events"]]]
+                   for s in plan["scenes"]])
+
+
+def verified_mix(folder, tag, rec, plan=None):
     import wave
     try:
+        if plan is not None and (rec.get("clock") != audio_clock(plan)
+                                 or rec["frames"] != plan["frames"]):
+            return False
+        timing_file = folder / ("timing" + tag + ".json")
+        if timing_file.is_symlink() or sha(timing_file) != rec.get("timingHash"):
+            return False
+        timing = load(timing_file)
+        if timing["actions"] != rec["cue"] or timing["alignment"] != rec["alignment"]:
+            return False
+        moments = {eid: t for t, _, eid in (c for c in rec["cue"] if len(c)==3)}
+        if not set(timing["hardSync"]).issubset(moments):
+            return False
+        if plan is not None:
+            times = {e["id"]:e["time"] for s in plan["scenes"] for e in s["events"]}
+            if any(times.get(k) != v for k,v in moments.items()):
+                return False
         if not current_rights(rec["rights"]):
             return False
         for stem in ("music", "effects", "mix", "master"):
@@ -406,9 +432,15 @@ def verified_mix(folder, tag, rec):
             if not file.is_file() or file.is_symlink() or sha(file)!=expected:
                 return False
             with wave.open(str(file)) as src:
-                if (src.getframerate()!=SR or src.getnchannels()!=2 or
+                if (src.getsampwidth()!=2 or src.getframerate()!=SR or src.getnchannels()!=2 or
                         abs(src.getnframes()-rec["frames"]*SR/30)>1):
                     return False
+                if stem=="master":
+                    samples = np.frombuffer(src.readframes(src.getnframes()), "<i2")
+                    if (samples.size!=2*src.getnframes() or not samples.any()
+                            or samples.max()>=32767 or samples.min()<=-32768
+                            or np.max(np.abs(samples[-2:]))>256):
+                        return False
         return True
     except (KeyError, ValueError, TypeError, OSError, EOFError, wave.Error):
         return False
@@ -534,7 +566,7 @@ def register_audio(t):
             "music",
             dependencies,
             lambda g, x=tag: compose(x, g),
-            lambda d, x=tag: verified_mix(t.path, x, d),
+            lambda d, x=tag: verified_mix(t.path, x, d, performed(t)),
         )
 
     async def select(goal):
