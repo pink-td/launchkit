@@ -8,6 +8,10 @@ from build import HERE
 import traceback
 
 
+class CyclicWait(ValueError):
+    """A request cannot wait for one of its own callers."""
+
+
 class Crew(Team):
     ask = working_set.work
 
@@ -27,7 +31,6 @@ class Crew(Team):
             db.execute("update jobs set until=0 where state='running'")
             db.execute("update jobs set state='ready' where state='produced'")
         self.board = {}
-        self.active = set()
         self.claims = {}
         self.memo = {k: [] for k in roles}
         self.billing_blocked = False
@@ -108,7 +111,7 @@ class Crew(Team):
                     reason="return available evidence or submit nonblocking proposal",
                 ),
             )
-            raise ValueError("cyclic wait " + parent + " -> " + key)
+            raise CyclicWait("cyclic wait " + parent + " -> " + key)
         outgoing = graph.setdefault(parent, {})
         outgoing[key] = outgoing.get(key, 0) + 1
         claim_id = digest([key, owner, goal, sorted(parents.items()), fresh, self.ledger.head(key)])
@@ -268,34 +271,45 @@ class Crew(Team):
             self.claims.pop(key, None)
 
     async def complete(self, targets):
-        pending = set(targets)
+        from graphlib import CycleError, TopologicalSorter
 
-        def gather(k):
-            if k in self.active:
-                raise RuntimeError("cyclic dependency " + k)
-            self.active.add(k)
-            for n in self.board[k][1]:
-                if n in self.board:
-                    pending.add(n)
-                    gather(n)
-            self.active.remove(k)
-
-        for k in targets:
-            gather(k)
-        jobs = {}
-        done = set()
+        # A rejected dependency must not discard work on another branch.
+        graph = TopologicalSorter()
+        todo, visited = list(targets), set()
+        while todo:
+            key = todo.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            needs = [n for n in self.board[key][1] if n in self.board]
+            graph.add(key, *needs)
+            todo.extend(needs)
+        failure = None
         try:
-            while pending or jobs:
-                for k in sorted(pending, key=lambda k: (self.board[k][-1], k)):
-                    if all(n in done or n not in self.board for n in self.board[k][1]):
-                        pending.remove(k)
-                        jobs[asyncio.create_task(self.execute(k))] = k
+            graph.prepare()
+        except CycleError as exc:
+            cycle = exc.args[1]
+            self.note("runtime", "director", "cycle", dict(path=cycle, blocked=True))
+            failure = RuntimeError("cyclic dependency " + " -> ".join(cycle))
+        jobs = {}
+        try:
+            while graph.is_active():
+                for k in sorted(graph.get_ready(), key=lambda k: (self.board[k][-1], k)):
+                    jobs[asyncio.create_task(self.execute(k))] = k
                 if not jobs:
-                    raise RuntimeError("unresolved dependency")
+                    break
                 ready, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
-                for j in ready:
-                    done.add(jobs.pop(j))
-                    j.result()
+                for job in ready:
+                    key = jobs.pop(job)
+                    try:
+                        job.result()
+                    except CyclicWait as exc:
+                        # Do not unlock descendants. Unrelated completions can still release work.
+                        failure = failure or exc
+                    else:
+                        graph.done(key)
+            if failure:
+                raise failure
         finally:
             if jobs:
                 await asyncio.gather(*jobs, return_exceptions=True)

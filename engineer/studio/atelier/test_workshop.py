@@ -136,6 +136,68 @@ class Collaboration(IsolatedAsyncioTestCase):
         self.assertEqual(ret[1], 42)
         self.assertFalse(t._awaiting)
 
+    async def test_cycle_does_not_starve_independent_scene(self):
+        t = self.t
+        # A guest process waits for its next input. Only the independent scene can release it.
+        import sys
+        started = asyncio.Event()
+        guest = await asyncio.create_subprocess_exec(
+            sys.executable, "-S", "-c", "print(input().upper(), flush=True)",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        async def capture(goal):
+            started.set()
+            return {"result":(await guest.stdout.readline()).decode().strip()}
+
+        async def inspect(goal):
+            await started.wait()
+            return {"usable":[2]}
+
+        async def paint(goal):
+            self.assertFalse(t.ledger.head("pickup"))
+            return {"frames":72, "event":t.snapshot("inspection")["usable"][0]}
+
+        async def signal(goal):
+            guest.stdin.write(b"recorded\n")
+            await guest.stdin.drain()
+            return {"ready":True}
+
+        t.register("pickup","builder",["root"],capture)
+        t.register("inspection","review",["root"],inspect)
+        t.register("scene.2","motion",["inspection"],paint)
+        t.register("release","director",["scene.2"],signal)
+        t.register("a","motion",["b"],None)
+        t.register("b","builder",["a"],None)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "cyclic dependency"):
+                await asyncio.wait_for(t.complete(["a","pickup","release"]),5)
+            self.assertEqual(t.snapshot("pickup"), {"result":"RECORDED"})
+            self.assertEqual(t.snapshot("scene.2"), {"frames":72,"event":2})
+            self.assertFalse(t.ledger.head("a"))
+            self.assertFalse(t.ledger.head("b"))
+            self.assertTrue(t.scene_db.execute("select 1 from events where kind='cycle'").fetchone())
+            await t.complete(["release"])
+        finally:
+            guest.stdin.close()
+            await guest.wait()
+
+    async def test_dynamic_cycle_allows_later_ready_work(self):
+        t = self.t
+        async def a(goal):
+            return await t.execute("b","builder")
+        async def b(goal):
+            return await t.execute("a","motion")
+        async def source(goal):
+            await asyncio.sleep(.03)
+            return 7
+        async def finish(goal):
+            return t.snapshot("source")+1
+        for k,who,needs,fn in [("a","builder",["root"],a), ("b","motion",["root"],b),
+                               ("source","review",["root"],source),("scene","motion",["source"],finish)]:
+            t.register(k,who,needs,fn)
+        with self.assertRaisesRegex(ValueError,"cyclic wait"):
+            await t.complete(["a","scene"])
+        self.assertEqual(t.snapshot("scene"),8)
+
     async def test_unequal_goals_not_coalesced(self):
         t = self.t
         wake = asyncio.Event()
