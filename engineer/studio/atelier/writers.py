@@ -742,6 +742,13 @@ def valid_take(t, d):
 
 
 def valid_media(f, d):
+    if d.get("mode") == "stateful":
+        for name, key in [("recipe.json", "recipeHash"), ("evidence.json", "viewHash")]:
+            if not (f / name).is_file() or sha(f / name) != d.get(key):
+                return False
+        from location_unit import state_proof
+        if state_proof(load(f / "evidence.json")["requests"]) != d.get("route", {}).get("proof"):
+            return False
     return all(
         (f / file).is_file() and sha(f / file) == h
         for file, h in [

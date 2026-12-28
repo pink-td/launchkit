@@ -13,68 +13,83 @@ def objects(x):
             yield from objects(y)
 
 
+def successful(request):
+    if not 200 <= request["status"] < 300:
+        return False
+    result = request.get("result")
+    if not isinstance(result, dict):
+        return True
+    return (result.get("success", True) is True and not result.get("error")
+            and str(result.get("errno", 0)) == "0"
+            and str(result.get("code", 0)) in ("0", "200", "201", "204"))
+
+
+def same(a, b):
+    return type(a) is type(b) and a == b
+
+
+def unique_rows(request, key):
+    index = {}
+    for row in objects(request["result"]):
+        value = row.get(key)
+        if type(value) in (str, int) and value != "":
+            index[value] = row if value not in index else None
+    return index
+
+
 def changes(e):
     rows = e["requests"]
     out = []
-    for i, r in enumerate(rows):
-        if r["method"] not in ("PUT", "POST", "PATCH") or r["status"] != 200:
+    for i, write in enumerate(rows):
+        if write["method"] not in ("PUT", "POST", "PATCH") or not successful(write):
             continue
-        for body in objects(r["body"]):
+        for body in objects(write["body"]):
             for key, identity in body.items():
-                if not key.lower().endswith("id") or not identity:
+                if not key.lower().endswith("id") or type(identity) not in (str, int):
                     continue
-                for v in reversed(rows[:i]):
-                    if v["method"] != "GET":
+                # Only the nearest baseline and final read on each endpoint count.
+                before = {}
+                after = {}
+                for j, r in enumerate(rows):
+                    if r["method"] == "GET":
+                        (before if j < i else after)[r["path"]] = r
+                    elif j < i and any(same(o.get(key), identity)
+                                       for o in objects(r.get("body"))):
+                        before.clear()
+                    elif j > i and any(same(o.get(key), identity)
+                                       for o in objects(r.get("body"))):
+                        after.clear()
+                        break
+                for path in sorted(before.keys() & after.keys()):
+                    v, u = before[path], after[path]
+                    if not (successful(v) and successful(u)
+                            and v["ts"] < write["ts"] < u["ts"]):
                         continue
-
-                    def items(z):
-                        return [x for x in objects(z["result"]) if x.get(key) != None]
-
-                    candidates = items(v)
-                    for a in candidates:
-                        if a[key] != identity:
+                    old, new = unique_rows(v, key), unique_rows(u, key)
+                    a, b = old.get(identity), new.get(identity)
+                    if not a or not b:
+                        continue
+                    controls = {}
+                    for prior in rows[:i]:
+                        if (prior["method"] == "GET" and prior["path"] == path
+                                and successful(prior) and prior["ts"] <= v["ts"]):
+                            controls.update(unique_rows(prior, key))
+                    ctrl = next((row for k, row in controls.items()
+                                 if k != identity and row and J(row) == J(new.get(k))), None)
+                    if not ctrl:
+                        continue
+                    for field in sorted(a.keys() & body.keys() & b.keys()):
+                        if (field == key or type(a[field]) not in (bool, str, int)
+                                or type(body[field]) is not type(a[field])
+                                or same(a[field], body[field])
+                                or not same(b[field], body[field])):
                             continue
-                        for f in set(a) & set(body):
-                            if a[f] == body[f] or type(a[f]) not in (bool, str, int):
-                                continue
-                            for u in rows[i + 1 :]:
-                                if u["method"] != "GET" or u["path"] != v["path"]:
-                                    continue
-                                recs = items(u)
-                                updated = any(
-                                    x.get(key) == identity and x.get(f) == body[f]
-                                    for x in recs
-                                )
-                                ctrl = next(
-                                    (
-                                        y
-                                        for y in candidates
-                                        if y[key] != identity
-                                        and any(x == y for x in recs)
-                                    ),
-                                    None,
-                                )
-                                if updated and ctrl and a.get(key) == identity:
-                                    out.append(
-                                        dict(
-                                            key=key,
-                                            id=identity,
-                                            field=f,
-                                            old=a[f],
-                                            new=body[f],
-                                            control=ctrl[key],
-                                            row=a,
-                                            other=ctrl,
-                                            write=r["path"],
-                                            read=v["path"],
-                                            stamp=r["ts"],
-                                            again=u["ts"],
-                                        )
-                                    )
+                        out.append(dict(key=key, id=identity, field=field,
+                            old=a[field], new=b[field], control=ctrl[key],
+                            row=a, other=ctrl, write=write["path"], read=path,
+                            prior=v["ts"], stamp=write["ts"], again=u["ts"]))
     if not out:
-        raise ValueError(
-            "No stable identity, changed field and second unchanged record across a read/write/read"
-        )
+        raise ValueError("No unique read/write/read with stable control")
     return out
 
 

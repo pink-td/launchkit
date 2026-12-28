@@ -61,6 +61,8 @@ def state_proof(rows):
         hits = []
     return dict(
         readWriteRead=bool(hits),
+        transitions=[{k: v for k, v in h.items() if k not in ("row", "other")}
+                     for h in hits],
         fields=sorted({h["field"] for h in hits}),
         limits="只证明模拟服务的记录读写读，取消、刷新和界面仍需独立核实"
         if hits
@@ -94,6 +96,8 @@ def film_b(t, name, recipe):
     return dict(
         folder=name,
         mode="stateful",
+        recipeHash=sha(f / "recipe.json"),
+        viewHash=sha(f / "evidence.json"),
         measure=load(f / "measure.json"),
         raw=sha(f / "video.bin"),
         events=sha(f / "time.json"),
