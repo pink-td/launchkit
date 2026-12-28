@@ -120,18 +120,18 @@ def build_ensemble(music, drums, plan, score, notes, beat):
                             side * 0.78,
                         )
                     added.append([t, "sustain", pitch, duration])
-            if drumless:
+            if drumless and (s["events"] or len(motif) >= 4):
                 drums.put(t, attack(n), 0.37)
                 kicks.append(t)
                 added.append([t, "attack", n])
-        if drumless:
+        if drumless and s["events"] and len(motif) >= 3:
             for counter in range(math.ceil(start / beat), math.ceil(end / beat)):
                 at = counter * beat
                 if silent(at) or at > end - 0.2:
                     continue
                 if counter % 2 and at < plan["frames"] / 30 - 0.62:
                     drums.put(
-                        at + 0.009, brush(counter % 4), 0.155, math.sin(counter) * 0.15
+                        at + 0.009, brush(counter % 4), 0.073, math.sin(counter) * 0.15
                     )
                     added.append([at + 0.009, "brush"])
                 elif (
@@ -160,3 +160,49 @@ def build_ensemble(music, drums, plan, score, notes, beat):
             music.note(when, "prism", pitch, min(0.37, 0.5 * beat), 0.135, 0)
             added.append([when, "anchor", pitch, e["id"]])
     return added, kicks
+
+def shape_phrases(music, plan, score, notes, alignment, beat):
+    """Carve space for contact, answer on the filmed result, preserve intentional rests."""
+    from groove import anchors
+    answers = []
+    if score.get("licensed"):
+        return answers
+    for scene, part in zip(plan["scenes"], score["parts"]):
+        start, end = scene["start"]/30, scene["end"]/30
+        local = [n for n in notes if n[1] == scene["id"] and n[4]>0
+                 and n[2] in ("felt","prism","ep","marimba","keys","piano","pluck","harp","reed","bow")]
+        for at, eid, kind in anchors(scene, score, part):
+            if kind != "answer" or not local or end-at < .09:
+                continue
+            if any(row[:2] == [eid,"answer"] for row in alignment):
+                continue
+            # Rearticulate the nearest written pitch, without shifting the whole phrase.
+            note = min(local, key=lambda n: abs(n[0]-at))
+            duration = min(.7*beat, end-at)
+            music.note(at,note[2],note[3],duration,min(.24,note[4]*.72),-.08)
+            answers.append([at,"answer",note[3],eid])
+        section = music.buf[round(start*SR):round(end*SR)]
+        if not len(section):
+            continue
+        for event in scene["events"]:
+            if event["id"] not in score.get("sync", []):
+                continue
+            press = event["time"]
+            turn = score.get("turns",{}).get(str(event["id"]),-30)/30
+            if not start<=press<turn<end:
+                continue
+            # Confine automation to the phrase; neighbours share unity at both edges.
+            a,b=max(start,press-beat*.37),min(end,turn+beat*.8)
+            win=music.buf[round(a*SR):round(b*SR)]
+            if len(win)>1:
+                u=np.linspace(a,b,len(win))
+                rise=.13 if len(scene["events"])==1 else .24
+                gain=np.interp(u,[a,press,turn,b],[1,.66,1+rise,1])
+                gain[0]=gain[-1]=1
+                win*=gain[:,None]
+        if part.get("break"):
+            a,b=part["break"]
+            rest=section[round(a*len(section)):round(b*len(section))]
+            x=np.arange(len(rest))
+            rest*=np.maximum(0,1-np.minimum(x,len(rest)-1-x)/540)[:,None]
+    return answers

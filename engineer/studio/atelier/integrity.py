@@ -52,8 +52,9 @@ def approved_media(folder, audit):
         if rows["soundLock"][1]["choose"] not in ("A","B"):return False
         chosen = rows["mix"+rows["soundLock"][1]["choose"]][1]
         if "rights" in chosen or "audioRights" in audit:
-            from score import current_rights
-            if chosen.get("rights") != audit.get("audioRights") or not current_rights(chosen.get("rights")):
+            from score import verified_mix
+            if (chosen.get("rights") != audit.get("audioRights")
+                    or not all(verified_mix(root, k, rows["mix"+k][1]) for k in "AB")):
                 return False
         expected={"spot.mp4":audit["sha"]}
         assembly=rows["assembly"][1]

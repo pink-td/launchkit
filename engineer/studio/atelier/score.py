@@ -2,7 +2,7 @@
 
 from sequence import *
 from audio_design import normalize, write
-from instruments import Mixer, BANK, FX, SR, np, effect
+from instruments import Mixer, BANK, LAYERS, FX, SR, np, effect
 import subprocess as sp
 from projector import FF
 from phrasing import performed
@@ -38,8 +38,8 @@ def provenance(score, sources):
         if selected not in sources:
             raise ValueError("licensed track is unavailable")
         return dict(kind="licensed", track=selected, grant=sources[selected][1])
-    used = sorted({BANK[key][0] for part in score["parts"]
-                   for key, notes in part["tracks"].items() if notes and key in BANK})
+    used = {BANK[LAYERS.get(key,key)][0] for part in score["parts"]
+            for key, notes in part["tracks"].items() if notes and (key in BANK or key in LAYERS)}
     bank = checked_bank()
     return dict(kind="original", synthesis="local", score=digest(score),
                 samples=[row for row in bank["files"] if int(Path(row["file"]).stem) in used],
@@ -224,7 +224,7 @@ def session(folder, plan, score, tag):
                     t = warp(t)
                     g = float(g) * 0.48
                     if k in ("hat", "brushed", "tick"):
-                        g *= 0.48
+                        g *= 0.25
                     if k == "kick":
                         downbeats.append(t)
                     if k in (
@@ -252,13 +252,13 @@ def session(folder, plan, score, tag):
                             t,
                             k,
                             max(22, min(99, int(n))),
-                            max(0.05, min(5, float(d) * beat, end + 0.16 - t)),
+                            max(0.05, min(5, float(d) * beat + (.12 if k=="felt" else 0), end + .16 - t)),
                             g,
                             pan,
                         )
         for u, k, g in part.get("fx", []):
             t = start + float(u) * length
-            foley.put(t, effect(k, 2), float(g) * 0.46)
+            foley.put(t, effect(k, 2), float(g) * (0.17 if k in ("sweep","lift","reverse","slide") else 0.39))
             cue.append([t, k])
         for e in s["events"]:
             t = e["time"]
@@ -291,7 +291,7 @@ def session(folder, plan, score, tag):
                 win *= (
                     1 - 0.94 * np.minimum(1, np.minimum(x, len(win) - x) / 500)[:, None]
                 )
-    from arrangement import build_ensemble
+    from arrangement import build_ensemble, shape_phrases
 
     added, strokes = build_ensemble(music, pulse, plan, score, timing, beat)
     downbeats.extend(strokes)
@@ -311,6 +311,9 @@ def session(folder, plan, score, tag):
             x = np.arange(len(data))
             data *= 1 - np.minimum(1, np.minimum(x, len(data) - x) / 530)[:, None]
     music.buf += pulse.buf
+    answers = shape_phrases(music, plan, score, timing, alignment, beat)
+    added.extend(answers)
+    alignment.extend([eid, "answer", at, at] for at, _, _, eid in answers)
     save(
         folder / ("timing" + tag + ".json"),
         dict(notes=timing, actions=cue, hardSync=sorted(strong), ensemble=added, alignment=alignment),
@@ -352,7 +355,7 @@ def session(folder, plan, score, tag):
     for bus in (music, foley):
         if not np.isfinite(bus.buf).all():
             raise ValueError("invalid audio")
-        bus.buf *= min(8, 0.12 / (float(np.mean(bus.buf**2)) ** 0.5 + 0.0005))
+        bus.buf *= min(8, .92/max(.001,float(np.abs(bus.buf).max())), 0.12 / (float(np.mean(bus.buf**2)) ** 0.5 + 0.0005))
         bus.buf[:400] *= np.linspace(0, 1, 400)[:, None]
         bus.buf[-16000:] *= np.linspace(1, 0, 16000)[:, None]
     if not music.buf.any():
@@ -377,6 +380,8 @@ def session(folder, plan, score, tag):
         shutil.copyfile(master, archive)
     return dict(
         id=tag,
+        frames=plan["frames"],
+        stems={stem:sha(folder / (stem+tag+".wav")) for stem in ("music","effects","mix")},
         rights=rights,
         source=sources[selected][1]
         if selected
@@ -388,6 +393,25 @@ def session(folder, plan, score, tag):
         bpm=license.get("bpm", analysis["estimatedBpm"]) if selected else score["bpm"],
         idea=score["idea"],
     )
+
+
+def verified_mix(folder, tag, rec):
+    import wave
+    try:
+        if not current_rights(rec["rights"]):
+            return False
+        for stem in ("music", "effects", "mix", "master"):
+            file = folder / (stem+tag+".wav")
+            expected = rec["hash"] if stem=="master" else rec["stems"][stem]
+            if not file.is_file() or file.is_symlink() or sha(file)!=expected:
+                return False
+            with wave.open(str(file)) as src:
+                if (src.getframerate()!=SR or src.getnchannels()!=2 or
+                        abs(src.getnframes()-rec["frames"]*SR/30)>1):
+                    return False
+        return True
+    except (KeyError, ValueError, TypeError, OSError, EOFError, wave.Error):
+        return False
 
 
 def register_audio(t):
@@ -421,6 +445,18 @@ def register_audio(t):
 
     async def compose(tag, goal):
         plan = performed(t)
+        # A missing stem does not justify paying for a new commission. Only restore
+        # the exact written score while its dependencies are still current.
+        previous = t.snapshot("mix"+tag)
+        if not goal and previous and previous.get("frames")==plan["frames"]:
+            score_file = t.path / ("composition"+tag+".json")
+            saved = load(score_file)
+            if (saved and previous.get("rights",{}).get("score")==digest(saved)
+                    and all(t.ledger.head(k) == h for k,h in previous.get("inputs",{}).items())
+                    and previous.get("inputs")):
+                check_score(saved, len(plan["scenes"]))
+                restored = await asyncio.to_thread(session, t.path, plan, saved, tag)
+                return dict(restored, inputs=previous["inputs"])
         points = [
             (s["id"], s["seconds"], s["sound"], s["purpose"]) for s in plan["scenes"]
         ]
@@ -488,19 +524,17 @@ def register_audio(t):
         score["sync"] = meeting["brief"]["hits"]
         score["turns"] = {k:v["turn"] for k,v in blocks.items()}
         save(t.path / ("composition" + tag + ".json"), score)
-        return await asyncio.to_thread(session, t.path, plan, score, tag)
+        rendered = await asyncio.to_thread(session, t.path, plan, score, tag)
+        return dict(rendered, inputs={k:t.ledger.head(k) for k in dependencies})
 
+    dependencies = ["cut", "soundBrief", "scorePolicy", "concert", "blocking"]
     for tag in "AB":
         t.register(
             "mix" + tag,
             "music",
-            ["cut", "soundBrief", "scorePolicy", "concert", "blocking"],
+            dependencies,
             lambda g, x=tag: compose(x, g),
-            lambda d, x=tag: (
-                (t.path / ("master" + x + ".wav")).exists()
-                and sha(t.path / ("master" + x + ".wav")) == d["hash"]
-                and current_rights(d.get("rights"))
-            ),
+            lambda d, x=tag: verified_mix(t.path, x, d),
         )
 
     async def select(goal):

@@ -46,6 +46,10 @@ def source(i):
     return x[max(0, np.argmax(abs(x) > 0.025) - 64) :]
 
 
+# These hybrid patches use exactly one documented acoustic layer each.
+LAYERS = {"felt":"piano", "bow":"strings"}
+
+
 @functools.lru_cache(400)
 def voice(key, n, d):
     t = clock(d)
@@ -65,7 +69,10 @@ def voice(key, n, d):
                 for k, w in enumerate([0, 1, 0.43, 0.25, 0.05, 0.04])
                 if hz * k < 19000
             )
-            y += 0.18 * np.sin(0.997 * p) * np.exp(-3 * t)
+            # A soft hammer and two decoupled strings give repeated notes a pitched decay.
+            hammer=filt(np.random.default_rng(71+n).normal(size=len(t)), min(6800,5*hz+700))
+            y += .17*hammer*np.exp(-75*t)
+            y += .23*np.sin(.997*p)*np.exp(-3*t) + .16*np.sin(2.004*p)*np.exp(-5*t)
         elif key == "prism":
             y = (
                 0.78 * np.sin(p + np.sin(2 * p) * 0.6 * np.exp(-6 * t))
@@ -88,10 +95,16 @@ def voice(key, n, d):
                 * 0.44
             )
         else:
-            y = filt(
-                np.random.default_rng(n).normal(0, 1, len(t)), 2800, "highpass"
-            ) * np.exp(-32 * t)
-        return 0.52 * y * attack * release
+            y = filt(filt(np.random.default_rng(n).normal(size=len(t)), 2100, "highpass"),
+                     8600) * np.exp(-42*t)
+        tone = .52*y*attack*release
+        if key in LAYERS:
+            body = voice(LAYERS[key], n, d)
+            if key == "felt":
+                # Preserve hammer articulation and leave the top octave to the lead.
+                return .34*tone + .83*filt(body, min(9000, 2200+hz*3))
+            return .22*tone + .76*body*attack
+        return tone
     if key in BANK:
         i, base = BANK[key]
         x = source(i)
