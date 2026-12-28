@@ -6,7 +6,7 @@
 
 1. 开发或验收前先读 [共识](docs/共识.md) 的 C1–C9 和 [开发交接](docs/开发交接.md) 的现状。按任务查 [需求 PRD](docs/需求PRD.md)、[原架构](docs/LaunchKit-Architecture.md) 和 [开发实施与验收手册](docs/开发实施与验收手册.md)。
 2. 为当期工作选定对应检查编号、反例与证据。区分已确认要求、技术提案和历史试验。当前制作入口为 [Trial.cmd](engineer/studio/atelier/Trial.cmd)，见 [制作说明](engineer/studio/atelier/PRODUCTION.md)。
-3. 遵守当前授权。交接时用户暂停了 DeepSeek，未获后续明确恢复授权时只做离线工作，不提交或恢复付费任务。正式模型测试按用户指定配置执行。开发使用 main，不动 review。不可提交密钥、运行数据库或本地媒体。
+3. 遵守当前授权。用户已恢复 DeepSeek 测试授权，按最新指令和项目预算执行。先核对 docs/开发交接.md 第 1 节的续点，旧暂停说明仅为历史记录。正式模型测试按用户指定配置执行。开发使用 main，不动 review。不可提交密钥、运行数据库或本地媒体。
 
 ## 交付
 - 每个独立功能验收通过后立即单独提交并推送到 origin/main，不积攒到整轮结束。提交说明标明手册编号，附相关实现、测试和验收证据。推送后用 git ls-remote origin refs/heads/main 核对远端提交并回报短 SHA。推送失败单列，禁止强推、空提交、改写历史或改动 review 分支。
