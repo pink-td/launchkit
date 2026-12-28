@@ -12,6 +12,7 @@ def context_for(t):
     p = plan_for(t)
     return dict(
         brand=p["brand"],
+        layerOptions=(t.snapshot("plates") or {}).get("options",[]),
         availableObjects=[
             dict(
                 id=o["id"],

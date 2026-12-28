@@ -65,6 +65,36 @@ def extract(v, root, point, slot, key, change=None):
     )
 
 
+def layer_options(requests, result, take, events, usable):
+    """Never imply that a recorded region can reveal a hidden background."""
+    rows = {row["id"]:row for row in events if row["id"] in usable}
+    source = take.get("raw")
+    isolated = {(obj["event"],obj["id"]) for obj in result["objects"]
+                if source and result.get("source")==source}
+    choices = []
+    for request in requests:
+        if not isinstance(request,dict):
+            continue
+        eid,kind = request.get("event"),request.get("kind")
+        slot = {"target":0,"group":1,"result":2}.get(kind) if isinstance(kind,str) else None
+        row = rows.get(eid) if type(eid) is int else None
+        key = f"anchor-{eid}-{slot}"
+        choice = dict(event=eid,kind=kind,level="unavailable",limit="缺少可用实拍，不得模拟遮挡内容")
+        if row and slot is not None and source:
+            if (eid,key) in isolated:
+                choice.update(level="independent",source=source,object=key,limit="仅已验证的前景与底板")
+            elif row.get("until",0)>row.get("at",0) and "at" in row:
+                issues = [issue[1] for issue in result.get("issues",[])
+                          if isinstance(issue,list) and len(issue)>1 and issue[0]==eid]
+                region = row.get("changed") if kind=="result" else None
+                choice.update(level="recorded",source=source,
+                              range=[row["at"],row["until"]],region=region or [0,0,1536,864],
+                              reason=next(iter(issues),result.get("reason","未取得可逆图层")),
+                              limit="仅可跟拍、裁切原录像，不得单独移走对象或补造遮挡背景")
+        choices.append(choice)
+    return choices
+
+
 def recover_layers(t, take, assets, requested):
     from explorer import Expedition
 

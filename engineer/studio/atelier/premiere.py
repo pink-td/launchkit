@@ -424,6 +424,7 @@ def output(t, diagnostic=False):
         critique=last_review,
         visualRead=t.snapshot("visualRead"),
         audioRights=rights,
+        layerOptions=(t.snapshot("plates") or {}).get("options",[]),
         approval=active,
         parts=parts,
         humanReview="pending",

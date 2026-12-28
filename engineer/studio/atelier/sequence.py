@@ -247,7 +247,7 @@ def attach(t):
         )
 
     async def layers(goal):
-        from plates import recover_layers
+        from plates import recover_layers, layer_options
 
         req = t.snapshot("layerRequest")["targets"]
         if not req or not t.snapshot("take").get("folder"):
@@ -258,6 +258,11 @@ def attach(t):
             )
         except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
             result = dict(objects=[], issues=[str(exc)[:230]])
+        assets = t.snapshot("assets")
+        result["options"] = layer_options(req, result, t.snapshot("take"), assets["events"],
+                                          editorial_ids(assets,t.snapshot("inspection")["usable"]))
+        allowed = {r["object"] for r in result["options"] if r["level"]=="independent"}
+        result["objects"] = [obj for obj in result["objects"] if obj["id"] in allowed]
         t.note(
             "builder",
             "motion",
@@ -265,6 +270,7 @@ def attach(t):
             dict(
                 request=req,
                 obtained=[x["id"] for x in result["objects"]],
+                options=result["options"],
                 issues=result.get("issues", []),
             ),
         )
@@ -273,6 +279,7 @@ def attach(t):
     async def edit(goal):
         a = t.snapshot("assets")
         evidence = t.snapshot("inspection")
+        evidence["layerOptions"] = t.snapshot("plates").get("options",[])
         evidence["usable"] = editorial_ids(a, evidence["usable"])
         seen = [e for e in summary_events(a) if e["id"] in evidence["usable"]]
         context = [
