@@ -60,7 +60,7 @@ function carry(i,tr) {
 async function paintActors(i){
  for(const tr of plan.actorTracks||[]) if(i>=tr.start&&i<=tr.end){
    // A measured source projection already contains the moving control at this instant.
-   if(marks.some(m=>m.layer==='input'&&m.weight>.1))continue;
+   if(marks.some(m=>(m.layer==='input'||m.layer==='result')&&m.weight>.1))continue;
    const active=plan.scenes.find(s=>s.start<=i&&i<s.end);
    if(active&&!active.events.length&&plan.paths)continue;
    await decodeActor(tr);carry(i,tr)

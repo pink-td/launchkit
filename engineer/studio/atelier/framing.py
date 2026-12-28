@@ -90,3 +90,30 @@ def study(folder, plan):
         return output
     finally:
         reader.file.close()
+
+
+def prepare_layers(t, p):
+    take = t.snapshot("take")
+    if take.get("folder"):
+        from composition import change_bands
+
+        if getattr(t, "_bands_for", None) != take["raw"]:
+            t._bands = change_bands(
+                t.path / take["folder"], t.snapshot("assets")["events"]
+            )
+            t._bands_for = take["raw"]
+        for scene in p["scenes"]:
+            for event in scene["events"]:
+                event["bands"] = t._bands.get(event["id"], [])
+        p["coverage"] = {str(x["id"]):x for x in (t.snapshot("coverageMap") or {}).get("events",[])}
+        stamp=(take["raw"],t.ledger.head("cut"),t.ledger.head("concert"),t.ledger.head("coverageMap"))
+        if getattr(t,"_detail_stamp",None)!=stamp:
+            t._details=study(t.path / take["folder"],p)
+            t._detail_stamp=stamp
+        p["details"]=t._details
+        for scene in p["scenes"]:
+            for event in scene["events"]:
+                detail=p["details"].get(str(event["id"]))
+                if detail and not event.get("bands"):
+                    event["bands"]=[box for box,_ in detail]
+                    event["splitBySpace"]=True

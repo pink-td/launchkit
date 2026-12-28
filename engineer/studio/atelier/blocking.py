@@ -28,11 +28,13 @@ def resolve(rows, plan):
 
 
 def register(t):
-    t.ledger.put("blockingPolicy",sha(Path(__file__)))
+    t.ledger.put("blockingPolicy",[sha(Path(__file__).with_name(name)) for name in ("blocking.py","framing.py","composition.py")])
     async def choreograph(goal):
         plan=performed(t)
         if not plan["events"]:
             return dict(tracks={},idea="no capture",treatments={})
+        from framing import prepare_layers
+        prepare_layers(t, plan)
         resolution=t.snapshot("concert")
         coverage={e["id"]:e for e in t.snapshot("coverageMap")["events"]}
         fields=[]
@@ -40,7 +42,7 @@ def register(t):
             for e in s["events"]:
                 obs=coverage[e["id"]]
                 fields.append([e["id"],s["id"],e["op"],obs["evidence"]["control"],
-                               e["begin"],round(e["time"]*30),e["stop"],len(obs["zones"])])
+                               e["begin"],round(e["time"]*30),e["stop"],[box for box,_ in plan.get("details",{}).get(str(e["id"]),[])]])
         def check(d):
             resolve(d["moves"],plan)
             if not isinstance(d["idea"],str) or not d["idea"].strip():
@@ -49,7 +51,7 @@ def register(t):
                 raise ValueError("treatments object")
             for k,v in d.get("treatments",{}).items():
                 if k not in {str(s["id"]) for s in plan["scenes"]} or v not in ("native","ink","paper"):
-                    raise ValueError("scene ID and one of native/ink/paper required")
+                    raise ValueError("treatments必须用场号而非事件编号作键，值为字符串。无冲突请直接返回空对象{}")
         response=await ask(t,"motion",
             '在导演已裁决的时间线上设计镜头并向音乐交付转折时刻。实际记录的每次动作都给出专属轨迹。'
             '按真实对象的因果关系设计构图，前后镜动势衔接，变化和停顿交替。避免固定并列、反复缩放、居中平铺。'
@@ -57,10 +59,10 @@ def register(t):
             '每个事件一行11个数字。转折相位0.1到0.95为动作区间中结果开始占主导的位置，点按后尽早切入。'
             '0为主体入画，1为交接后操作对象，2为交接后结果。三组均为归一化中心和占屏宽度0.2到1。'
             '双区域时1和2要错开，大幅强调结果时将1移向边缘。单区域时在同一片原画上连续运镜。'
-            '若导演文字与提案色彩冲突，仅对需要调整的场号在treatments填入ink或native或paper。'
-            '动作数据为事件编号,场号,类型,控件,起帧,触发帧,结束帧,区域数。'+
+            '若导演文字与提案色彩冲突，仅对需要调整的场号在treatments填入ink或native或paper。严禁用事件号作键，沿用导演色彩时直接返回空对象{}。'
+            '动作数据为事件编号,场号,类型,控件,起帧,触发帧,结束帧,可拆分的真实区域[操作框,反馈框]或空数组。框为1536×864原片的左上xy宽高。宽条可交接后退出，避免连续上下排列。'+
             J(dict(events=fields,goals=[s["purpose"] for s in plan["scenes"]],decision=resolution["brief"]["decisions"],
-                   treatments=[s["treatment"] for s in resolution["shots"]],sync=resolution["brief"]["hits"])),
+                   treatments={str(s["id"]):shot["treatment"] for s,shot in zip(plan["scenes"],resolution["shots"])},sync=resolution["brief"]["hits"])),
             check,min(7000,1200+len(fields)*110))
         return dict(idea=response["idea"],tracks=resolve(response["moves"],plan),
                     treatments=response.get("treatments",{}))

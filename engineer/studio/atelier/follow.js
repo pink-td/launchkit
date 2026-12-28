@@ -78,22 +78,10 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  const keep=locked && turn-begin>.24 && end-turn>.42;
  if(e.splitBySpace){
    // Keep motion visible during contact. Both regions come from the same decoded instant.
-   const aim=realPress?(e.x-input[0])/input[2]:.5;
-   const k0=Math.min(6.6,W*.86/input[2],room*.26/input[3]);
-   const k1=Math.min(4.25,W*(keep?.53:.4)/input[2],room*.154/input[3]);
-   const k=mix(k0,k1,pass)*(1-.067*shock);
-   const x=mix(W*.5,W*clamp(c[0],.38,.62),pass);
-   const y=top+room*mix(.37,.23,pass);
-   draw('input',input,x,y,k,1-.26*pass,realPress&&t-e.time<.29);
-   const wide=result[2]/result[3];
-   const focus=clamp(mix(aim,c[0],ease(settle)),.12,.88);
-   const whole=Math.min(W*.93/result[2],room*.54/result[3]);
-   const detail=Math.min(6.2,whole*clamp(wide*.24,1,2.35),room*.43/result[3]);
-   const reveal=ramp(begin,Math.max(turn+.04,begin+.23),t);
-   const zoom=mix(detail,whole,settle)*(.91+.09*reveal+.032*shock);
-   const rx=W/2+(result[2]*zoom-W)*(.5-focus);
-   const ry=top+room*(.67+.11*(1-reveal)-.056*settle);
-   draw('result',result,rx,ry,zoom,.75+.25*reveal);
+   const shot=responseShot(input,result,e,clock,room);
+   const {x,y,k,alpha,rx,ry,zoom}=shot;
+   draw('input',input,x,top+y,k,alpha,realPress&&t-e.time<.29);
+   draw('result',result,rx,top+ry,zoom,1);
    liveLabel(s,u,t,text,pose,fg,sign,close);
    releaseMark(close,fg);
    return true;
@@ -170,4 +158,31 @@ function nativeRun(s,u,t,pose,e,a,copy,clock){
    liveLabel(s,u,t,text,pose,'#fff',sign,close)
  }
  if(close>0){C.save();C.globalAlpha=close;fill(stageColor(pose));C.restore();releaseMark(close,pose.treatment==='ink'?'white':'#16161e')}
+}
+
+// Keep contact and feedback on one source clock. Follow the changed span
+// in close-up, then resolve to the complete row before the next action.
+function responseShot(input,result,e,clock,room){
+ const {ach,c,pass,turn,end,settle}=clock;
+ const [l,,w,h]=result;
+ const [left,,right]=e.changed||[l,0,l+w];
+ const contact=clamp((e.x-input[0])/input[2]);
+ const focus=clamp(((left+right)/2-l)/w);
+ const span=clamp((right-left)/w);
+ const fit=(p,d)=>W/2+clamp((p-.5)*W,-Math.max(0,(W-d)/2-48),Math.max(0,(W-d)/2-48));
+ const k=Math.min(7,clamp(ach[2],.2,.94)*W/input[2],room*.24/input[3]);
+ const x=fit(ach[0],input[2]*k);
+ const y=room*clamp(ach[1]-.18,.17,.33);
+ const alpha=1-ramp(.02,.73,pass);
+ const whole=Math.min(clamp(c[2],.2,.94)*W/w,.56*room/h);
+ // Short chained gestures need the whole result immediately.
+ const roomForDetail=ramp(.6,1.23,end-turn);
+ const detail=Math.min(6.4,.49*room/h,W/w*(1.65+span*1.85));
+ const arc=roomForDetail*(1-ramp(.18,.91,settle));
+ const zoom=mix(whole,Math.max(whole,detail),arc);
+ const aim=mix(contact,focus,ease(pass));
+ const width=w*zoom;
+ const rx=width>W?clamp(W*(.5+(c[0]-.5)*pass)+width*(.5-aim),W-width/2,width/2):fit(c[0],width);
+ const ry=room*mix(.719,clamp(c[1],.31,.69),ramp(.38,1,pass));
+ return {x,y,k,alpha,rx,ry,zoom}
 }
