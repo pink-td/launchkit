@@ -32,3 +32,19 @@ python -S test_production.py
 测试需要与 Trial.cmd 同样的 PYTHONPATH 和本地依赖。单元测试使用临时存储，不调用付费模型。生产任务会把公开仓库片段、必要的界面与合成画面发送给配置的模型。请勿提供私密凭据或客户生产数据。陌生仓库的运行、构建与媒体代码依赖 Docker 工作镜像和 KVM，不能自动降级为直接在宿主机执行。
 
 审片状态只表示生成了候选。audit.json 的 verified 只覆盖技术核对，approval.decision.releaseBlockers、finalFrameRead 和人工验收必须分别检查。当前未实现独立人类评价或自动发布。示意素材、模拟服务、组件实例和原始应用的成功率应分别统计。
+
+## 本地验证与费用控制
+
+新建任务时可设置环境变量 LK_CALL_LIMIT（默认 160）与 LK_TOKEN_LIMIT（默认 0，即不另设 Token 限额）。首次创建时写入项目 ledger.db 的 cost_policy，重启不能重置。已用加在途预留达到限制时暂停下一次请求。HTTP 402 需用户恢复。计费结果未知时不自动重发相同请求。费用表不存请求正文，但上下文片段、实拍和其他运行数据可能包含敏感资料，只应留在本机。
+
+使用与 Trial.cmd 相同的 Python 路径，从本目录运行以下离线检查。PROJECT 是带 ledger.db 的实际仓库运行目录。ARCHIVE 指包含历史拍摄单的目录。NEW 必须为独立空输出位置，不能用历史目录。回放需要本机隔离环境。
+
+~~~powershell
+$env:LK_OFFLINE="1"
+python -S -m unittest test_atelier test_production test_revision
+python -S offline_checks.py measure PROJECT
+python -S offline_checks.py baseline ARCHIVE
+python -S offline_checks.py replay ARCHIVE --out NEW
+~~~
+
+diagnostic.py owner/repo 只在已保留分镜、实拍、对象、各场程序和混音的隔离运行目录中执行。将 LK_FILMS 指向该副本的父目录，保持 LK_OFFLINE=1。它重新写入副本的合成版本与诊断清单，可能使旧审片记录失效，禁止指向正在制作或已签收的原件。它不写 spot.mp4 或发布批准。关闭该 PowerShell 窗口后再从正常入口运行正式任务。
