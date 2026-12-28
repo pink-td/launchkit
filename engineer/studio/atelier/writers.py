@@ -472,8 +472,28 @@ def register_story(t):
     t.register("soundBrief", "music", ["story"], sound)
 
 
+def pickup_recipe(root, take, mode, source):
+    """Only reuse a recipe bound to the current project's verified capture."""
+    folder = take.get("folder") or ""
+    if (take.get("mode") != mode or take.get("sourceHash") != source
+            or not folder.startswith("raw-") or Path(folder).name != folder):
+        return None
+    path = root / folder
+    recipe, evidence = path / "recipe.json", path / "evidence.json"
+    if (not recipe.is_file() or not evidence.is_file()
+            or sha(recipe) != take.get("recipeHash") or sha(evidence) != take.get("viewHash")
+            or not valid_media(path, take)):
+        return None
+    data, views = load(recipe), load(evidence)
+    actions = data.get("actions", [])
+    if not actions or len(actions) != len(views) or actions[0].get("op") != "open":
+        return None
+    return data, views
+
+
 async def capture(t, goal):
     async with t.capture_lock:
+        source = await asyncio.to_thread(sha, t.src)
         story = t.snapshot("story")
         spec = dict(
             requests=story["requests"],
@@ -520,21 +540,24 @@ async def capture(t, goal):
                         "builder", "director", "alternative", dict(reason=str(ex)[:300])
                     )
                     continue
-            name = "raw-" + digest([desc, mode])[:10]
+            name = "raw-" + digest([source, desc, mode, t.ledger.head("take") if goal else None])[:10]
             cam = Expedition(t, t.src, name)
             cam.stage = mode
             try:
                 cache = load(cam.f / "recipe.json")
-                if not cache:
+                if not cache and not goal:
                     cache = load(cam.f / "progress.json")
                     if cache.get("actions"):
                         save(cam.f / "recipe.json", cache)
                 if cache.get("actions") and (cam.f / "measure.json").exists():
-                    data = dict(recorded=True, conclusion=cache["conclusion"])
+                    data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 elif cache.get("actions"):
                     await asyncio.to_thread(cam.rebuild)
-                    data = dict(recorded=True, conclusion=cache["conclusion"])
+                    data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 else:
+                    if goal:
+                        cam.pickup = await asyncio.to_thread(
+                            pickup_recipe, t.path, t.snapshot('take') or {}, mode, source)
                     data = await cam.run(
                         "只完成本单，优先提交一组连续动作，达到目标立即结束。未满足则返回具体缺口与替代。真实拍摄要求："
                         + desc
@@ -555,6 +578,9 @@ async def capture(t, goal):
                     if changes and m["native_frames"] >= 3:
                         result = dict(
                             folder=name,
+                            sourceHash=source,
+                            recipeHash=sha(cam.f / "recipe.json"),
+                            viewHash=sha(cam.f / "evidence.json"),
                             mode=mode,
                             measure=m,
                             raw=sha(cam.f / "video.bin"),
@@ -684,7 +710,10 @@ def restore_master(t):
 
 
 def valid_take(t, d):
-    f = t.path / d["folder"]
+    return valid_media(t.path / d["folder"], d)
+
+
+def valid_media(f, d):
     return all(
         (f / file).is_file() and sha(f / file) == h
         for file, h in [

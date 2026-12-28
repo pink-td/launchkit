@@ -186,6 +186,32 @@ class Expedition:
         save(self.f / "evidence.json", views)
         encode(self.f)
 
+    async def resume_pickup(self):
+        """Restore in the active isolated guest. Stop at the first divergent state."""
+        recipe, views = self.pickup
+        self.mount = recipe.get("mount")
+        issue = ""
+        try:
+            for command in recipe["commands"]:
+                await asyncio.to_thread(self.execute, "shell", command)
+            for action, expected in zip(recipe["actions"], views):
+                # Compare the state returned by the original step, before any extra observation.
+                frame = await asyncio.to_thread(op, self.v, "step", actions=[normalize_action(action)])
+                self.steps.append(frame["actions"][0])
+                self.last_state = frame["state"]
+                if any(self.last_state.get(k) != expected.get(k)
+                       for k in ("url", "title", "text", "controls", "error")):
+                    issue = "页面与原记录有差异，暂停自动操作"
+                    break
+        except (KeyError, ValueError, RuntimeError, TimeoutError) as exc:
+            issue = "恢复失败 " + str(exc)[:160]
+        self.t.note("builder", "director", "pickupReplay",
+                    dict(steps=len(self.steps), planned=len(views), issue=issue))
+        observed = summary({"state":self.last_state})[:1800] if self.last_state else ""
+        return ("已在当前隔离机恢复原拍摄步骤 " + str(len(self.steps)) + "/" + str(len(views))
+                + "。" + issue + "。仅检查差异和补拍缺口，不要重复已完成的探索。"
+                + "回放不代表新目标已达成。当前实测状态：" + observed + "\n补拍任务：")
+
     async def run(self, goal):
         t = self.t
         with vm(1500) as v:
@@ -200,7 +226,9 @@ class Expedition:
                     t.extra[name] = (menu, lambda a, k=name: self.invoke(k, a))
             try:
                 sample=None
-                if self.stage == "component":
+                if getattr(self, "pickup", None):
+                    goal = await self.resume_pickup() + goal
+                elif self.stage == "component":
                     from showcase import try_sample
                     try:
                         sample=await try_sample(self,goal)
@@ -229,7 +257,7 @@ class Expedition:
                 )
                 await asyncio.to_thread(self.playback, v)
             except ValueError as exc:
-                if not self.steps or (self.f / "recipe.json").exists():
+                if getattr(self, "pickup", None) or not self.steps or (self.f / "recipe.json").exists():
                     raise
                 result = "部分排练待核验 " + str(exc)[:100]
                 save(
