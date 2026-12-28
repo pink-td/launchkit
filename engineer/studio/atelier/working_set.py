@@ -72,10 +72,23 @@ TOOLS = [
 ]
 
 
+def diagnostic_excerpt(body):
+    """Keep the first actionable diagnostic, its neighbours, and the final status."""
+    if len(body)<=1800:
+        return body
+    hit = re.search(r"(?i)\b(?:error|fatal|failed|exception|traceback|not found|cannot find)\b|错误|失败",body)
+    if not hit:
+        return body[:440]+"…"+body[-860:]
+    start=max(0,hit.start()-180)
+    return J(dict(command=body[:180],diagnostic=body[start:start+920],
+                  offset=start,tail=body[-350:],length=len(body),full="expand(ref,start)"))
+
+
 class Workspace:
     def __init__(self, t):
         self.t = t
         self.refs = {}
+        self.excerpts = {}
         self.active = []
         self.current = {}
         self.last = None
@@ -86,6 +99,7 @@ class Workspace:
         if self.db is None:
             return
         self.refs.clear()
+        self.excerpts.clear()
         self.current.clear()
         self.active.clear()
         self.last = None
@@ -138,13 +152,19 @@ class Workspace:
                 )
         return J(dict(hits=hits, next=None))
 
+    def revision(self, name):
+        entry = self.t.files.get(name)
+        return (name, entry.CRC, entry.file_size) if entry else (name, None, None)
+
     def read(self, name, start=0):
+        self.last = None
+        revision = self.revision(name)
         start = max(int(start), 0)
         end = start + 3500
         for k, a, b in sorted(self.current.values()):
-            if k == name and a <= start < b:
+            if k == revision and a <= start < b:
                 start = b
-            elif k == name and start < a < end:
+            elif k == revision and start < a < end:
                 end = a
         if start >= end:
             return J(dict(path=name, already_visible=True, next=start))
@@ -154,17 +174,22 @@ class Workspace:
                 return "文件超过单文件解码上限，标记未覆盖"
             text = self.t.z.read(entry).decode("utf8", "replace")
             block = clean(text[start:end])
+            stop = min(end,len(text))
             eof = end >= len(text)
         else:
             block = self.t.read(name, start)[: end - start]
             eof = len(block) < end - start
-        self.last = (name, start, end if not eof else start + len(block))
-        return J(dict(path=name, start=start, next=None if eof else end, text=block))
+            stop = start + len(block)
+        if start < stop:
+            self.last = (revision, start, stop)
+        return J(dict(path=name, version=revision[1:], start=start, next=None if eof else end, text=block))
 
     def remember(self, op, result):
         body = clean(result)
         ref = hashlib.sha256(body.encode()).hexdigest()[:16]
         self.refs[ref] = body
+        if op == "shell" and len(body)>1800:
+            self.excerpts[ref] = diagnostic_excerpt(body)
         if self.scope:
             with self.db:
                 self.db.execute(
@@ -182,23 +207,23 @@ class Workspace:
         older = []
         size = 0
         visible = set()
+        complete = set()
         for ref in reversed(self.active):
             if ref in visible:
                 continue
-            body = self.refs[ref]
-            if ref in visible:
-                continue
+            body = self.excerpts.get(ref, self.refs[ref])
             if not chosen and len(body) > limit:
                 chosen.append([ref, body[:limit], dict(next=limit)])
                 size = limit
                 visible.add(ref)
             elif size + len(body) <= limit:
                 chosen.append([ref, body])
+                complete.add(ref)
                 size += len(body)
                 visible.add(ref)
             else:
                 older.append([ref, body[:96]])
-        self.current = {r: p for r, p in self.current.items() if r in visible}
+        self.current = {r: p for r, p in self.current.items() if r in complete}
         return J(
             dict(
                 recent=chosen[::-1],
@@ -270,7 +295,7 @@ async def inspect_entries(t, ws, task):
         end=min(len(text),start+1900)
         excerpt=clean(text[start:end])
         if not excerpt.strip():continue
-        ws.last=(path,start,end)
+        ws.last=(ws.revision(path),start,end)
         ref=ws.remember("read",J(dict(path=path,start=start,line=text.count("\n",0,start)+1,
             next=end if end<len(text) else None,text=excerpt)))
         t.emit("research","tools","read",dict(name=path,start=start,end=end,ref=ref))

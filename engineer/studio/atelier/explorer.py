@@ -57,6 +57,45 @@ def select_run(actions):
     return max(reversed(runs), key=points, default=[])
 
 
+def page_delta(previous,current):
+    """Pair nodes by unique screen position. Ambiguous matches remain add/remove."""
+    old = list(previous["nodes"])
+    added, changed = [], []
+    for node in current["nodes"]:
+        if node in old:
+            old.remove(node)
+        else:
+            added.append(node)
+    def identity(row):
+        return row[0], tuple(row[2:6])
+    for node in added.copy():
+        matches = [r for r in old if identity(r)==identity(node)]
+        if len(matches)==1 and sum(identity(r)==identity(node) for r in added)==1:
+            changed.append([matches[0],node])
+            old.remove(matches[0])
+            added.remove(node)
+    delta = dict(added=added[:18], removed=old[:10], changed=changed[:14])
+    omitted = len(added)+len(old)+len(changed)-sum(len(rows) for rows in delta.values())
+    if omitted:
+        delta["omittedNodes"] = omitted
+    for key in ("commands","text","controls","error"):
+        a,b=previous.get(key),current.get(key)
+        if a==b:
+            continue
+        if isinstance(a,str) and isinstance(b,str) and len(b)>300:
+            prefix=0
+            while prefix<min(len(a),len(b)) and a[prefix]==b[prefix]:
+                prefix+=1
+            suffix=0
+            while suffix<min(len(a),len(b))-prefix and a[-suffix-1]==b[-suffix-1]:
+                suffix+=1
+            delta[key]=dict(start=prefix, removed=len(a)-prefix-suffix,
+                            inserted=b[prefix:len(b)-suffix])
+        else:
+            delta[key]=b
+    return delta
+
+
 class Expedition:
     def __init__(self, t, archive, stage="exploration"):
         self.t = t
@@ -126,18 +165,7 @@ class Expedition:
         self.last_state = current
         if not actions or not previous or current["url"] != previous["url"]:
             return summary(frame)
-        delta = {
-            k: current.get(k)
-            for k in ("commands", "text", "controls", "error")
-            if current.get(k) != previous.get(k)
-        }
-        delta["added"] = [n for n in current["nodes"] if n not in previous["nodes"]][
-            :18
-        ]
-        delta["removed"] = [n for n in previous["nodes"] if n not in current["nodes"]][
-            :8
-        ]
-        return "当前视图变化，空步骤重新观察，变化不等于业务成功。" + J(delta)
+        return "当前视图变化，空步骤重新观察，变化不等于业务成功。" + J(page_delta(previous,current))
 
     async def invoke(self, op, a):
         async with self.lock:
