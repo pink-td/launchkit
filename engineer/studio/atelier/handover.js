@@ -14,6 +14,7 @@ function carry(i,tr) {
  const [plate,obj]=layersReady[tr.id], [l,y,r,b]=tr.bounds;
  const cx=(l+r)/2,cy=(y+b)/2;
  const phase=(i-tr.start)/(tr.end-tr.start);
+ if(tr.end>plan.frames-32)return;
  const u=i<tr.cut?ramp(tr.start,tr.cut,i):1-ramp(tr.cut,tr.end,i);
  const k=W/plate.width;
  // Keep transparent glyphs on their real backing material. Zoom that material with them.

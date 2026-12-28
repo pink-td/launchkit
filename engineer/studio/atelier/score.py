@@ -8,7 +8,7 @@ from projector import FF
 
 voices = (
     list(BANK)
-    + " air bass clav mute pluck square pop saw glass ep sine fm glitch".split()
+    + " felt reed sub bow prism brushed air bass clav mute pluck square pop saw glass ep sine fm glitch".split()
     + FX
 )
 
@@ -71,11 +71,10 @@ def describe(wav):
 
 def check_score(data, n):
     families = set(k for part in data["parts"] for k in part["tracks"])
-    if (
-        not families.intersection({"kick", "bongo", "hat", "snare", "timp"})
-        or len(families) < 5
+    if not families or not any(
+        notes for part in data["parts"] for notes in part["tracks"].values()
     ):
-        raise ValueError("需要节拍乐器，至少有5种音色和旋律发展")
+        raise ValueError("empty score")
     if len(data["parts"]) != n:
         raise ValueError("one part per scene")
     if not 52 <= float(data["bpm"]) <= 195:
@@ -97,6 +96,14 @@ def check_score(data, n):
                     raise ValueError("note " + str(note))
         if not 1 <= float(part["cycle"]) <= 32:
             raise ValueError("cycle")
+        if "break" in part:
+            a, b = part["break"]
+            if (
+                type(a) not in (float, int)
+                or type(b) not in (float, int)
+                or not 0 <= a < b <= 1
+            ):
+                raise ValueError("break bounds")
         for fx in part.get("fx", []):
             at, key, g = fx
             if key not in FX or not 0 <= float(at) <= 1 or not 0 <= float(g) <= 1:
@@ -125,27 +132,60 @@ def session(folder, plan, score, tag):
     foley = Mixer(D)
     sources = catalog()
     cue = []
+    strong = set(score.get("sync", []))
+    timing = []
+    pulse = Mixer(D)
+    downbeats = []
+    swing = max(0, min(0.20, float(score.get("swing", 0))))
     for s, part in zip(plan["scenes"], score["parts"]):
         start = s["start"] / 30
         end = s["end"] / 30
         length = end - start
         period = float(part["cycle"]) * beat
+        # A cut can happen between beats. Keep rhythmic phase across cuts unless the composer requests a reset.
+        first = (
+            start if part.get("reset") else math.ceil((start - 0.00001) / beat) * beat
+        )
         for i, (k, notes) in enumerate(part["tracks"].items()):
             for rep in range(math.ceil(length / period)):
                 for b, n, d, g in notes:
-                    t = start + rep * period + float(b) * beat
+                    nbeat = float(b)
+                    if nbeat >= float(part["cycle"]):
+                        continue
+                    t = (
+                        first
+                        + rep * period
+                        + (nbeat + (swing if abs(nbeat % 1 - 0.5) < 0.02 else 0)) * beat
+                    )
                     if t >= end - 0.015:
                         continue
                     g = float(g) * 0.48
+                    if k in ("hat", "brushed", "tick"):
+                        g *= 0.48
+                    if k == "kick":
+                        downbeats.append(t)
+                    if k in (
+                        "kick",
+                        "snare",
+                        "hat",
+                        "brushed",
+                        "tick",
+                        "bongo",
+                        "timp",
+                    ):
+                        bus = pulse
+                    else:
+                        bus = music
+                    timing.append([round(t, 5), s["id"], k, int(n), round(g, 4)])
                     pan = (
                         0
                         if k in ("kick", "bass", "snare")
                         else 0.34 * math.sin(1.5 * i + rep * 0.65)
                     )
                     if k in FX:
-                        music.put(t, effect(k, rep % 6), g, pan)
+                        bus.put(t, effect(k, rep % 6), g, pan)
                     else:
-                        music.note(
+                        bus.note(
                             t,
                             k,
                             max(22, min(99, int(n))),
@@ -172,7 +212,7 @@ def session(folder, plan, score, tag):
             foley.put(
                 t,
                 effect(key, e["id"] % 6),
-                0.09,
+                0.21 if e["id"] in strong else 0.075,
                 (float(e.get("x", 768)) / 1536 - 0.5) * 0.66,
             )
             cue.append([t, key, e["id"]])
@@ -188,6 +228,30 @@ def session(folder, plan, score, tag):
                 win *= (
                     1 - 0.94 * np.minimum(1, np.minimum(x, len(win) - x) / 500)[:, None]
                 )
+    from arrangement import build_ensemble
+
+    added, strokes = build_ensemble(music, pulse, plan, score, timing, beat)
+    downbeats.extend(strokes)
+    for at in downbeats:
+        a = music.buf[round(at * SR) : round((at + min(0.36, 0.68 * beat)) * SR)]
+        a *= 1 - 0.31 * np.exp(-np.arange(len(a))[:, None] / (SR * 0.084))
+    for s, part in zip(plan["scenes"], score["parts"]):
+        if not part.get("break"):
+            continue
+        a, b = part["break"]
+        if 0 <= a < b <= 1:
+            start = s["start"] / 30
+            length = (s["end"] - s["start"]) / 30
+            data = pulse.buf[
+                round((start + a * length) * SR) : round((start + b * length) * SR)
+            ]
+            x = np.arange(len(data))
+            data *= 1 - np.minimum(1, np.minimum(x, len(data) - x) / 530)[:, None]
+    music.buf += pulse.buf
+    save(
+        folder / ("timing" + tag + ".json"),
+        dict(notes=timing, actions=cue, hardSync=sorted(strong), ensemble=added),
+    )
     selected = score.get("licensed")
     if selected and selected not in sources:
         raise ValueError("licensed track is unavailable")
@@ -262,11 +326,23 @@ def session(folder, plan, score, tag):
 
 
 def register_audio(t):
+    from studio_room import register as room
+
+    room(t)
     sources = catalog()
     t.ledger.put(
         "scorePolicy",
         dict(
-            version=3,
+            version=5,
+            engine=[
+                sha(Path(__file__).with_name(file))
+                for file in (
+                    "score.py",
+                    "instruments.py",
+                    "mastering.py",
+                    "arrangement.py",
+                )
+            ],
             mode="original-music",
             catalog={k: a["sha256"] for k, (_, a) in sources.items()}
             if sources
@@ -285,9 +361,11 @@ def register_audio(t):
             if isinstance(options, list) and options
             else options
         )
+        meeting = t.snapshot("concert")
+        style = meeting["music"][tag]
         tracks = J({k: describe(wav) for k, (wav, _) in sources.items()})
         prompt = (
-            """直接作曲。品牌核心要求：有商业吸引力的快节奏原创广告音乐，鼓律动、低音切分、和声与鲜明主旋律交织，有一瞬抽离然后强劲返回。两版都要令人想跟随节奏，一开始就抓耳，不要纯氛围/长音/提示音堆积。参考短片典型每秒3–4个声音瞬态。前案的无鼓、无脉冲、无旋律等与传播目标冲突的想法一律推翻。旋律有辨识度并随情绪展开。乐句跨场景有呼应，动机变化、错拍、反拍、律动、低频、空间、停顿与高潮。勿使用已有作品。不引用受保护旋律。给各场景分别写谱。返回 {"idea":"听感与动机发展","bpm":数字,"parts":[{"cycle":循环周期拍数,"tracks":{"乐器名":[[起始拍,绝对MIDI音高,持续拍数,力度0到1]]},"fx":[[场景内相对时刻0到1,"音效名",力度0到1]],"break":[0.72,0.84]}]}。break 可省。每个场景重置第0拍，周期内谱会自动重复。轨道中鼓音高写60。每段按秒长编写，尽量简洁，每段不超过32个音符。可用乐器及鼓："""
+            """为发布片创作可独立欣赏的完整原创音乐。遵守已协商的方向与节奏留白。设计能记住的原创动机，按场替换和声、配器、节奏重音，注意低频空间、推进与结束式。不能引用现有作品。精确看每场可用拍数。返回 {"idea":"听感与动机发展","bpm":数字,"parts":[{"cycle":循环周期拍数,"tracks":{"乐器名":[[起始拍,绝对MIDI音高,持续拍数,力度0到1]]},"fx":[[场景内相对时刻0到1,"音效名",力度0到1]],"break":[0.72,0.84]}]}。break 可省。默认在全局下一拍进场，可用每场reset:true重置拍点，顶层swing取0至0.16。每场只写长度小于cycle的拍位，整周期自动循环。felt为毡音键盘，sub低音，bow弓弦，prism泛音拨弦，brushed为沙锤。节奏和弦乐均允许留白。轨道中鼓音高写60。如有意只留稀疏独奏请在顶层提供ensemble:false，否则有低音和旋律时会按动机加和声与鼓组。每段按秒长编写，尽量简洁，每段不超过32个音符。可用乐器及鼓："""
             + J(voices)
             + "。fx仅限"
             + J(FX)
@@ -308,6 +386,14 @@ def register_audio(t):
             )
             + "不要堆叠音效。"
         )
+        prompt += J(
+            dict(
+                anchors=meeting["brief"]["hits"],
+                events=[[e["id"], e["time"]] for e in plan["events"]],
+                decision=meeting["brief"]["decisions"]["music"],
+            )
+        )
+        prompt += " 必须严格使用已定bpm，不可出错。曲谱中全部key只能来自给定清单，不得嵌套额外层级。"
         fail = ""
         for _ in range(4):
             m = await t.llm(
@@ -329,6 +415,7 @@ def register_audio(t):
                 fail = "修复" + str(ex)[:200]
         else:
             raise ValueError(fail)
+        score["sync"] = meeting["brief"]["hits"]
         save(t.path / ("composition" + tag + ".json"), score)
         return await asyncio.to_thread(session, t.path, plan, score, tag)
 
@@ -336,7 +423,7 @@ def register_audio(t):
         t.register(
             "mix" + tag,
             "music",
-            ["cut", "soundBrief", "scorePolicy"],
+            ["cut", "soundBrief", "scorePolicy", "concert"],
             lambda g, x=tag: compose(x, g),
             lambda d, x=tag: (
                 (t.path / ("master" + x + ".wav")).exists()
@@ -353,7 +440,7 @@ def register_audio(t):
 
         return await t.decide(
             "director",
-            "品牌要求有明显旋律和节奏推动，拒绝纯氛围和无鼓持续音。根据分段能量、实际音头、剧情节奏、动机比较两个试听候选。只看到信号分析，不能声称听过。选择 choose A或B 并写 reason。"
+            "请根据创意方向判断。根据分段能量、实际音头、剧情节奏、动机比较两个试听候选。只看到信号分析，不能声称听过。选择 choose A或B 并写 reason。"
             + J(evidence)
             + J(briefplan(t.snapshot("cut")))
             + goal,

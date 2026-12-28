@@ -27,6 +27,17 @@ def plan_for(t):
     )
     if p["actorTracks"]:
         p["layerFolder"] = take["folder"]
+    concert = t.snapshot("concert")
+    if concert:
+        comparison = t.snapshot("viewChoice") if t.snapshot("comparison") else None
+        p["treatments"] = (comparison or {}).get("shots", concert["shots"])
+        p["visualDecision"] = (comparison or {}).get("choice", "director")
+        p["coverage"] = {str(x["id"]): x for x in t.snapshot("coverageMap")["events"]}
+        p["sync"] = concert["brief"]["hits"]
+    if concert:
+        p["actorTracks"] = [
+            tr for tr in p["actorTracks"] if tr["end"] <= p["frames"] - 32
+        ]
     tag = t.snapshot("soundLock")["choose"]
     a = t.snapshot("mix" + tag)
     revisions = (t.snapshot("typeMap") or {}).get("copy", {})

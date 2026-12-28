@@ -30,6 +30,40 @@ def text_summary(t):
     )
 
 
+def classify_repair(order, scene, material, capture):
+    # Distinguish source failure from an editorial omission using the uncaptioned evidence.
+    target = order["returnTo"]
+    if target == "none":
+        return order
+    if not scene["events"]:
+        return dict(order, returnTo="motion") if target == "builder" else order
+    if order.get("kind") == "copy":
+        return dict(order, returnTo="marketing")
+    if target not in ("builder", "motion", "director"):
+        return order
+    if (
+        material["missing"]
+        or material["offscreenPointer"]
+        or order.get("kind") == "composition"
+        or (target == "builder" and capture is True)
+    ):
+        return dict(
+            order,
+            returnTo="motion",
+            task="保留录像，修正当前镜头取景、可读性或遮挡。" + order["task"],
+        )
+    if order.get("kind") == "source" and capture is False:
+        return dict(order, returnTo="builder")
+    if target == "builder" and capture is not False:
+        return dict(
+            order,
+            returnTo="director",
+            task="未确认原始证据不足。先撤回未验证的主张或改用已有动作。"
+            + order["task"],
+        )
+    return order
+
+
 async def critique(t, goal):
     ctx = text_summary(t)
 
@@ -44,15 +78,17 @@ async def critique(t, goal):
             "marketing",
         ):
             raise ValueError("returnTo")
+        if d["kind"] not in ("composition", "copy", "source", "story", "audio", "none"):
+            raise ValueError("invalid finding kind")
         if type(d["scene"]) != int or not 0 <= d["scene"] < len(ctx["scenes"]):
             raise ValueError("scene number")
 
     return await t.decide(
         "review",
-        "你审的是成片日志、信号统计和叙事，不得假称看过画面、听过音频。纯图形、动态文字、品牌场景本就不应使用实拍，used=0 在无实际事件的场景合法。missing 数组才标识有实拍计划却没有出现的动作。指出最严重的一项可执行缺陷，只有能证实且能通过实际重新制作改善才退回。静止占比quietFrames，视觉变化motion，音头accentRate只作参考。镜头漏用、焦点错失、声画错位、重复、文案跨越证据都需要核查。返回 verdict 结论，scene 场景号从0起，returnTo 写 motion(换该场动画)、music(重写音乐)、director(重剪)、builder(重拍)、research、marketing 或 none，task 具体修改要求和验收依据。仅推测或主观不确定留待用户审片。"
+        "你审的是成片日志、信号统计和叙事，不得假称看过画面、听过音频。纯图形、动态文字、品牌场景本就不应使用实拍，used=0 在无实际事件的场景合法。missing 数组才标识有实拍计划却没有出现的动作。指出最严重的一项可执行缺陷，只有能证实且能通过实际重新制作改善才退回。静止占比quietFrames，视觉变化motion，音头accentRate只作参考。镜头漏用、焦点错失、声画错位、重复、文案跨越证据都需要核查。另给 kind 取 composition(遮挡裁切)、copy(文案)、source(原片缺结果)、story、audio 或 none。返回 verdict 结论，scene 场景号从0起，returnTo 写 motion(换该场动画)、music(重写音乐)、director(重剪)、builder(重拍)、research、marketing 或 none，task 具体修改要求和验收依据。仅推测或主观不确定留待用户审片。"
         + J(ctx)[:14000]
         + goal,
-        "verdict scene returnTo task",
+        "verdict scene returnTo task kind",
         valid=valid,
     )
 
@@ -61,6 +97,26 @@ async def revise(t, order, author="review"):
     target = order["returnTo"]
     if target == "none":
         return False
+    if target == "marketing" and order.get("kind") == "copy":
+        # Remove an unsubstantiated line without invalidating footage, music, or the campaign brief.
+        i = str(order["scene"])
+        if not t.snapshot("cut")["scenes"][int(i)]["events"]:
+            return False
+        old = t.snapshot("typeMap")
+        copy = dict(old.get("copy", {}))
+        if copy.get(i) == "":
+            return False
+        copy[i] = ""
+        previous = t.ledger.head("typeMap")
+        updated = t.ledger.put(
+            "typeMap", dict(old, copy=copy), ["artDirection"], expected=previous
+        )
+        t.ledger.put(
+            "repair." + digest([previous, i]),
+            dict(old=previous, new=updated, reason=order["task"]),
+        )
+        t.note("marketing", "review", "withdrawn", dict(scene=i, version=updated))
+        return True
     label = {
         "director": "cut",
         "music": "mix" + t.snapshot("soundLock")["choose"],
@@ -183,21 +239,30 @@ async def review_cut(t):
             await animatic(t)
             await t.execute("visualRead", "director")
         order = await t.execute("critique", "director")
-        if order["returnTo"] == "builder":
-            i = order["scene"]
-            rep = t.snapshot("assembly")["scenes"][i]
-            if rep["used"] and not rep["missing"] and rep["offscreenPointer"]:
-                t.note(
-                    "director",
-                    "motion",
-                    "reframe",
-                    dict(scene=i, problem=order["task"]),
-                )
-                order = dict(
-                    order,
-                    returnTo="motion",
-                    task="先修正取景与指针，保留原片。" + order["task"],
-                )
+        i = order["scene"]
+        scene = plan_for(t)["scenes"][i]
+        proof = correction.get("evidence")
+        lines = proof.get("lines", []) if isinstance(proof, dict) else []
+        proved = next(
+            (row.get("proved") for row in lines if str(row.get("id")) == str(i)), None
+        )
+        revised = classify_repair(
+            order, scene, t.snapshot("assembly")["scenes"][i], proved
+        )
+        if order["returnTo"] != "none":
+            t.note(
+                "review",
+                revised["returnTo"],
+                "diagnosis",
+                dict(
+                    assembly=t.ledger.head("assembly"),
+                    frames=[scene["start"], scene["end"]],
+                    before=order,
+                    decision=revised,
+                    rawEvidence=proved,
+                ),
+            )
+        order = revised
         stop = revision_stop(t.scene_db, order["returnTo"])
         if stop and order["returnTo"] != "none":
             t.note("review", "director", "deferred", dict(reason=stop, order=order))
@@ -207,6 +272,7 @@ async def review_cut(t):
             (
                 order["returnTo"] == "builder"
                 and bool(t.snapshot("take").get("folder"))
+                and proved is not False
                 and not t.snapshot("inspection").get("pickup")
             )
             or attempt >= 3
@@ -272,9 +338,11 @@ def output(t, diagnostic=False):
                         p["cues"],
                         p["brand"],
                         p["frames"],
-                        p["typeMap"],
+                        p["typeMap"].get(str(s["id"])),
                         sha(HERE / "typeset.js"),
                         sha(HERE / "handover.js"),
+                        sha(HERE / "surface.js"),
+                        (p.get("treatments") or [None] * len(p["scenes"]))[s["id"]],
                         sha(HERE / "composition.py"),
                         [
                             tr

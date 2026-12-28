@@ -205,9 +205,21 @@ def events(i, after=0):
         ]
 
 
+def latest_message(folder):
+    file = Path(folder) / "ledger.db"
+    if not file.is_file():
+        return ""
+    with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("select 1 from sqlite_master where name='events'").fetchone():
+            return ""
+        row = db.execute(
+            "select body from events where dst='client' and kind!='end' order by id desc limit 1"
+        ).fetchone()
+    return json.loads(row[0]).get("message", "") if row else ""
+
+
 def status(i):
     p = find(i)
-    e = events(i)
     folder = Path(p["path"]).parent
     billing = False
     if p["state"] == "incomplete":
@@ -226,7 +238,7 @@ def status(i):
             if p["state"] == "incomplete" and not billing
             else None
         )
-        or (e[-1]["message"] if e else ""),
+        or latest_message(p["path"]),
         cuts=cuts(i) if p["state"] == "review" else [],
     )
 

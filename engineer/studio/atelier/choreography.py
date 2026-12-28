@@ -39,7 +39,9 @@ def context_for(t):
 
 def package(programs):
     helper = (
-        (HERE / "handover.js").read_text("utf8")
+        (HERE / "surface.js").read_text("utf8")
+        + "\n"
+        + (HERE / "handover.js").read_text("utf8")
         + "\n"
         + (HERE / "motionkit.js").read_text("utf8")
         + "\n"
@@ -114,6 +116,14 @@ def shots(t):
                 scene=ctx["story"][i],
                 last=i == len(p["scenes"]) - 1,
             )
+            vote = (t.snapshot("concert") or {}).get("brief", {})
+            refs = {e["id"] for e in s["events"]}
+            dataFor["meeting"] = dict(
+                hardSync=[k for k in vote.get("hits", []) if k in refs],
+                controls=[
+                    e for e in vote.get("verifiedActions", []) if e["id"] in refs
+                ],
+            )
             dataFor["priorEnd"] = ctx["story"][i - 1]["link"] if i else None
             dataFor["nextBeat"] = (
                 ctx["story"][i + 1]["action"] if i + 1 < len(ctx["story"]) else None
@@ -180,6 +190,7 @@ def shots(t):
                 t.ledger.head("compositor"),
                 t.ledger.head("cut"),
                 t.ledger.head("soundLock"),
+                t.ledger.head("viewChoice"),
             ]
         )[:14]
         t.store("painting-" + key + ".js", script)
@@ -195,6 +206,7 @@ def shots(t):
             sha(HERE / name)
             for name in (
                 "typeset.js",
+                "surface.js",
                 "plates.py",
                 "handover.js",
                 "choreography.py",
@@ -205,7 +217,9 @@ def shots(t):
     t.register(
         "assembly",
         "director",
-        ids + ["cut", "soundLock", "renderer", "compositor", "typeMap"],
+        ids
+        + ["cut", "soundLock", "renderer", "compositor", "typeMap"]
+        + (["viewChoice"] if t.ledger.head("viewChoice") else []),
         preview,
         lambda d: (
             (t.path / d["file"]).exists()

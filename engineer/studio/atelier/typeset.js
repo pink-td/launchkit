@@ -17,7 +17,10 @@ function composeLive(s,u,t,beat,D,draw) {
  const last=s.end===plan.frames;
  const copy=last && !text.toLowerCase().includes(plan.brand.toLowerCase())?plan.brand:text;
  const a=calls.at(-1);
- if(!a)return;
+ if(!a)throw Error("missing live source");
+ if(a.slice(0,7).some(n=>n!==undefined&&!Number.isFinite(n))||a[2]<=0||a[3]<=0)throw Error("invalid shot geometry");
+ const pose=plan.treatments?.[s.id];
+ if(pose&&showSurface(s,u,t,beat,pose,a,copy))return;
  const safe=plan.typeMap?.[s.id]||{};
  const bottom=safe.position==='bottom';
  const size=copy?clamp((safe.size||100)*.72,64,104):0;

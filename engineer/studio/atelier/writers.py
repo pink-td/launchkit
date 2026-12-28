@@ -60,6 +60,95 @@ class Crew(Team):
             self.ledger.event(kind, src, dst, body)
 
     async def execute(self, key, source="runtime", goal="", fresh=False):
+        # Record each subscriber before deduplication. Reject only actual waits that close a cycle.
+        owner, needs, fn, check, _ = self.board[key]
+        graph = self.__dict__.setdefault("_awaiting", {})
+        parent = costs.task_scope.get()
+        parents = {k: self.ledger.head(k) for k in needs}
+        db = self.scene_db
+        policy = db.execute(
+            "select 1 from sqlite_master where name='cost_policy'"
+        ).fetchone()
+        budget = None
+        if policy:
+            budget = db.execute(
+                "select max_calls,max_tokens from cost_policy"
+            ).fetchone()
+        with db:
+            number = self.ledger.event(
+                "assignment",
+                source,
+                owner,
+                dict(
+                    scope=key,
+                    goal=goal,
+                    parent=parent,
+                    accepts="validator" if check else "result and current dependencies",
+                    parents=parents,
+                    limits=list(budget) if budget else [],
+                ),
+            )
+
+        def reaches(start, seen):
+            if start == parent:
+                return True
+            if start in seen:
+                return False
+            seen.add(start)
+            return any(reaches(dst, seen) for dst in graph.get(start, {}))
+
+        if parent != "unscoped" and reaches(key, set()):
+            self.note(
+                owner,
+                source,
+                "cycle",
+                dict(
+                    request=number,
+                    scope=key,
+                    reason="return available evidence or submit nonblocking proposal",
+                ),
+            )
+            raise ValueError("cyclic wait " + parent + " -> " + key)
+        outgoing = graph.setdefault(parent, {})
+        outgoing[key] = outgoing.get(key, 0) + 1
+        claim_id = digest([goal, parents, fresh])
+        signatures = self.__dict__.setdefault("_inflight", {})
+        try:
+            if key in signatures and signatures[key] != claim_id:
+                self.note(
+                    owner,
+                    source,
+                    "deferred",
+                    dict(request=number, reason="different active revision", scope=key),
+                )
+                raise ValueError("conflicting pending revision " + key)
+            signatures[key] = claim_id
+            result = await self._deliver(key, source, goal, fresh)
+            self.note(
+                owner,
+                source,
+                "receipt",
+                dict(request=number, scope=key, version=self.ledger.head(key)),
+            )
+            return result
+        except BaseException as ex:
+            self.note(
+                owner,
+                source,
+                "undelivered",
+                dict(request=number, scope=key, reason=str(ex)[:180]),
+            )
+            raise
+        finally:
+            outgoing[key] -= 1
+            if not outgoing[key]:
+                del outgoing[key]
+            if not outgoing:
+                graph.pop(parent, None)
+            if key not in self.claims:
+                signatures.pop(key, None)
+
+    async def _deliver(self, key, source="runtime", goal="", fresh=False):
         if (ROOT / "cancel").exists():
             raise asyncio.CancelledError
         who, needs, fn, check, priority = self.board[key]

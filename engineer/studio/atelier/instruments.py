@@ -49,6 +49,49 @@ def source(i):
 @functools.lru_cache(400)
 def voice(key, n, d):
     t = clock(d)
+    if key in ("felt", "reed", "sub", "bow", "prism", "brushed"):
+        hz = 440 * 2 ** ((n - 69) / 12)
+        p = TAU * hz * t
+        release = np.clip((d - t) / min(0.115, d * 0.45), 0, 1) ** 1.35
+        attack = np.clip(t / (0.068 if key == "bow" else 0.004), 0, 1)
+        if key == "sub":
+            ph = p + 0.32 * (1 - np.exp(-t * 80))
+            y = np.tanh(
+                1.18 * np.sin(ph) + 0.32 * np.sin(2 * ph) + 0.16 * np.sin(3 * ph)
+            ) * np.exp(-2.4 * t)
+        elif key == "felt":
+            y = sum(
+                w * np.sin(p * k * (1 + 0.00032 * k * k)) * np.exp(-t * (2.3 + k * 0.9))
+                for k, w in enumerate([0, 1, 0.43, 0.25, 0.05, 0.04])
+                if hz * k < 19000
+            )
+            y += 0.18 * np.sin(0.997 * p) * np.exp(-3 * t)
+        elif key == "prism":
+            y = (
+                0.78 * np.sin(p + np.sin(2 * p) * 0.6 * np.exp(-6 * t))
+                + 0.24 * np.sin(1.008 * p)
+                + 0.1 * np.sin(3 * p)
+            ) * np.exp(-4 * t)
+        elif key == "reed":
+            ph = p + 0.14 * np.sin(TAU * 5 * t)
+            y = (np.sin(ph) + 0.34 * np.sin(3 * ph) + 0.12 * np.sin(5 * ph)) * np.exp(
+                -1.8 * t
+            )
+        elif key == "bow":
+            y = (
+                sum(
+                    np.sin(k * (p + 0.12 * np.sin(TAU * 4.53 * t)) + t * q) / k
+                    for q in (-3.2, 2.4)
+                    for k in range(1, 8)
+                    if hz * k < 18000
+                )
+                * 0.44
+            )
+        else:
+            y = filt(
+                np.random.default_rng(n).normal(0, 1, len(t)), 2800, "highpass"
+            ) * np.exp(-32 * t)
+        return 0.52 * y * attack * release
     if key in BANK:
         i, base = BANK[key]
         x = source(i)

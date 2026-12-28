@@ -1,0 +1,251 @@
+"""Offline counterexamples for collaborative planning, return routing, and sound."""
+
+from writers import Crew, Ledger
+from premiere import classify_repair, revise
+from studio_room import evidence, validate
+from unittest import IsolatedAsyncioTestCase
+from pathlib import Path
+import tempfile, json, asyncio
+from instruments import Mixer, np
+from arrangement import build_ensemble
+
+
+class Collaboration(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.t = Crew.__new__(Crew)
+        t.board = {}
+        t.claims = {}
+        t.active = set()
+        t.guard = asyncio.Lock()
+        t.path = Path(self.tmp.name)
+        t.ledger = Ledger(t.path)
+        t.scene_db = t.ledger.db
+        t.notify = lambda _: None
+        t.ledger.put("root", 1)
+
+    async def asyncTearDown(self):
+        self.t.ledger.db.close()
+        self.tmp.cleanup()
+
+    async def test_concurrent_subscribers(self):
+        t = self.t
+        calls = []
+
+        async def run(goal):
+            calls.append(goal)
+            await asyncio.sleep(0.02)
+            return dict(ok=True)
+
+        t.register("render", "motion", ["root"], run)
+        a, b = await asyncio.gather(
+            t.execute("render", "director", "same"),
+            t.execute("render", "music", "same"),
+        )
+        self.assertEqual(a, b)
+        self.assertEqual(calls, ["same"])
+        self.assertEqual(
+            {
+                r[0]
+                for r in t.scene_db.execute(
+                    "select dst from events where kind='receipt'"
+                )
+            },
+            {"director", "music"},
+        )
+
+    async def test_runtime_cycle_and_parallel_task(self):
+        t = self.t
+
+        async def a(goal):
+            return await t.execute("b", "builder")
+
+        async def b(goal):
+            return await t.execute("a", "motion")
+
+        async def c(goal):
+            return 42
+
+        for k, who, fn in [("a", "builder", a), ("b", "motion", b), ("c", "music", c)]:
+            t.register(k, who, ["root"], fn)
+        ret = await asyncio.wait_for(
+            asyncio.gather(t.execute("a"), t.execute("c"), return_exceptions=True), 1
+        )
+        self.assertIn("cyclic wait", str(ret[0]))
+        self.assertEqual(ret[1], 42)
+        self.assertFalse(t._awaiting)
+
+    async def test_unequal_goals_not_coalesced(self):
+        t = self.t
+        wake = asyncio.Event()
+
+        async def run(goal):
+            await wake.wait()
+            return goal
+
+        t.register("unit", "motion", ["root"], run)
+        task = asyncio.create_task(t.execute("unit", "director", "one"))
+        await asyncio.sleep(0.01)
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            await t.execute("unit", "music", "two")
+        wake.set()
+        self.assertEqual(await task, "one")
+
+    async def test_repair_ownership(self):
+        def route(kind, proved, live=True, target="builder", off=0):
+            return classify_repair(
+                dict(returnTo=target, kind=kind, task="inspect", scene=0),
+                dict(events=[1] if live else []),
+                dict(missing=[], offscreenPointer=off),
+                proved,
+            )["returnTo"]
+
+        self.assertEqual(route("composition", True), "motion")
+        self.assertEqual(route("source", True), "motion")
+        self.assertEqual(route("source", False), "builder")
+        self.assertEqual(route("source", None), "director")
+        self.assertEqual(route("copy", False), "marketing")
+        self.assertEqual(route("source", False, False), "motion")
+        self.assertEqual(route("none", None, False, "none"), "none")
+
+    async def test_unproved_copy_removed_without_retake(self):
+        t = self.t
+        l = t.ledger
+        l.put("take", dict(raw="same"))
+        l.put("cut", dict(scenes=[dict(events=[2])]), ["take"])
+        l.put("artDirection", {}, ["cut"])
+        l.put("typeMap", dict(copy={"0": "unproved"}), ["artDirection"])
+        l.put("assembly", {}, ["typeMap"])
+        l.put("candidate", {}, ["assembly"])
+        before = [l.head(k) for k in ("take", "cut", "artDirection")]
+        order = dict(returnTo="marketing", scene=0, kind="copy", task="withdraw")
+        self.assertTrue(await revise(t, order))
+        self.assertFalse(await revise(t, order))
+        self.assertEqual(t.snapshot("typeMap")["copy"]["0"], "")
+        self.assertEqual(before, [l.head(k) for k in ("take", "cut", "artDirection")])
+        self.assertFalse(l.head("candidate"))
+
+    async def test_stale_audio_and_lease(self):
+        t = self.t
+        l = t.ledger
+        l.put("cut", 450)
+        l.put("mixA", 1, ["cut"])
+        l.put("mixB", 2, ["cut"])
+        l.put("soundLock", 1, ["mixA", "mixB"])
+        l.put("candidate", 1, ["soundLock"])
+        l.put("cut", 451)
+        for key in ("candidate", "mixA", "mixB", "soundLock"):
+            self.assertFalse(l.head(key))
+
+    async def test_ground_target_not_guessed(self):
+        self.assertEqual(
+            evidence(
+                dict(
+                    x=9,
+                    y=9,
+                    layers=[
+                        [0, "toolbar", "all", 0, 0, 99, 99],
+                        [1, "button", "publish", 8, 8, 4, 4],
+                    ],
+                )
+            )["control"],
+            "button publish",
+        )
+        self.assertIsNone(evidence(dict(op="key"))["control"])
+
+    async def test_vote_rejects_missing_action(self):
+        with self.assertRaisesRegex(ValueError, "unrecorded"):
+            validate(
+                dict(
+                    idea="motion",
+                    A=dict(bpm=90, arc="a"),
+                    B=dict(bpm=100, arc="b"),
+                    hits=[11],
+                ),
+                "music",
+                dict(events=[dict(id=9)]),
+            )
+
+    async def test_arrangement_follows_evidence(self):
+        def run(event):
+            m = Mixer(1)
+            p = Mixer(1)
+            plan = dict(
+                frames=30,
+                scenes=[dict(id=0, start=0, end=30, events=[dict(time=event, id=1)])],
+            )
+            score = dict(parts=[dict(tracks={"sub": [], "felt": []})], sync=[1])
+            items, beats = build_ensemble(
+                m,
+                p,
+                plan,
+                score,
+                [[0.02, 0, "sub", 40, 0.4], [0.1, 0, "felt", 67, 0.3]],
+                0.5,
+            )
+            return items, m.buf, p.buf
+
+        a, m, p = run(0.3)
+        b, n, q = run(0.3)
+        np.testing.assert_array_equal(m, n)
+        np.testing.assert_array_equal(p, q)
+        self.assertEqual(a, b)
+        self.assertGreater(np.abs(m).max(), 0)
+        self.assertGreater(np.abs(p).max(), 0)
+        self.assertNotEqual(a, run(0.5)[0])
+
+    async def test_handoff_metadata(self):
+        from studio_room import register
+        from unittest.mock import AsyncMock, patch
+
+        t = self.t
+        for key in ("assets", "take", "plates"):
+            t.ledger.put(key, {})
+        t.ledger.put(
+            "cut", dict(brand="test", idea="illustration", events=[], scenes=[])
+        )
+
+        async def answer(team, who, prompt, check, cap=1800):
+            if who == "director":
+                obj = dict(
+                    decisions={k: "ok" for k in ("motion", "music", "builder")},
+                    reason="bounds",
+                    native=[],
+                    hits=[],
+                )
+            elif "alternative" in prompt:
+                obj = dict(
+                    decision="counter", reason="recording absent", alternative="brief"
+                )
+            elif who == "motion":
+                obj = dict(idea="focus", to="builder", question="available?", shots=[])
+            elif who == "music":
+                obj = dict(
+                    idea="intro",
+                    to="none",
+                    A=dict(bpm=90, arc="fade"),
+                    B=dict(bpm=150, arc="punch"),
+                    hits=[],
+                )
+            else:
+                obj = dict(idea="no source", limits=["no image"], to="none")
+            check(obj)
+            return obj
+
+        with patch("studio_room.ask", side_effect=answer) as mock:
+            register(t)
+            await t.complete(["concert"])
+            self.assertEqual(len(t.snapshot("concert")["replies"]), 1)
+            self.assertEqual(mock.await_count, 5)
+            register(t)
+            await t.complete(["concert"])
+            self.assertEqual(mock.await_count, 5)
+
+    async def test_dispatch_ignores_internal_events(self):
+        from service import latest_message
+
+        with self.t.scene_db:
+            l = self.t.ledger
+            l.event("progress", "runtime", "client", dict(message="next"))
+            l.event("assignment", "builder", "music", dict(goal="proposal"))
+        self.assertEqual(latest_message(self.t.path), "next")
