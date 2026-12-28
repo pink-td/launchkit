@@ -81,6 +81,16 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
    const shot=responseShot(input,result,e,clock,room);
    const {x,y,k,alpha,rx,ry,zoom}=shot;
    draw('input',input,x,top+y,k,alpha,realPress&&t-e.time<.29);
+   // The changed pixels cast light onto the stage. No independent decorative loop.
+   if(e.liveSpan?.every(span=>span[2]) && pose.treatment==='native' && luminance(pose.base)<.29){
+     C.save();
+     C.globalCompositeOperation='screen';
+     C.globalAlpha=.27*(1-close);
+     C.filter='blur('+Math.max(8,88*out.width/W)+'px)';
+     C.drawImage(paint.sheet,...result.map((v,i)=>v*(i%2?paint.sheet.height/864:paint.sheet.width/1536)),rx-result[2]*zoom/2,top+ry-result[3]*zoom*.59,
+                 result[2]*zoom,result[3]*zoom*1.18);
+     C.restore()
+   }
    draw('result',result,rx,top+ry,zoom,1);
    liveLabel(s,u,t,text,pose,fg,sign,close);
    releaseMark(close,fg);
@@ -174,15 +184,27 @@ function responseShot(input,result,e,clock,room){
  const x=fit(ach[0],input[2]*k);
  const y=room*clamp(ach[1]-.18,.17,.33);
  const alpha=1-ramp(.02,.73,pass);
- const whole=Math.min(clamp(c[2],.2,.94)*W/w,.56*room/h);
+ const spans=e.liveSpan;
+ const arrive=ramp(.13,.82,settle);
+ const extent=spans?mix(spans[0].slice(0,2),spans[1].slice(0,2),arrive):[0,1];
+ const fraction=clamp(extent[1]-extent[0],.18,1);
+ const whole=Math.min(clamp(c[2],.2,.94)*W/(w*fraction),.56*room/h,7);
  // Short chained gestures need the whole result immediately.
  const roomForDetail=ramp(.6,1.23,end-turn);
- const detail=Math.min(6.4,.49*room/h,W/w*(1.65+span*1.85));
+ const detail=Math.min(8.4,(.46+.31*ramp(.41,.96,pass))*room/h,W/w*(1.65+span*3.5));
  const arc=roomForDetail*(1-ramp(.18,.91,settle));
- const zoom=mix(whole,Math.max(whole,detail),arc);
- const aim=mix(contact,focus,ease(pass));
+ // End a reordering on the live detail. Expansion and contraction need the full outline.
+ const stability=spans?1-ramp(.02,.19,Math.abs(spans[0][1]-spans[1][1])):0;
+ const hold=roomForDetail*stability*.45;
+ const zoom=mix(whole,Math.max(whole,detail),arc+hold*(1-arc));
+ const centre=(extent[0]+extent[1])/2;
+ const aim=mix(mix(contact,focus,ease(pass)),centre,arrive);
  const width=w*zoom;
- const rx=width>W?clamp(W*(.5+(c[0]-.5)*pass)+width*(.5-aim),W-width/2,width/2):fit(c[0],width);
- const ry=room*mix(.719,clamp(c[1],.31,.69),ramp(.38,1,pass));
+ const visible=width*fraction;
+ const target=fit(c[0],visible)+width*(.5-centre);
+ const follow=W*mix(ach[0],c[0],pass)+width*(.5-aim);
+ const rx=visible>W?clamp(follow,target-(visible-W)/2,target+(visible-W)/2):target;
+ const margin=h*zoom/2+14;
+ const ry=clamp(room*mix(.719,clamp(c[1],.31,.69),ramp(.38,1,pass)),margin,room-margin);
  return {x,y,k,alpha,rx,ry,zoom}
 }

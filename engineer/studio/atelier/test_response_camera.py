@@ -5,6 +5,17 @@ import unittest
 
 
 class ResponseCamera(unittest.TestCase):
+    def test_live_span_limits_and_missing_evidence(self):
+        import numpy as np
+        from picture import visible_span
+        image = np.full((50,400,3),255, dtype=np.uint8)
+        self.assertIsNone(visible_span(image))
+        image[5:45,15:145] = [245,38,22]
+        image[6,355] = 0
+        self.assertEqual(visible_span(image), [15/400,145/400,True])
+        image[5:45,150:290] = 20
+        self.assertFalse(visible_span(image)[2])
+
     def test_contact_handoff_and_seek(self):
         here = Path(__file__).parent
         stage = (here / "stage.js").read_text("utf8")
@@ -36,4 +47,11 @@ assert.ok(at(21).zoom>end.zoom);
 e.stop=35;
 assert.equal(at(21).zoom,end.zoom);
 assert.equal(exposure({},0,{id:42}),null);
+e.stop=90;
+e.liveSpan=[[.05,.99,true],[.06,.45,true]];
+const reduced=at(89);
+assert.ok(reduced.zoom>end.zoom*1.7);
+assert.ok(reduced.rx+(.06-.5)*result[2]*reduced.zoom>=0);
+assert.ok(reduced.rx+(.45-.5)*result[2]*reduced.zoom<=W);
+assert.equal(reduced.alpha,0);
 """, text=True, check=True)

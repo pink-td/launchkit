@@ -6,11 +6,45 @@ from audit import read_metrics
 from rhythm import profile
 
 
+def visible_span(rgb):
+    """Measure occupied columns, not the union of previous and current layouts."""
+    dark = rgb.min(axis=2)
+    ink = dark < 211
+    cols = np.flatnonzero(ink.mean(axis=0) > .06)
+    if len(cols) < 8:
+        return None
+    colour = (rgb.max(axis=2) - dark > 60) & ink
+    return [float(cols[0]/rgb.shape[1]), float((cols[-1]+1)/rgb.shape[1]),
+            bool(colour.mean() > .08 and colour.sum() > .55*ink.sum())]
+
+
+def measure_responses(folder, plan):
+    from projector import Reader, at
+    events = [e for s in plan["scenes"] for e in s["events"] if e.get("splitBySpace")]
+    if not events:
+        return
+    reader = Reader(folder)
+    try:
+        for event in events:
+            x,y,w,h = event["bands"][1]
+            spans = []
+            for i in (event["begin"],event["stop"]-1):
+                data = reader.data(reader.index(at(plan,i)))
+                with Image.open(io.BytesIO(data)) as image:
+                    spans.append(visible_span(np.asarray(image.convert("RGB").resize((1536,864)).crop((x,y,x+w,y+h)))))
+            if all(spans):
+                event["liveSpan"] = spans
+    finally:
+        reader.file.close()
+
+
 def plan_for(t):
     p = performed(t)
     take = t.snapshot("take")
     from framing import prepare_layers
     prepare_layers(t, p)
+    if take.get('folder'):
+        measure_responses(t.path / take['folder'], p)
     from plates import tracks
 
     p["actorTracks"] = tracks(

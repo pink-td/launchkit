@@ -1,19 +1,20 @@
 // Draw the recorded pixels themselves. Only remove a measured flat paper background.
 // The texture is derived from one frame, never from the previous output canvas.
 let materialCache;
-function texture(ink) {
- const key=serial+':'+ink;
+function texture(ink,control=null,box=null) {
+ const key=serial+':'+ink+':'+control+':'+box;
  if(materialCache?.key===key)return materialCache;
  const sheet=document.createElement('canvas');sheet.width=frame.width;sheet.height=frame.height;
  const g=sheet.getContext('2d',{willReadFrequently:true});
  g.drawImage(frame,0,0);
  const im=g.getImageData(0,0,sheet.width,sheet.height),p=im.data;
- const pigment=ink.match(/[\da-f]{2}/ig).map(v=>parseInt(v,16));
+ const pigment=(control||ink).match(/[\da-f]{2}/ig).map(v=>parseInt(v,16));
  for(let i=0;i<p.length;i+=4){
     const r=p[i],v=p[i+1],b=p[i+2],lo=Math.min(r,v,b),hi=Math.max(r,v,b);
     // Preserve the actual accent hue and the browser selection. Bayer-free soft alpha edges.
     const a=clamp((248-lo)/218);
-    if(ink==='#000000'){p[i+3]=255*clamp((250-lo)/145)}else if(hi-lo<25){p[i]=pigment[0];p[i+1]=pigment[1];p[i+2]=pigment[2];p[i+3]=255*a}
+    const controlRow=box && i>=4*sheet.width*box[1]*sheet.height/864 && i<4*sheet.width*(box[1]+box[3])*sheet.height/864;
+    if(ink==='#000000'&&!controlRow){p[i+3]=255*clamp(((control?237:250)-lo)/145)}else if(hi-lo<25){p[i]=pigment[0];p[i+1]=pigment[1];p[i+2]=pigment[2];p[i+3]=255*a}
     else p[i+3]=255*clamp(a*1.8);
  }
  g.putImageData(im,0,0);
@@ -29,7 +30,11 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  if(!e||!e.bands||e.bands.length!==2)return false;
  const sheet=plan.coverage?.[e.id];
  if(!sheet||sheet.paper<.8)return false;
- const ink=pose.treatment==='ink',bg=stageColor(pose);
+ // A bright, detached subject can carry the art director's dark base.
+ // Preserve source colours. Lift only the monochrome lettering of the control.
+ const detached=pose.treatment==='native' && plan.paths?.[e.id] && e.splitBySpace &&
+   e.liveSpan?.every(span=>span[2]) && luminance(pose.base)<.29;
+ const ink=detached||pose.treatment==='ink',bg=detached?pose.base:stageColor(pose);
  const fg=ink?(luminance(pose.light)>.59?pose.light:'#f5f7fc'):'#121522';
  const part=(t*30-e.begin)/(e.stop-e.begin),age=t-e.time;
  const first=e.bands[0],second=e.bands[1];
@@ -69,11 +74,11 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
    style.addColorStop(0,c);style.addColorStop(1,blendInk(c,c,1).replace(/,1[)]$/,',0)'));
    C.fillStyle=style;C.fillRect(0,0,W,H);
  };
- C.globalAlpha=ink ? .23:.22;
+ C.globalAlpha=detached?.055:ink ? .23:.22;
  field(hx0,hy0,1020+320*punch,hue);
- C.globalAlpha=ink ? .14:.23;
+ C.globalAlpha=detached?.06:ink ? .14:.23;
  field(1840-280*sweep,1180-220*sweep,1100,radiant);
- C.globalAlpha=ink ? .23:.45;
+ C.globalAlpha=detached?0:ink ? .23:.45;
  C.beginPath();C.moveTo(origin-200,H+100);
  C.bezierCurveTo(origin+960,H*.65,1750-230*sweep,930-200*k,2280,-90);
  C.lineTo(2180,1200);C.closePath();
@@ -88,14 +93,14 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
    const beam='rgb('+chroma.join(',')+')';
    const arc=ramp(clock.begin,clock.end,t);
    const spin=clamp(1-vec[0],.12,.9);
-   C.globalAlpha=ink?.66:.33;
+   C.globalAlpha=detached?.12:ink?.66:.33;
    C.globalCompositeOperation=ink?'screen':'multiply';
    field(W*spin+W*(clock.pass-.51)*.89,H*(1.23-.34*arc),990+270*clock.shock,beam);
-   C.globalAlpha=ink?.37:.19;
+   C.globalAlpha=detached?.07:ink?.37:.19;
    field(W*(1-spin),-H*.13+120*(1-clock.pass),990-300*clock.push,beam);
  }
  C.restore();
- const paint=texture(native?'#000000':fg);
+ const paint=detached?texture('#000000',fg,first):texture(native?'#000000':fg);
  const closing=s.end===plan.frames&&u*s.seconds>s.seconds-1.15;
  const close=closing?ramp(s.seconds-1.15,s.seconds-.52,u*s.seconds):0;
  if(clock && actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry))return true;
