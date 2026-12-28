@@ -14,6 +14,52 @@ voices = (
 )
 
 
+SAMPLES = Path(__file__).with_name("samples")
+
+
+def checked_bank(root=SAMPLES):
+    doc = load(root / "sources.json")
+    required = {str(i)+".wav" for i, _ in BANK.values()}
+    files = doc.get("files", [])
+    if (doc.get("license") != "CC0-1.0" or not doc.get("source")
+            or len(files) != len(required) or {r["file"] for r in files} != required):
+        raise ValueError("unverified sample catalogue")
+    for row in files:
+        path = root / row["file"]
+        if (not row["url"].startswith("https://raw.githubusercontent.com/sgossner/VSCO-2-CE/")
+                or path.is_symlink() or sha(path) != row["sha256"]):
+            raise ValueError("sample evidence mismatch: " + path.name)
+    return doc
+
+
+def provenance(score, sources):
+    selected = score.get("licensed")
+    if selected:
+        if selected not in sources:
+            raise ValueError("licensed track is unavailable")
+        return dict(kind="licensed", track=selected, grant=sources[selected][1])
+    used = sorted({BANK[key][0] for part in score["parts"]
+                   for key, notes in part["tracks"].items() if notes and key in BANK})
+    bank = checked_bank()
+    return dict(kind="original", synthesis="local", score=digest(score),
+                samples=[row for row in bank["files"] if int(Path(row["file"]).stem) in used],
+                library=bank["source"], license=bank["license"], scope="commercial-video-sync")
+
+
+def current_rights(rights):
+    if not isinstance(rights, dict):
+        return False
+    if rights.get("kind") == "licensed":
+        track = catalog().get(rights.get("track"))
+        return bool(track and track[1] == rights.get("grant"))
+    if rights.get("kind") != "original" or not rights.get("score"):
+        return False
+    bank = checked_bank()
+    return (rights.get("license") == bank["license"] and rights.get("library") == bank["source"]
+            and rights.get("scope") == "commercial-video-sync"
+            and all(row in bank["files"] for row in rights["samples"]))
+
+
 def catalog():
     root = Path(os.environ.get("LK_MUSIC", str(DATA / "atelier" / "music")))
     out = {}
@@ -21,13 +67,22 @@ def catalog():
         try:
             a = load(spec)
             wav = spec.with_suffix(".wav")
+            proof = root / a["evidence"]
             if (
-                a["license"]
+                isinstance(a["license"], str) and a["license"].strip()
+                and isinstance(a["source"], str) and a["source"].strip()
+                and a["confirmed"] is True and a["scope"] == "commercial-video-sync"
+                and not spec.is_symlink() and proof.name == a["evidence"]
+                and proof.is_file() and not proof.is_symlink() and proof.stat().st_size > 0
+                and proof.suffix.lower() in (".pdf", ".txt", ".md")
+                and sha(proof) == a["evidenceHash"]
                 and a["commercial"] is True
                 and sha(wav) == a["sha256"]
                 and not wav.is_symlink()
             ):
-                out[spec.stem] = (wav, a)
+                out[spec.stem] = (wav, {k:a[k] for k in (
+                    "source","license","commercial","scope","confirmed","evidence",
+                    "evidenceHash","sha256","bpm") if k in a})
         except (KeyError, OSError, ValueError, TypeError):
             continue
     return out
@@ -134,6 +189,7 @@ def session(folder, plan, score, tag):
     music = Mixer(D)
     foley = Mixer(D)
     sources = catalog()
+    rights = provenance(score, sources)
     cue = []
     strong = set(score.get("sync", []))
     timing = []
@@ -321,6 +377,7 @@ def session(folder, plan, score, tag):
         shutil.copyfile(master, archive)
     return dict(
         id=tag,
+        rights=rights,
         source=sources[selected][1]
         if selected
         else "DeepSeek original / local synthesis + samples",
@@ -355,7 +412,8 @@ def register_audio(t):
                 )
             ],
             mode="original-music",
-            catalog={k: a["sha256"] for k, (_, a) in sources.items()}
+            samples=digest(checked_bank()),
+            catalog={k: digest(a) for k, (_, a) in sources.items()}
             if sources
             else [],
         ),
@@ -441,6 +499,7 @@ def register_audio(t):
             lambda d, x=tag: (
                 (t.path / ("master" + x + ".wav")).exists()
                 and sha(t.path / ("master" + x + ".wav")) == d["hash"]
+                and current_rights(d.get("rights"))
             ),
         )
 

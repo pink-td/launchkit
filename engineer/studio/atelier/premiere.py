@@ -310,6 +310,10 @@ def output(t, diagnostic=False):
         or sha(wav) != t.snapshot("mix" + p["score"])["hash"]
     ):
         raise ValueError("stale source")
+    from score import current_rights
+    rights = t.snapshot("mix" + p["score"]).get("rights")
+    if not diagnostic and not current_rights(rights):
+        raise ValueError("unverified soundtrack rights")
     recorded = bool(take.get("folder") and p["events"])
     if recorded and not valid_take(t, take):
         raise ValueError("raw source was replaced")
@@ -418,6 +422,7 @@ def output(t, diagnostic=False):
         shots=record,
         critique=last_review,
         visualRead=t.snapshot("visualRead"),
+        audioRights=rights,
         approval=active,
         parts=parts,
         humanReview="pending",

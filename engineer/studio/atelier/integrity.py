@@ -50,6 +50,11 @@ def approved_media(folder, audit):
         for ref,scope in (("score","soundLock"),("cut","cut"),("assembly","assembly")):
             if a[ref]!=rows[scope][0]:return False
         if rows["soundLock"][1]["choose"] not in ("A","B"):return False
+        chosen = rows["mix"+rows["soundLock"][1]["choose"]][1]
+        if "rights" in chosen or "audioRights" in audit:
+            from score import current_rights
+            if chosen.get("rights") != audit.get("audioRights") or not current_rights(chosen.get("rights")):
+                return False
         expected={"spot.mp4":audit["sha"]}
         assembly=rows["assembly"][1]
         if "program" in assembly or "codeHash" in assembly:
