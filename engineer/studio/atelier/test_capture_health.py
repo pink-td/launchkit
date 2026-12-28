@@ -37,3 +37,12 @@ class CaptureHealth(TestCase):
             self.assertFalse(recorded_motion_ok(f,{}))
             save(f/"time.json",dict(events=[],dialogs=[dict(kind="confirm")]))
             self.assertFalse(recorded_motion_ok(f,{}))
+
+    def test_coalesced_motion_never_leads_input(self):
+        from sequence import pointer_path
+        frames=[[i/30,4] for i in range(12)]
+        g=dict(start=0,end=.30,points=[["move",i/60,i*10,20] for i in range(1,18)])
+        samples=pointer_path(frames,g)
+        self.assertGreater(len(samples),4)
+        self.assertTrue(all(0<=lag<.1 and x/600<=frames[i][0] for i,x,y,lag in samples))
+        self.assertEqual(samples[-1][1],170)

@@ -7,13 +7,42 @@ from io import BytesIO
 import math, bisect
 
 
+def pointer_path(frames, gesture):
+    """One cursor sample per displayed source frame, independent of editorial time."""
+    moves=[p for p in gesture["points"] if p[0]=="move"]
+    out=[]
+    for i,(stamp,_) in enumerate(frames):
+        if not moves or stamp>gesture["end"]+.05:
+            break
+        if stamp<moves[0][1]:
+            continue
+        # The compositor can coalesce several inputs. Prefer the sample nearest
+        # one refresh before this frame, and never show a future position.
+        while len(moves)>1 and moves[1][1]<=stamp-.012:
+            moves.pop(0)
+        if stamp-moves[0][1]<.004 and not out:
+            continue
+        _,at,x,y=moves.pop(0)
+        out.append([i,x,y,round(stamp-at,6)])
+    return out
+
+
 def geometry(take):
     a = load(take / "time.json")
     duration = a["end"] - a["start"]
     events = []
+    gestures=iter(a.get("gestures",[]))
     for row in a["events"]:
         if "input" in row:
-            events.append(dict(row["input"], at=row["time"], id=len(events)))
+            event=dict(row["input"],at=row["time"],id=len(events))
+            if event["op"]=="drag":
+                gesture=next(gestures,None)
+                if gesture:
+                    event["pointerPath"]=pointer_path(a["frames"],gesture)
+                    escape=next((p[1] for p in gesture["points"] if p[0]=="escape"),None)
+                    if escape is not None:
+                        event["cancelFrame"]=bisect.bisect_left([f[0] for f in a["frames"]],escape)
+            events.append(event)
         elif events:
             events[-1].update(
                 view=row.get("view", "")[:430],

@@ -107,11 +107,26 @@ def sample():
     return data
 
 
-def camera_context():
-    return js("""(()=>{const e=document.activeElement;
-      return {viewport:[innerWidth,innerHeight],pixelRatio:devicePixelRatio,
+def camera_context(a):
+    point = json.dumps([a.get("x"),a.get("y")])
+    return js("""(([x,y])=>{const e=document.activeElement,frames=[];
+      let doc=document;
+      if(Number.isFinite(x)&&Number.isFinite(y)){
+        for(let i=0;i<8;i++){
+          const el=doc.elementFromPoint(x,y);
+          if(!el||el.tagName!=='IFRAME')break;
+          const r=el.getBoundingClientRect(), kx=r.width/el.offsetWidth,ky=r.height/el.offsetHeight;
+          if(!el.contentDocument||!kx||!ky){frames.push({unavailable:true});break}
+          x=(x-r.left)/kx-el.clientLeft;y=(y-r.top)/ky-el.clientTop;
+          doc=el.contentDocument;
+          frames.push({box:[r.x,r.y,r.width,r.height],scale:[kx,ky],
+            border:[el.clientLeft,el.clientTop],point:[x,y],
+            scroll:[doc.defaultView.scrollX,doc.defaultView.scrollY]})
+        }
+      }
+      return {viewport:[innerWidth,innerHeight],pixelRatio:devicePixelRatio,frames,
        zoom:visualViewport.scale,scroll:[scrollX,scrollY],
-       focus:e?[e.tagName,e.id.slice(0,80)]:null,url:location.pathname.slice(0,240)}})()""")
+       focus:e?[e.tagName,e.id.slice(0,80)]:null,url:location.pathname.slice(0,240)}})("""+point+")")
 
 
 def drag_input(a):
@@ -175,14 +190,14 @@ def perform(actions):
             a = {k: v for k, v in a.items() if k != "id"}
             a.update(x=xy[0], y=xy[1])
         if rec:
-            log_event(dict(input=a,before=camera_context()))
+            log_event(dict(input=a,before=camera_context(a)))
         if op=="drag":
             drag_input(a)
         else:
             action(dict(a, op="click") if op == "button" else a)
         time.sleep(0.48)
         if rec:
-            rec["events"][-1]["after"]=camera_context()
+            rec["events"][-1]["after"]=camera_context(a)
         rows.append(a)
     time.sleep(0.75)
     state = sample()

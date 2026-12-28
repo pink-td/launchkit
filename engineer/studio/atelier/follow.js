@@ -151,12 +151,11 @@ function nativeRun(s,u,t,pose,e,a,copy,clock){
  const extent=drag?start:mix(Math.min(start,1024)/zoom,dest,pass);
  const sw=clamp(extent*(1.19-.21*focus[2]-.044*shock+.045*(1-settle)),402,1536);
  const sh=sw*H/W;
- const gesture=drag?clamp((t-e.time)/Math.max(.1,clock.end-e.time)):0;
- const atX=has?mix(e.x,e.x2??e.x,gesture):x+w/2,atY=has?mix(e.y,e.y2??e.y,gesture):y+h/2;
+ const [atX,atY]=has?sourcePointer(e,serial):[x+w/2,y+h/2];
  const px=mix(atX,cx,drag?0:pass),py=mix(atY,cy,drag?0:pass);
  const left=clamp(px-clamp(focus[0],.32,.68)*sw,0,1536-sw);
  const high=clamp(py-clamp(focus[1],.30,.7)*sh,0,864-sh);
- const pointing=has&&t-e.time<.32&&pass<.33;
+ const pointing=has&&(drag?Boolean(e.pointerPath?.length):t-e.time<.32&&pass<.33);
  panel(s,t,[left,high,sw,sh],[0,0,W,H],0,pointing);
  const close=s.end===plan.frames?ramp(s.seconds-.91,s.seconds-.39,u*s.seconds):0;
  const sign=((py-high)/sh>.51)?-1:1;

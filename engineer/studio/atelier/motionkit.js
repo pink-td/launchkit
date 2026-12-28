@@ -8,6 +8,14 @@ function layer(s,t,id){
  const rows=s.layers[locate(s,t)]||[];
  return rows.find(x=>x[0]===id)?.slice(3)||null
 }
+function sourcePointer(e,index){
+ let x=e.x,y=e.y,lag=null;
+ for(const [i,px,py,dt] of e.pointerPath||[]){
+   if(i>index)break;
+   x=px;y=py;lag=dt
+ }
+ return [x,y,lag]
+}
 function panel(s,t,box,dest,r=0,pointer=true,overlay=null){
  let [sx,sy,sw,sh]=box,[x,y,w,h]=dest;
  if(![sx,sy,sw,sh,x,y,w,h,r].every(Number.isFinite))throw Error("invalid geometry");
@@ -22,11 +30,11 @@ function panel(s,t,box,dest,r=0,pointer=true,overlay=null){
  const project=(a,b)=>[(tr.a*a+tr.c*b+tr.e)*scale,(tr.b*a+tr.d*b+tr.f)*scale];
  let ei=locate(s,t),e=s.events[ei];
  if(overlay)overlay(e,project);
- if(pointer&&e&&Number.isFinite(e.x)){
+ if(pointer&&e&&Number.isFinite(e.x)&&
+    (e.op!=="drag"||(e.pointerPath?.length&&serial<(e.cancelFrame??Infinity)))){
    let age=t-e.time;
-   let p=clamp(age/Math.max(.05,(e.stop-e.begin)/30*.31));
-   let X=mix(e.x,e.x2??e.x,p),Y=mix(e.y,e.y2??e.y,p);
-   marks.push({id:e.id,point:project(X,Y),inside:X>=bounds[0]&&Y>=bounds[1]&&X<=bounds[0]+bounds[2]&&Y<=bounds[1]+bounds[3]});
+   const [X,Y,lag]=sourcePointer(e,serial);
+   marks.push({id:e.id,point:project(X,Y),source:[X,Y],lag,frame:serial,crop:bounds,inside:X>=bounds[0]&&Y>=bounds[1]&&X<=bounds[0]+bounds[2]&&Y<=bounds[1]+bounds[3]});
    if(X>=bounds[0]&&Y>=bounds[1]&&X<=bounds[0]+bounds[2]&&Y<=bounds[1]+bounds[3])cursor(t,X,Y,age,1.04/k);
  }
  C.restore()
