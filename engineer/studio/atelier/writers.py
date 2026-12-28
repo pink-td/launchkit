@@ -562,7 +562,7 @@ async def capture(t, goal):
             try:
                 if mode == "stateful":
                     from location_unit import stateful
-                    result = await stateful(t, desc + J(records)[-850:])
+                    result = await stateful(t, desc + J(records)[-850:], source, digest([spec, getattr(t, "brief", "")]), goal)
                     if not result.get("folder") or not valid_take(t, result):
                         raise ValueError("模拟服务未产生可核验的原前端录像")
                     from sequence import geometry
@@ -746,6 +746,9 @@ def valid_media(f, d):
         for name, key in [("recipe.json", "recipeHash"), ("evidence.json", "viewHash")]:
             if not (f / name).is_file() or sha(f / name) != d.get(key):
                 return False
+        detail = d.get("detail")
+        if detail and (not (f/"detail.png").is_file() or sha(f/"detail.png") != detail["sha"]):
+            return False
         from location_unit import state_proof
         if state_proof(load(f / "evidence.json")["requests"]) != d.get("route", {}).get("proof"):
             return False

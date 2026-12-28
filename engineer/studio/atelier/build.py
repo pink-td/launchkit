@@ -252,7 +252,10 @@ def build(repo):
     )
     print(repo, web, sub, flush=True)
     if (
-        load(f / "build.json").get("client") == info["client"]
+        all(load(f / "build.json").get(k) == info[k]
+            for k in ("repo", "source", "client", "web", "sub"))
+        and (f / "lock.json").is_file()
+        and sha(f / "lock.json") == load(f / "build.json").get("lock")
         and (f / "app.tgz").exists()
         and sha(f / "app.tgz") == load(f / "build.json").get("digest")
     ):

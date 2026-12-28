@@ -243,6 +243,7 @@ def attach(t):
             proof = dict(
                 location=a["actions"][0] if a["actions"] else None,
                 media=proof["measure"],
+                resultDetail=proof.get("detail"),
                 observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
                 mode=proof["mode"],
                 route=proof.get("route"),
@@ -251,7 +252,7 @@ def attach(t):
             )
         return await t.decide(
             "review",
-            "独立核对拍摄记录。列出 usable 确实展示有效结果的事件数字ID数组，reject 无效或试错事件，limits 禁止宣传的内容，pickup 缺少关键实拍则给出可行补拍工单，否则空字符串。不要根据鼠标按下推断成功，比较前后状态和变化区域 changed。"
+            "独立核对拍摄记录。列出 usable 确实展示有效结果的事件数字ID数组，reject 无效或试错事件，limits 禁止宣传的内容，pickup 仅需原流程的结果行特写时填“追加结果特写”，缺少关键实拍则给出可行补拍工单，否则空字符串。不要根据鼠标按下推断成功，比较前后状态和变化区域 changed。"
             + " control 是按记录坐标和当帧控件边界核对的目标。inputs 存在时仅替换示例的依赖引用。"
               "相同操作若没有新效果必须拒绝。可见变化需要与控件语义相符。"
             + J([proof, summary_events(t.snapshot("assets"))])[:19000],

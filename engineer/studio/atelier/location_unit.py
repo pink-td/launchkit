@@ -3,7 +3,7 @@
 from record import *
 from build import prepare, build
 from discover import sourcepack
-from explorer import Expedition
+from state_replay import restore, environment, assertions, detail
 
 
 async def tour(t, v, brief):
@@ -72,7 +72,10 @@ def state_proof(rows):
 
 def film_b(t, name, recipe):
     f = t.path / name
-    f.mkdir(exist_ok=True)
+    env = environment(t.path)
+    if recipe.get("environment", env) != env:
+        raise ValueError("B environment changed before replay")
+    f.mkdir(exist_ok=False)
     with vm(1460) as v:
         deploy(v, t.path)
         state = op(v, "init")
@@ -89,13 +92,19 @@ def film_b(t, name, recipe):
         rows = traffic(v)
     if not rows or not any(200 <= int(r["status"]) < 300 for r in rows):
         raise ValueError("no service response")
-    save(f / "recipe.json", recipe)
     checks = state_proof(rows)
+    expected = assertions(checks)
+    if environment(t.path) != env or recipe.get("assertions", expected) != expected:
+        raise ValueError("B replay environment or state transition mismatch")
+    save(f / "recipe.json", dict(recipe, environment=env, assertions=expected))
     save(f / "evidence.json", dict(views=views, requests=rows, checks=checks))
     encode(f)
     return dict(
         folder=name,
         mode="stateful",
+        sourceHash=env["source"],
+        briefHash=recipe.get("briefHash"),
+        detail=detail(f, views, expected[-1]) if recipe.get("resultDetail") else None,
         recipeHash=sha(f / "recipe.json"),
         viewHash=sha(f / "evidence.json"),
         measure=load(f / "measure.json"),
@@ -110,8 +119,29 @@ def film_b(t, name, recipe):
     )
 
 
-async def stateful(crew, brief):
-    await asyncio.to_thread(prepare, crew.repo)
+async def stateful(crew, brief, source, spec, goal):
+    prior = crew.snapshot("take") or {}
+    if prior.get("mode") == "stateful" and (not goal or goal.strip() == "追加结果特写"):
+        try:
+            recipe = await asyncio.to_thread(restore, crew.path, prior, source, spec)
+        except (ValueError, KeyError, OSError):
+            recipe = None
+        if recipe:
+            order = dict(recipe, resultDetail=bool(goal))
+            try:
+                return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14], order)
+            except (ValueError, KeyError) as exc:
+                crew.note("builder", "director", "replayGap", dict(reason=str(exc)[:300]))
+                # Rehearse only the changed actions against the existing service.
+                with vm(1440) as v:
+                    deploy(v, crew.path)
+                    patch = await tour(crew, v, brief + " 仅修复差异 " + str(exc)[:300]
+                                       + J([x["op"] for x in recipe["actions"]]))
+                return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14],
+                                               dict(order, **patch))
+    info = await asyncio.to_thread(prepare, crew.repo)
+    if info["source"]["hash"] != source:
+        raise ValueError("source changed before B build")
     t = Project(crew.repo)
     t.llm = crew.llm
     try:
@@ -136,8 +166,7 @@ async def stateful(crew, brief):
             )
 
         async def web():
-            if not (t.path / "app.tgz").is_file():
-                await asyncio.to_thread(build, crew.repo)
+            await asyncio.to_thread(build, crew.repo)
 
         for x in await asyncio.gather(web(), model_service(), return_exceptions=True):
             if isinstance(x, Exception):
@@ -148,7 +177,7 @@ async def stateful(crew, brief):
                     deploy(v, t.path)
                     recipe = await tour(t, v, brief)
                 return await asyncio.to_thread(
-                    film_b, t, "raw-" + digest([brief, recipe])[:10], recipe
+                    film_b, t, "raw-" + digest(time.time_ns())[:14], dict(recipe, briefHash=spec)
                 )
             except (KeyError, ValueError) as exc:
                 if i == 2:

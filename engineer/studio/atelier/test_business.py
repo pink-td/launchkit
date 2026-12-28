@@ -41,3 +41,47 @@ class Business(unittest.TestCase):
             rows = trace()
             edit(rows)
             self.assertFalse(state_proof(rows)["readWriteRead"], rows)
+
+
+class Recovery(unittest.TestCase):
+    def test_replay_bindings(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from state_replay import environment, restore, sha
+        from record import save
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/"raw-x"
+            folder.mkdir()
+            source = dict(repo="owner/name", web="owner/name", sub=".",
+                          source=dict(hash="original"), client=dict(hash="web"))
+            save(root/"source.json", source)
+            for file in ("lock.json", "app.tgz", "service.py", "contract.md"):
+                (root/file).write_bytes(b"first")
+            save(root/"build.json", dict(source, lock=sha(root/"lock.json"),
+                                         digest=sha(root/"app.tgz")))
+            env = environment(root)
+            steps = [dict(op="reload")]
+            assertions = [dict(id=5)]
+            save(folder/"recipe.json", dict(environment=env, actions=steps,
+                briefHash="goal", assertions=assertions))
+            take = dict(folder=folder.name, mode="stateful", sourceHash="original",
+                        briefHash="goal", route=dict(proof=dict(transitions=assertions)))
+            with patch("writers.valid_media", return_value=True):
+                def replay():
+                    return restore(root, take, "original", "goal")
+                self.assertEqual(replay()["actions"], steps)
+                self.assertIsNone(restore(root, take, "other", "goal"))
+                self.assertIsNone(restore(root, take, "original", "other"))
+                for file in ("contract.md", "service.py"):
+                    (root/file).write_bytes(b"changed")
+                    self.assertIsNone(replay())
+                    (root/file).write_bytes(b"first")
+                for file in ("app.tgz", "lock.json"):
+                    (root/file).write_bytes(b"changed")
+                    with self.assertRaises(ValueError):
+                        replay()
+                    (root/file).write_bytes(b"first")
+                assertions[0]["id"] = 6
+                self.assertIsNone(replay())

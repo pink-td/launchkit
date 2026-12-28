@@ -8,6 +8,9 @@ import time, subprocess as sp, imageio_ffmpeg
 FF = imageio_ffmpeg.get_ffmpeg_exe()
 
 
+START = "mkdir -p /tmp/www; cd /tmp/www && tar -xzf /tmp/app.tgz && python3 /tmp/server.py"
+
+
 def deploy(v, f):
     if (f / "projection.json").exists():
         v.upload(f / "projection.json", "/tmp/projection.json")
@@ -18,7 +21,7 @@ def deploy(v, f):
     ]:
         v.upload(p, "/tmp/" + k)
     r = v.shell(
-        "mkdir -p /tmp/www; cd /tmp/www && tar -xzf /tmp/app.tgz && python3 /tmp/server.py",
+        START,
         4,
     )
     if r["status"] != "running":
