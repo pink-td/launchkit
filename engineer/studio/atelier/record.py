@@ -53,6 +53,60 @@ def summary(r):
     )
 
 
+def capture_health(timing, times, signatures):
+    import bisect
+    duration=timing["end"]-timing["start"]
+    count=round(duration*30)
+    blocked=[]
+    if len(times)<2 or len(times)!=len(signatures) or count<1:
+        return dict(blocked=["missing source frames"])
+    if timing.get("dialogs"):
+        blocked.append("native dialog interrupted capture")
+    changed=[t for i,t in enumerate(times) if not i or signatures[i]!=signatures[i-1]]
+    intervals=[(a,b) for a,b in zip(changed,changed[1:]+[duration]) if b-a>=.5]
+    output=[signatures[max(0,bisect.bisect_right(times,i/30)-1)] for i in range(count)]
+    spans=[]
+    drags=[e for e in timing["events"] if e.get("input",{}).get("op")=="drag"]
+    gestures=timing.get("gestures",[])
+    if len(drags)!=len(gestures):
+        blocked.append("missing drag timing")
+    for g in gestures:
+        a,b=g["start"],g["end"]
+        if not 0<=a<b<=duration:
+            blocked.append("invalid gesture clock")
+            continue
+        moving=[t for t in changed if a<t<b]
+        pts=[a,*moving,b]
+        gap=max(y-x for x,y in zip(pts,pts[1:]))
+        spans.append(dict(start=a,end=b,changes=len(moving),maxGap=round(gap,6)))
+        displayed=output[max(0,round(a*30)):round(b*30)]
+        spans[-1]["displayedStates"]=len(set(displayed))
+        if len(moving)<3 or gap>.100001 or len(set(displayed))<3:
+            blocked.append("missing drag feedback at %.3f"%a)
+    return dict(blocked=blocked,holds=intervals,gestures=spans,encodedFrames=count,
+                repeatedSource=len(times)-len(changed),
+                repeatedOutput=sum(a==b for a,b in zip(output,output[1:])))
+
+
+def inspect_source(folder,timing):
+    import hashlib, io
+    from PIL import Image
+    signatures=[]
+    with (folder/"video.bin").open("rb") as stream:
+        for _,size in timing["frames"]:
+            frame=stream.read(size)
+            if not frame or len(frame)!=size:
+                raise ValueError("incomplete capture frame")
+            # Freeze detection must ignore metadata changes in otherwise identical JPEGs.
+            with Image.open(io.BytesIO(frame)) as image:
+                image.draft("RGB",(192,108))
+                pixels=image.convert("RGB").resize((192,108)).tobytes()
+            signatures.append(hashlib.sha256(pixels).digest())
+        if stream.read(1):
+            raise ValueError("source index mismatch")
+    return capture_health(timing,[t for t,_ in timing["frames"]],signatures)
+
+
 def encode(f):
     import bisect
 
@@ -79,6 +133,10 @@ def encode(f):
         timing["frames"] = frames = [x[:2] for x in items]
         save(f / "time.json", timing)
         times = [x[0] for x in frames]
+    health=inspect_source(f,timing)
+    save(f/"capture-health.json",health)
+    if health["blocked"]:
+        raise ValueError("retake required: "+str(health["blocked"])[:300])
     enc = sp.Popen(
         [
             FF,
@@ -127,6 +185,7 @@ def encode(f):
         f / "measure.json",
         dict(
             native_frames=len(frames),
+            health=health,
             output_fps=30,
             seconds=end,
             max_pts_gap=max(gaps),

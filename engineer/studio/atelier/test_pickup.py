@@ -23,6 +23,7 @@ class Pickup(IsolatedAsyncioTestCase):
         save(f / "evidence.json", [self.state]*3)
         for name in ("video.bin","time.json","operation.mp4"):
             (f / name).write_bytes(b"fixture")
+        save(f/"time.json",dict(events=[]))
         self.take = dict(folder=f.name, mode="component", sourceHash="src",
                          recipeHash=sha(f/"recipe.json"), viewHash=sha(f/"evidence.json"),
                          raw=sha(f/"video.bin"), events=sha(f/"time.json"),

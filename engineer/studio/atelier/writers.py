@@ -505,6 +505,15 @@ def pickup_recipe(root, take, mode, source):
     return data, views
 
 
+def recorded_motion_ok(folder, measure):
+    timing=load(folder / "time.json")
+    if timing.get("dialogs") or timing.get("fault"):
+        return False
+    drags=sum(row.get("input",{}).get("op")=="drag" for row in timing.get("events",[]))
+    health=measure.get("health",{})
+    return not health.get("blocked") and len(health.get("gestures",[]))==drags
+
+
 def has_feedback(observed, measure):
     return measure["native_frames"] >= 3 and any(
         e["op"] in ("type","fill","key","drag","click","button") and e.get("changed")
@@ -569,7 +578,8 @@ async def capture(t, goal):
                     cache = load(cam.f / "progress.json")
                     if cache.get("actions"):
                         save(cam.f / "recipe.json", cache)
-                if cache.get("actions") and (cam.f / "measure.json").exists():
+                if (cache.get("actions") and (cam.f / "measure.json").exists()
+                        and recorded_motion_ok(cam.f,load(cam.f/"measure.json"))):
                     data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 elif cache.get("actions"):
                     await asyncio.to_thread(cam.rebuild)
@@ -739,7 +749,7 @@ def valid_media(f, d):
             ("time.json", d["events"]),
             ("operation.mp4", d["measure"]["digest"]),
         ]
-    )
+    ) and recorded_motion_ok(f, d["measure"])
 
 
 async def collect(repo):

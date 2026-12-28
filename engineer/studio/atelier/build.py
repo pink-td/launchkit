@@ -179,6 +179,8 @@ def boot_worker(memory):
             .replace(
                 "        if x.get('id')==seq:",
                 """        if x.get('method')=='Page.javascriptDialogOpening':
+            if globals().get('rec'):
+                rec.setdefault('dialogs',[]).append(dict(time=instant()-rec['start'],kind=x.get('params',{}).get('type')))
             events.append('dismissed native dialog: '+str(x.get('params',{}).get('type')))
             web.send(json.dumps(dict(id=1000000+seq,method='Page.handleJavaScriptDialog',params=dict(accept=False))))
         if x.get('id')==seq:""",

@@ -1,0 +1,39 @@
+from unittest import TestCase
+from record import capture_health
+
+
+class CaptureHealth(TestCase):
+    def test_freeze_dialog_and_missing_intermediate(self):
+        data = dict(events=[dict(time=1,input=dict(op="drag"))],
+                    gestures=[dict(start=1,end=1.32)],start=0,end=3)
+        stamps=[0,.98,1.02,1.08,1.15,1.21,1.28,1.33,1.5]
+        def check(t,frames):
+            return capture_health(data,t,frames)
+        healthy=check(stamps,list(range(len(stamps))))
+        self.assertFalse(healthy["blocked"])
+        self.assertTrue(healthy["holds"])
+        self.assertTrue(check(stamps,[0]*len(stamps))["blocked"])
+        self.assertTrue(check([0,1.01,1.31,2],[0,1,2,3])["blocked"])
+        self.assertTrue(check([],[])["blocked"])
+        data["dialogs"]=[dict(time=1.2,kind="confirm")]
+        self.assertTrue(check(stamps,list(range(len(stamps))))["blocked"])
+
+    def test_long_pause_not_a_failed_drag(self):
+        data=dict(events=[dict(time=1,input=dict(op="wait"))],start=0,end=6)
+        m=capture_health(data,[0,1,5],[1,1,1])
+        self.assertFalse(m["blocked"])
+        self.assertEqual(m["encodedFrames"],180)
+        self.assertEqual(m["repeatedSource"],2)
+        self.assertGreater(m["repeatedOutput"],170)
+
+    def test_cache_cannot_bypass_retake(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from record import save
+        from writers import recorded_motion_ok
+        with TemporaryDirectory() as tmp:
+            f=Path(tmp)
+            save(f/"time.json",dict(events=[dict(input=dict(op="drag"))]))
+            self.assertFalse(recorded_motion_ok(f,{}))
+            save(f/"time.json",dict(events=[],dialogs=[dict(kind="confirm")]))
+            self.assertFalse(recorded_motion_ok(f,{}))
