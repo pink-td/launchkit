@@ -31,3 +31,11 @@ class Delivery(TestCase):
                 else:
                     with self.subTest(name=name), self.assertRaises(ValueError):
                         check_delivery(target,master,30)
+
+    def test_clock_keeps_frame_numbers_and_pts(self):
+        from audit import frame_clock
+        rows = ["frame:0 pts:0 pts_time:0","frame:1 pts:3000 pts_time:0.0333333"]
+        self.assertTrue(frame_clock("\n".join(rows),2))
+        for second in ("","frame:0 pts:3000 pts_time:0.0333333",
+                       "frame:1 pts:3200 pts_time:0.0355556"):
+            self.assertFalse(frame_clock(rows[0]+"\n"+second,2))

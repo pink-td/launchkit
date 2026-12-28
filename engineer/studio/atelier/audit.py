@@ -3,6 +3,14 @@
 from projector import *
 import numpy as np
 import re
+from tempfile import TemporaryDirectory
+
+
+def frame_clock(report, count):
+    entries = re.findall(r"^frame:(\d+)\s+pts:\s*-?\d+\s+pts_time:\s*([-+0-9.eE]+)\s*$",
+                         report, flags=re.MULTILINE)
+    return count > 0 and len(entries)==count and all(
+        int(index)==i and abs(float(t)-i/30)<.001 for i,(index,t) in enumerate(entries))
 
 
 def read_metrics(path):
@@ -11,11 +19,12 @@ def read_metrics(path):
         "-nostdin",
         "-hide_banner", "-nostats", "-xerror",
         "-i",
-        str(path),
+        str(Path(path).resolve()),
         "-fps_mode",
         "passthrough",
         "-vf",
-        "scale=96:54,format=gray,showinfo=checksum=0",
+        "scale=96:54,format=gray,metadata=mode=add:key=lkclock:value=1,"
+        "metadata=mode=print:key=lkclock:file=clock.txt",
         "-an",
         "-f",
         "rawvideo",
@@ -28,7 +37,10 @@ def read_metrics(path):
         "null",
         "-",
     ]
-    raw = sp.run(cmd, capture_output=True, check=True)
+    # Keep decoder timestamps separate from concurrent audio and muxer diagnostics.
+    with TemporaryDirectory() as tmp:
+        raw = sp.run(cmd, cwd=tmp, capture_output=True, check=True)
+        report = (Path(tmp)/"clock.txt").read_text("ascii")
     frames = np.frombuffer(raw.stdout, np.uint8).reshape(-1, 54, 96)
     text = raw.stderr.decode(errors="replace")
     meter = json.loads(text[text.rfind("{") : text.rfind("}") + 1])
@@ -43,13 +55,11 @@ def read_metrics(path):
     info = text.partition("Stream mapping:")[0]
     video = next((line for line in info.splitlines() if "Video:" in line),"")
     sound = next((line for line in info.splitlines() if "Audio:" in line),"")
-    timestamps = [float(v) for v in re.findall(r"showinfo[^\n]*?pts_time:\s*([-+0-9.eE]+)",text)]
     return dict(
         frames=len(frames),
         black=np.flatnonzero(frames.max(axis=(1,2))<=8).tolist(),
         stereo="48000 Hz, stereo" in sound,
-        clock=(len(timestamps)==len(frames) and
-               all(abs(t-i/30)<.001 for i,t in enumerate(timestamps))),
+        clock=frame_clock(report,len(frames)),
         lufs=meter["input_i"],
         truePeak=meter["input_tp"],
         range=meter["input_lra"],
