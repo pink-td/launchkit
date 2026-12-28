@@ -37,6 +37,12 @@ def at(plan, i):
 
 
 def setup(v, f, plan, js):
+    if plan.get("actorTracks"):
+        from plates import embed_assets
+
+        plan = dict(
+            plan, textures=embed_assets(plan, f / plan["layerFolder"] / "layers")
+        )
     doc = f / "program.html"
     body = (
         "const plan="

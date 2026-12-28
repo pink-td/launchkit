@@ -1,20 +1,27 @@
+import costs, working_set
+
 """Revisioned assignments. A conversation can propose work, only artifact delivery closes it."""
 
 from hub import *
-from explorer import Expedition
+from explorer import Expedition, select_run
 from build import HERE
 import traceback
 
 
 class Crew(Team):
+    ask = working_set.work
+
     def __init__(self, repo):
         self.repo = safe(repo)
         self.src = pinned(repo)
         super().__init__("https://github.com/" + repo, area(repo), self.src)
+        self.files = working_set.readable(self.z.infolist())
         self.ledger = Ledger(self.path)
+        costs.initialise(self.ledger.db)
         self.brief = os.environ.get("LK_BRIEF", "")[:1500]
         self.ledger.put("repository", load(self.src.parent / "info.json"))
         self.ledger.put("request", self.brief)
+        self.ledger.put("contextPolicy", dict(version=1))
         self.scene_db = self.ledger.db
         with self.scene_db as db:
             db.execute("update jobs set until=0 where state='running'")
@@ -32,15 +39,7 @@ class Crew(Team):
             raise asyncio.CancelledError
         if self.billing_blocked:
             raise RuntimeError("DeepSeek HTTP 402")
-        try:
-            return await super().llm(who, messages, tools, cap)
-        except RuntimeError as e:
-            if str(e) == "DeepSeek HTTP 402":
-                self.billing_blocked = True
-                self.notify(
-                    "DeepSeek 返回 HTTP 402。已暂停请求，请核对账户余额后继续。"
-                )
-            raise
+        return await costs.invoke(self, who, messages, tools, cap, settings())
 
     def notify(self, msg):
         print(msg, flush=True)
@@ -111,6 +110,8 @@ class Crew(Team):
                 job = l.claim(who, ttl=2500, task_id=task)
                 if not job:
                     raise RuntimeError("no lease " + key)
+            prev = l.head(key)
+            token = costs.task_scope.set(key)
             self.notify(who + " · " + key)
             try:
                 result = await fn(goal)
@@ -124,11 +125,27 @@ class Crew(Team):
                     and (self.snapshot(key) or {}).get("folder")
                 ):
                     raise ValueError("pickup failed, keeping previous take")
+                if key == "take" and prev and result.get("raw") and goal:
+                    from sequence import geometry
+
+                    before = self.snapshot("assets") or {}
+                    after = await asyncio.to_thread(
+                        geometry, self.path / result["folder"]
+                    )
+                    if lost_actions(before, after):
+                        self.note(
+                            "builder",
+                            "director",
+                            "supplement",
+                            dict(
+                                take=result,
+                                reason="补拍无法独立覆盖原有主线，保留为附加素材",
+                            ),
+                        )
+                        raise ValueError("pickup cannot replace master")
                 if deps != [l.head(n) for n in needs]:
                     raise ValueError("stale inputs " + key)
-                rev = l.put(key, result, needs)
-                l.deliver(job, rev)
-                l.review(task, src, True, "artifact verified " + rev)
+                l.commit_task(job, key, result, needs, deps, prev)
                 return result
             except BaseException as e:
                 with l.db:
@@ -136,8 +153,10 @@ class Crew(Team):
                         "update jobs set state='blocked' where id=? and lease=?",
                         (task, job["lease"]),
                     )
-                    if str(e) == "DeepSeek HTTP 402" or isinstance(
-                        e, asyncio.CancelledError
+                    if (
+                        isinstance(e, costs.Halt)
+                        or str(e) == "DeepSeek HTTP 402"
+                        or isinstance(e, asyncio.CancelledError)
                     ):
                         l.db.execute(
                             "update jobs set attempt=max(0,attempt-1) where id=?",
@@ -145,6 +164,8 @@ class Crew(Team):
                         )
                     l.event("fault", who, src, dict(key=key, error=str(e)[:400]))
                 raise
+            finally:
+                costs.task_scope.reset(token)
 
         self.claims[key] = asyncio.create_task(perform())
         try:
@@ -284,19 +305,19 @@ def register_story(t):
         + "\n"
         + docs
         + "\n"
-        + J(names[:65])
+        + J(working_set.overview(t))
     )
 
     async def facts(goal):
         return await t.decide(
             "research",
-            "查真实实现。任务 "
+            "先提出可证伪判断，再查主入口、示例和测试。冲突时继续查，足够回答就结束。给出 coverage 已查与未查范围、counterevidence 反例、sourceIndex 对应关键路径及符号。任务 "
             + goal
             + "。输出 audience,promise,problems,journeys(数组，每项含使用前→用户目的→关键动作→可见结果及源码路径),limits,assets。理解用户为什么会试，勿列菜单。资料 "
             + info,
-            "audience promise problems journeys limits",
+            "audience promise problems journeys limits coverage counterevidence sourceIndex",
             src="runtime",
-            turns=6,
+            turns=12,
         )
 
     async def market(goal):
@@ -312,7 +333,7 @@ def register_story(t):
     async def scout(goal):
         return await t.decide(
             "builder",
-            "勘察可运行路径，工具查证。routes 按成功率排序，每项给执行入口、依赖、隔离环境启动方式和局限；proposal 给导演拍摄建议。A原组件或官方示例 B原前端+有状态模拟 C示意 D完整应用。"
+            "勘察可运行路径，工具查证。只做一次轻量勘察，输出不超过400字。routes 按成功率排序，每项给执行入口、依赖、隔离环境启动方式和局限；proposal 给导演拍摄建议。A原组件或官方示例 B原前端+有状态模拟 C示意 D完整应用。"
             + goal
             + info,
             "routes proposal",
@@ -322,7 +343,7 @@ def register_story(t):
     async def pitch(goal):
         return await t.decide(
             "director",
-            "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
+            "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。requests 只列关键镜头的实际拍摄要求，每项不超过90字，勿要求摄影搭建不存在的功能或修改产品源代码。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
             + goal
             + J([t.snapshot(k) for k in ["understanding", "position", "scout"]])
             + t.brief,
@@ -332,7 +353,7 @@ def register_story(t):
     async def design(goal):
         return await t.decide(
             "motion",
-            "给出 concept 创意构图与跨场景对象如何变化，capture 指示摄影需要的具体操作、状态、局部与替代拍法。"
+            "给出 concept 创意构图与跨场景对象如何变化。capture 只写给摄影实际需要的关键动作、状态、局部与替代拍法，最多400字。"
             + goal
             + J(t.snapshot("story")),
             "concept capture",
@@ -347,7 +368,9 @@ def register_story(t):
             "options",
         )
 
-    t.register("understanding", "research", ["repository", "request"], facts)
+    t.register(
+        "understanding", "research", ["repository", "request", "contextPolicy"], facts
+    )
     t.register("position", "marketing", ["understanding"], market)
     t.register("scout", "builder", ["repository", "request"], scout)
     t.register("story", "director", ["scout", "position"], pitch)
@@ -357,34 +380,46 @@ def register_story(t):
 
 async def capture(t, goal):
     async with t.capture_lock:
-        desc = (
-            J([t.snapshot(k) for k in ["scout", "story", "design"]])
-            + " 补充要求 "
-            + goal
+        story = t.snapshot("story")
+        spec = dict(
+            requests=story["requests"],
+            layers=t.snapshot("design")["capture"],
+            routes=t.snapshot("scout")["routes"],
+            source=t.snapshot("understanding").get("sourceIndex", {}),
         )
+        desc = J(spec) + " 补充要求 " + goal
         records = []
         options = (
             await t.decide(
                 "builder",
-                "按场景覆盖能力、依赖成本、真实性选择拍摄路线并排序，order 从 D运行原应用或自带示例，B运行原前端+模拟服务，A独立挂载原始模块中选择。写明reason。"
+                "拍摄工单只做所需任务。order 是仅含字母 A(示例或真实模块)、B(真实前端和有状态模拟)、D(真实应用)的优先顺序数组。给 reason。"
                 + desc,
                 "order reason",
             )
-            if not any(t.path.glob("raw-*/recipe.json"))
-            else {}
+            if not t.snapshot("take")
+            else {"order": [t.snapshot("take").get("route", {}).get("path")]}
         )
         modes = {"D": "exploration", "B": "stateful", "A": "component"}
         order = [
             k for k in options.get("order", []) if isinstance(k, str) and k in modes
         ]
-        for mode in dict.fromkeys(modes[k] for k in order + ["D", "A", "B"]):
+        t.note(
+            "director", "builder", "brief", dict(spec=spec, extra=goal, options=options)
+        )
+        pending = list(dict.fromkeys(modes[k] for k in order + ["A", "D"]))
+        attempted = set()
+        while pending:
+            mode = pending.pop(0)
+            if mode in attempted:
+                continue
+            attempted.add(mode)
             if mode == "stateful":
                 try:
                     from location_unit import stateful
 
                     return await stateful(t, desc + J(records)[-850:])
                 except Exception as ex:
-                    if str(ex) == "DeepSeek HTTP 402":
+                    if isinstance(ex, costs.Halt) or str(ex) == "DeepSeek HTTP 402":
                         raise
                     records.append(str(ex)[:350])
                     t.note(
@@ -396,19 +431,34 @@ async def capture(t, goal):
             cam.stage = mode
             try:
                 cache = load(cam.f / "recipe.json")
-                if cache.get("actions") and not (cam.f / "measure.json").exists():
+                if not cache:
+                    cache = load(cam.f / "progress.json")
+                    if cache.get("actions"):
+                        save(cam.f / "recipe.json", cache)
+                if cache.get("actions") and (cam.f / "measure.json").exists():
+                    data = dict(recorded=True, conclusion=cache["conclusion"])
+                elif cache.get("actions"):
                     await asyncio.to_thread(cam.rebuild)
                     data = dict(recorded=True, conclusion=cache["conclusion"])
                 else:
                     data = await cam.run(
-                        "你有最多22轮。真实拍摄要求："
+                        "只完成本单，优先提交一组连续动作，达到目标立即结束。未满足则返回具体缺口与替代。真实拍摄要求："
                         + desc
                         + "\n在同一个页面完成多个有意义的连续动作，每次有可见反馈后进行下一步。不要刷新丢失进度。页面没有控件时查源码坐标。不要录空页面。先找到真实入口，不要把安装文档当演示。"
                         + J(records)[-800:]
                     )
                 if data["recorded"]:
                     m = load(cam.f / "measure.json")
-                    if m["native_frames"] >= 3:
+                    from sequence import geometry
+
+                    rr = await asyncio.to_thread(geometry, cam.f)
+                    changes = [
+                        e
+                        for e in rr["events"]
+                        if e["op"] in ("type", "fill", "key", "drag", "click", "button")
+                        and e.get("changed")
+                    ]
+                    if changes and m["native_frames"] >= 3:
                         result = dict(
                             folder=name,
                             mode=mode,
@@ -432,12 +482,35 @@ async def capture(t, goal):
                         )
                         return result
                 records.append(data)
+                if data["actions"]:
+                    report = (
+                        "未能证明目标变化。" + str(data.get("conclusion", ""))[:350]
+                    )
+                    t.note(
+                        "builder",
+                        "director",
+                        "alternative",
+                        dict(mode=mode, reason=report),
+                    )
+                    decision = await t.decide(
+                        "director",
+                        "实拍失败，请决定缩减或更换目标。next 为 A/B/D 中一个尚未试过的可行路线或 stop，task 写具体替代或理由。"
+                        + report
+                        + J(story["brief"])[:780],
+                        "next task",
+                        src="builder",
+                    )
+                    if decision["next"] == "stop":
+                        break
+                    if decision["next"] in modes:
+                        pending.insert(0, modes[decision["next"]])
+                    desc += " 改拍要求 " + str(decision["task"])[:500]
             except Exception as exc:
-                if str(exc) == "DeepSeek HTTP 402":
+                if isinstance(exc, costs.Halt) or str(exc) == "DeepSeek HTTP 402":
                     raise
                 records.append(str(exc)[:450])
                 traceback.print_exc()
-        return dict(unavailable=records)
+        return dict(unavailable=records or ["no verified take"])
 
 
 def register_capture(t):
@@ -449,6 +522,69 @@ def register_capture(t):
         lambda g: capture(t, g),
         lambda d: valid_take(t, d) if "folder" in d else bool(d.get("unavailable")),
     )
+
+
+def lost_actions(before, after):
+    def units(data):
+        return {
+            str(e.get("transitionKey", e["id"]))
+            for e in data.get("events", [])
+            if e["op"] not in ("open", "wait", "reload") and e.get("changed")
+        }
+
+    return len(units(after)) < len(units(before))
+
+
+def restore_master(t):
+    """If interrupted during replacement, restore the last stronger accepted take and its compatible descendants."""
+    db = t.scene_db
+    original = t.snapshot("take") or {}
+    if not original.get("folder") or not t.snapshot("assets") or t.snapshot("cut"):
+        return
+    stamp = db.execute(
+        "select ts from versions where hash=?", (t.ledger.head("take"),)
+    ).fetchone()[0]
+    rows = db.execute(
+        "select scope,hash,parents,content from versions where ts<? order by ts desc",
+        (stamp,),
+    ).fetchall()
+    prior = {}
+    for row in rows:
+        prior.setdefault(row[0], row)
+    if not all(k in prior for k in ("take", "assets", "cut")):
+        return
+    take = json.loads(prior["take"][3])
+    if not take.get("folder") or not valid_take(t, take):
+        return
+    if json.loads(prior["assets"][2]).get("take") != prior["take"][1]:
+        return
+    if not lost_actions(json.loads(prior["assets"][3]), t.snapshot("assets")):
+        return
+    with db:
+        db.execute("begin immediate")
+        if original != t.snapshot("take"):
+            raise ValueError("take changed")
+        restored = set()
+        for k, h, parents, content in reversed(list(prior.values())):
+            links = json.loads(parents)
+            if k != "take" and (
+                not restored.intersection(links)
+                or k
+                in {"candidate", "reviewFile", "critique", "assembly", "visualRead"}
+            ):
+                continue
+            if not all(t.ledger.head(p) == v for p, v in links.items()):
+                continue
+            if t.ledger._publish(k, json.loads(content), links, None) != h:
+                raise ValueError("mismatched revision")
+            restored.add(k)
+        if restored:
+            t.ledger.event(
+                "supplement",
+                "builder",
+                "director",
+                dict(take=original, restored=sorted(restored)),
+            )
 
 
 def valid_take(t, d):

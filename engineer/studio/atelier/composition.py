@@ -11,7 +11,13 @@ def change_bands(source, events):
     rd = Reader(source)
     try:
         for e in events:
-            if e.get("op") not in ("type", "key", "fill") or not e.get("changed"):
+            if e.get("op") not in (
+                "type",
+                "key",
+                "fill",
+                "click",
+                "button",
+            ) or not e.get("changed"):
                 continue
 
             def pixel(stamp):
@@ -22,19 +28,33 @@ def change_bands(source, events):
             after = pixel(e["until"])
             mask = abs(before - after) > 15
             rows = np.flatnonzero(mask.sum(1) > 1)
-            if len(rows) < 4 or np.max(np.diff(rows)) < 95:
+            if len(rows) < 4:
+                continue
+            # Expand changed pixels to include adjacent labels on simple, uniform surfaces.
+            bg = np.median(after[:, :5])
+            ink = (abs(after - bg) > 34) | (abs(before - bg) > 34)
+            visible = np.flatnonzero(ink.sum(1) > 2)
+            if len(visible) and len(visible) < 0.62 * len(after):
+                groups = np.split(visible, np.flatnonzero(np.diff(visible) > 42) + 1)
+                for group in groups:
+                    if np.any((rows >= group[0] - 14) & (rows <= group[-1] + 14)):
+                        rows = np.union1d(rows, group)
+            if len(rows) < 4 or np.max(np.diff(rows)) < 63:
                 continue
             cut = int(np.argmax(np.diff(rows))) + 1
             upper, lower = rows[:cut], rows[cut:]
             active = np.flatnonzero((mask.sum(0) > 0))
-            x0 = max(0, active.min() * 2 - 48)
+            active_ink = np.flatnonzero(ink[rows].sum(0) > 1)
+            if len(active_ink) and active_ink[-1] - active_ink[0] < 470:
+                active = np.union1d(active, active_ink)
+            x0 = max(0, active.min() * 2 - 39)
             x1 = min(1536, max(active.max() * 2 + 60, x0 + 590))
             if x1 - x0 > 990:
                 continue
 
             def band(lines):
-                start = max(0, 2 * lines.min() - 88)
-                end = min(864, 2 * lines.max() + 58)
+                start = max(0, 2 * lines.min() - 26)
+                end = min(864, 2 * lines.max() + 32)
                 return [int(x0), int(start), int(x1 - x0), int(end - start)]
 
             out[e["id"]] = [band(upper), band(lower)]

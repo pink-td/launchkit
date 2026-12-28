@@ -214,6 +214,7 @@ def attach(t):
                 media=proof["measure"],
                 observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
                 mode=proof["mode"],
+                route=proof.get("route"),
             )
         return await t.decide(
             "review",
@@ -221,6 +222,47 @@ def attach(t):
             + J([proof, summary_events(t.snapshot("assets"))])[:19000],
             "usable reject limits pickup",
         )
+
+    async def layer_request(goal):
+        ids = editorial_ids(t.snapshot("assets"), t.snapshot("inspection")["usable"])
+        if not ids:
+            return dict(targets=[])
+        return await t.decide(
+            "motion",
+            '给摄影发独立图层工单，选取真正有传播价值、要跨镜表现的对象，最多3项。每项必须绑定一个已操作的事件 id。target 为点击或输入对象，group 为包含它的容器，result 为页面的真实输出区。只按需提取。返回 {"targets":[{"event":整数,"kind":"target或group或result","purpose":"如何衔接镜头"}]}。'
+            + J(
+                [
+                    t.snapshot("design")["capture"],
+                    [e for e in summary_events(t.snapshot("assets")) if e["id"] in ids],
+                ]
+            ),
+            "targets",
+            src="builder",
+        )
+
+    async def layers(goal):
+        from plates import recover_layers
+
+        req = t.snapshot("layerRequest")["targets"]
+        if not req or not t.snapshot("take").get("folder"):
+            return {"objects": []}
+        try:
+            result = await asyncio.to_thread(
+                recover_layers, t, t.snapshot("take"), t.snapshot("assets"), req[:3]
+            )
+        except (ValueError, RuntimeError, OSError, KeyError, TypeError) as exc:
+            result = dict(objects=[], issues=[str(exc)[:230]])
+        t.note(
+            "builder",
+            "motion",
+            "plates",
+            dict(
+                request=req,
+                obtained=[x["id"] for x in result["objects"]],
+                issues=result.get("issues", []),
+            ),
+        )
+        return result
 
     async def edit(goal):
         a = t.snapshot("assets")
@@ -241,12 +283,24 @@ def attach(t):
 返回 {"brand":"准确品牌","idea":"核心一句话","art":"定制的视觉母题，色板，跨场景构图和字体","scenes":[{"seconds":秒数,"purpose":"场景信息","visual":"具体发生的对象变化、构图和视觉设计","use":[真实事件整数id],"words":"必要的中文文案，允许空","transition":"跨镜头连续变化","sound":"声音意图"}]}。use 数组严格按数字从小到大列入所选每个动作的id，全片不可重复，不是区间！只用有效实际动作，避开等待、刷新、导航、失败尝试。每个操作源约1.2秒。use 为空则自由图形创作，不能出现伪造软件界面。无有效操作则明确概念示意边界。\n"""
 
         def check(d):
+            selected = [i for scene in d["scenes"] for i in scene.get("use", [])]
+            if not all(type(i) == int and i in evidence["usable"] for i in selected):
+                raise ValueError("包含不可用动作，请重新分配镜头，不允许静默删减")
+            if len(set(selected)) != len(selected):
+                raise ValueError("重复使用事件，重排场景与时长，不能靠重复动作填充")
+            if a["events"] and not selected:
+                raise ValueError("已有可用实拍却没有采用；说明缺口或选择有效事件")
             d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
             compile_cut(d, a)
-            for row in d["scenes"]:
-                if row.get("use") and float(row["seconds"]) > len(row["use"]) * 3.6:
+            if a["events"]:
+                lead = next(i for i, r in enumerate(d["scenes"]) if r["use"])
+                if (
+                    lead > 1
+                    and sum(float(r["seconds"]) for r in d["scenes"][:lead])
+                    > sum(float(r["seconds"]) for r in d["scenes"]) * 0.25
+                ):
                     raise ValueError(
-                        "镜头把单次操作拉得过慢，应拆出有独立内容的场景表达"
+                        "连续图形说明过长，请从实际效果切入；无法拍摄的卖点不要强行演出"
                     )
             if not a["events"] and any(s.get("use") for s in d["scenes"]):
                 raise ValueError("C 概念示意所有use必须为空")
@@ -255,32 +309,51 @@ def attach(t):
                     if any(i not in evidence["usable"] for i in s["use"]):
                         raise ValueError("only use ids " + J(evidence["usable"]))
 
-        if len(evidence["usable"]) <= 3:
-            prompt += (
-                "实拍极少。请先构思独立于界面的品牌动效短片：可从用户痛点、产品解决思路、对象原理演绎、用途、用户收益中自主选择不同角度，"
-                "用原创具象动画形成连续新信息，不得用插画冒充真实软件。每个实拍ID全片只允许出现一次，每个ID最多3.6秒，不能重复展示。"
-                f"因此 use=[] 的原创动画必须总计至少 {max(0, 15 - len(evidence['usable']) * 3.6):.1f} 秒。"
-                "请自行加总各场秒数再交付。不得用重复画面、长时间品牌或空镜头凑时长。"
-            )
+        prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。若证据少，主动要求补拍或缩小承诺。"
+        context.append(t.snapshot("soundBrief"))
+        context.append(t.snapshot("plates"))
+        prompt += " 目标是直接让人看到产品的价值。真实素材足够时，开场尽快给出核心改变，不能先放多段无实拍的介绍。纯图形段不要描述没有画面证据的工具操作。能用独立图层时尽量以它作为节点衔接场景，明确其所在实拍事件在场内的节奏。无事件素材无法证实功能。"
+
         data = await t.decide(
             "director",
             prompt
-            + J(context)[:28000]
+            + J(context)
             + "\n严格保留原始离散编号，use 只可选 "
             + J(evidence["usable"])
             + "。"
             + goal
             + t.brief,
-            "brand idea art scenes",
+            "brand idea art scenes durationReason",
             src="review",
             valid=check,
         )
-        return compile_cut(data, a)
+        return compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
 
     t.register("assets", "builder", ["take"], media)
     t.ledger.put("evidencePolicy", dict(version=2))
     t.register("inspection", "review", ["assets", "take", "evidencePolicy"], verify)
-    t.register("cut", "director", ["inspection", "design", "position", "assets"], edit)
+    t.register(
+        "layerRequest", "motion", ["inspection", "design", "assets"], layer_request
+    )
+    t.ledger.put("platePolicy", dict(version=2))
+    t.register(
+        "plates", "builder", ["layerRequest", "take", "assets", "platePolicy"], layers
+    )
+    t.ledger.put("storyPolicy", dict(version=2))
+    t.register(
+        "cut",
+        "director",
+        [
+            "inspection",
+            "design",
+            "position",
+            "assets",
+            "soundBrief",
+            "plates",
+            "storyPolicy",
+        ],
+        edit,
+    )
 
 
 def editorial_ids(data, proposed):
@@ -312,12 +385,10 @@ def unique_actions(scenes, allowed):
         if wanted and not chosen:
             continue
         clip = dict(s, use=chosen)
-        if chosen:
-            clip["seconds"] = min(float(s["seconds"]), len(chosen) * 3.6)
         result.append(clip)
     if sum(float(s["seconds"]) for s in result) < 15:
         raise ValueError(
-            "重复或拒绝的动作已删，剩余不足15秒。用全屏图形演绎用户痛点和用途，use=[]。不要复述被删的结果。"
+            "有效内容不足发布规格，重新评估可验证的价值和关键变化，不能重复填充。"
         )
     return result
 

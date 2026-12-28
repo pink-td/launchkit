@@ -131,6 +131,15 @@ def action(i, cmd):
             )
         elif cmd == "resume" and a["state"] in ("cancelled", "incomplete"):
             (folder / "cancel").unlink(missing_ok=True)
+            ledger = Path(a["path"]) / "ledger.db"
+            if ledger.exists():
+                with closing(sqlite3.connect(ledger)) as journal, journal:
+                    if journal.execute(
+                        "select 1 from sqlite_master where name='spending_pause'"
+                    ).fetchone():
+                        journal.execute(
+                            "delete from spending_pause where reason='billing'"
+                        )
             d.execute("update projects set state='queued' where id=?", (i,))
             d.commit()
             start(i)
@@ -152,14 +161,17 @@ def cuts(i: str):
         or sha(f / "spot.mp4") != q["sha"]
     ):
         return []
-    review=load(f/"review-print/review.json")
-    selected="spot.mp4"
-    if (review and review.get("assembly")==q.get("approval",{}).get("assembly")
-        and (f/"review-print/review.mp4").is_file()
-        and sha(f/"review-print/review.mp4")==review["movie"]):
-        selected="review-print/review.mp4"
-        q["version"]=review["movie"]
-        q["disclosure"]="实拍审片稿 · 尚未通过发布验收"
+    review = load(f / "review-print/review.json")
+    selected = "spot.mp4"
+    if (
+        review
+        and review.get("assembly") == q.get("approval", {}).get("assembly")
+        and (f / "review-print/review.mp4").is_file()
+        and sha(f / "review-print/review.mp4") == review["movie"]
+    ):
+        selected = "review-print/review.mp4"
+        q["version"] = review["movie"]
+        q["disclosure"] = "实拍审片稿 · 尚未通过发布验收"
     return [
         dict(
             file=k,
@@ -209,7 +221,12 @@ def status(i):
         repo=p["repo"],
         state=p["state"],
         billing=billing,
-        message=e[-1]["message"] if e else "",
+        message=(
+            load(folder / "state.json").get("failure")
+            if p["state"] == "incomplete" and not billing
+            else None
+        )
+        or (e[-1]["message"] if e else ""),
         cuts=cuts(i) if p["state"] == "review" else [],
     )
 

@@ -77,6 +77,6 @@ async function snap(i,width,idx,data){
  out.width=width;out.height=width*9/16;C.scale(width/W,width/W);C.imageSmoothingQuality='high';
  marks=[];seen=false;glyphs=[];objects={};let t=i/30;
  let seed=(i+1)*193;Math.random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
- C.save();paint(t,plan.frames/30);C.restore();
+ C.save();paint(t,plan.frames/30);C.restore();if(plan.actorTracks?.length)await paintActors(i);
  return [out.toDataURL("image/jpeg",.956).split(",")[1],seen,marks,glyphs,objects]
 }

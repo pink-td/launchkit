@@ -20,6 +20,13 @@ def plan_for(t):
         for scene in p["scenes"]:
             for event in scene["events"]:
                 event["bands"] = t._bands.get(event["id"], [])
+    from plates import tracks
+
+    p["actorTracks"] = tracks(
+        p, t.snapshot("plates") or {}, t.snapshot("artDirection") or {}
+    )
+    if p["actorTracks"]:
+        p["layerFolder"] = take["folder"]
     tag = t.snapshot("soundLock")["choose"]
     a = t.snapshot("mix" + tag)
     revisions = (t.snapshot("typeMap") or {}).get("copy", {})

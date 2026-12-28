@@ -1,4 +1,5 @@
 def dispatch(x):
+    if x["op"]=="separate":return separate_ui(x)
     if x['op']=='cinema':
         if not web:start()
         cdp('Page.navigate',url='file:///tmp/shot.html')

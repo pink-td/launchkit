@@ -167,7 +167,9 @@ def boot_worker(memory):
         p = m.BASE / "vm/guest.py"
         p.parent.mkdir()
         extra = (
-            (HERE / "reel.py").read_text("utf8")
+            (HERE / "plates_guest.py").read_text("utf8")
+            + "\n"
+            + (HERE / "reel.py").read_text("utf8")
             + "\n"
             + (HERE / "guest_ext.py").read_text("utf8")
         )

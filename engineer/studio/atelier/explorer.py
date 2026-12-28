@@ -5,6 +5,58 @@ from brain import TOOLS
 from contextlib import ExitStack
 
 
+def normalize_action(a):
+    a = dict(a)
+    if a.get("op") == "key":
+        raw = str(a.get("text") or a.get("key") or "").strip()
+        if not raw:
+            raise ValueError("missing key")
+        keys = raw.split("+")
+        mask = int(a.get("modifiers", 0))
+        mods = {"ctrl": 2, "control": 2, "alt": 1, "shift": 8, "meta": 4}
+        while len(keys) > 1 and keys[0].lower() in mods:
+            mask |= mods[keys.pop(0).lower()]
+        key = "+".join(keys)
+        names = {
+            k.lower(): k
+            for k in "Enter Tab Escape Delete Backspace Home End ArrowRight ArrowLeft ArrowDown ArrowUp".split()
+        }
+        a.update(
+            text=names.get(key.lower(), key.lower() if len(key) == 1 else key),
+            modifiers=mask,
+        )
+        a.pop("key", None)
+    return a
+
+
+def select_run(actions):
+    # A repeated navigation to the identical test entry is a new rehearsal.
+    if not actions:
+        return []
+    runs = []
+    for x in actions:
+        if x.get("op") == "open" and (
+            not runs or runs[0][0].get("url") == x.get("url")
+        ):
+            runs.append([])
+        if runs:
+            runs[-1].append(normalize_action(x))
+
+    def points(run):
+        return (
+            len(
+                {
+                    (x.get("op"), x.get("x"), x.get("y"), x.get("text"))
+                    for x in run
+                    if x["op"] in ("click", "drag", "button", "key", "type", "fill")
+                }
+            ),
+            -len(run),
+        )
+
+    return max(reversed(runs), key=points, default=[])
+
+
 class Expedition:
     def __init__(self, t, archive, stage="exploration"):
         self.t = t
@@ -16,6 +68,7 @@ class Expedition:
         self.f.mkdir(exist_ok=True)
         self.lock = asyncio.Lock()
         self.stage = stage
+        self.last_state = None
 
     def execute(self, name, a):
         if name == "shell":
@@ -42,7 +95,7 @@ class Expedition:
             actions = json.loads(actions)
         if not self.steps and not any(s.get("op") == "open" for s in actions):
             return "请先在浏览器打开本地应用地址"
-        for act in actions:
+        for act in map(normalize_action, actions):
             if act.get("op") not in (
                 "open",
                 "wait",
@@ -59,7 +112,32 @@ class Expedition:
                 raise ValueError("input type")
             s = op(self.v, "step", actions=[act])
             self.steps.append(s["actions"][0])
-        return summary(op(self.v, "step", actions=[]))
+            save(
+                self.f / "progress.json",
+                dict(
+                    commands=self.shells,
+                    actions=select_run(self.steps),
+                    conclusion="未完成排练，仅用于重演验证",
+                ),
+            )
+        frame = op(self.v, "step", actions=[])
+        current = frame["state"]
+        previous = self.last_state
+        self.last_state = current
+        if not actions or not previous or current["url"] != previous["url"]:
+            return summary(frame)
+        delta = {
+            k: current.get(k)
+            for k in ("commands", "text", "controls", "error")
+            if current.get(k) != previous.get(k)
+        }
+        delta["added"] = [n for n in current["nodes"] if n not in previous["nodes"]][
+            :18
+        ]
+        delta["removed"] = [n for n in previous["nodes"] if n not in current["nodes"]][
+            :8
+        ]
+        return "当前视图变化，空步骤重新观察，变化不等于业务成功。" + J(delta)
 
     async def invoke(self, op, a):
         async with self.lock:
@@ -68,7 +146,7 @@ class Expedition:
             except Exception as exc:
                 result = repr(exc)[:280]
             self.t.emit("builder", op, "observation", str(result)[:2300])
-            return str(result)[:4400]
+            return str(result)
 
     def rebuild(self):
         """Replay the saved guest commands in a fresh VM, never on the host."""
@@ -123,20 +201,37 @@ class Expedition:
             try:
                 if self.stage == "component":
                     goal = (
-                        "【重点】上轮整库依赖构建未提供可靠的交互证据。切换到真实组件挂载或仓库自带示例。不要安装整个项目，不要重复等待。你只有18次调用。前3次定位独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
+                        "【重点】上轮整库依赖构建未提供可靠的交互证据。切换到真实组件挂载或仓库自带示例。不要安装整个项目，不要重复等待。先定位所需独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
                         + goal
                     )
                 result = await t.ask(
                     "builder",
                     """用隔离虚拟机运行原软件或仓库附带的真实示例，并在 Chromium 完成一个有意义的输入→反馈→结果。shell 仅在隔离机 /work，绝对禁止改产品代码、伪造UI/结果、访问外网或实际账号。可写最小加载器引用仓库已有库。只有本地回环和受控依赖代理。优先仓库已有构建文件、示例和原生启动脚本，长服务使用background=true。browser 仅执行 open 本地地址、click、fill、drag、key、scroll 等真实操作。末尾简明说明证实了什么和没能证明什么。没有成功必须明确失败。"""
                     + goal
-                    + "\n环境已自动录制动作，完成后用自然语言只总结本次实际操作和限制，禁止重复前面规划JSON。最多18个浏览器动作，遇到原生对话框自动取消，不要反复点击或长时间等待。",
+                    + "\n环境已自动录制动作，完成后用自然语言只总结本次实际操作和限制，禁止重复前面规划JSON。尽量把连续动作合成一次 browser steps。遇到原生对话框自动取消，不要反复点击或长时间等待。",
                     "director",
-                    turns=18 if self.stage == "component" else 22,
+                    turns=16,
                 )
                 save(
                     self.f / "recipe.json",
-                    dict(commands=self.shells, actions=self.steps, conclusion=result),
+                    dict(
+                        commands=self.shells,
+                        actions=select_run(self.steps),
+                        conclusion=result,
+                    ),
+                )
+                await asyncio.to_thread(self.playback, v)
+            except ValueError as exc:
+                if not self.steps or (self.f / "recipe.json").exists():
+                    raise
+                result = "部分排练待核验 " + str(exc)[:100]
+                save(
+                    self.f / "recipe.json",
+                    dict(
+                        commands=self.shells,
+                        actions=select_run(self.steps),
+                        conclusion=result,
+                    ),
                 )
                 await asyncio.to_thread(self.playback, v)
             finally:

@@ -192,41 +192,66 @@ class Ledger:
         d = self.db
         with d:
             d.execute("begin immediate")
-            if expected is not None and self.head(k) != expected:
-                raise ValueError("conflict")
-            links = {p: self.head(p) for p in parents}
-            if not all(links.values()) or k in links:
-                raise ValueError("missing or recursive input")
-            h = digest([k, v, links])
-            if self.head(k) == h:
-                return h
-            d.execute(
-                "insert or ignore into versions values(?,?,?,?,?)",
-                (h, k, J(v), J(links), time.time()),
+            return self._publish(k, v, parents, expected)
+
+    def commit_task(self, job, key, value, parents, deps, expected):
+        with self.db:
+            self.db.execute("begin immediate")
+            if deps != [self.head(n) for n in parents]:
+                raise ValueError("stale inputs " + key)
+            rev = self._publish(key, value, parents, expected)
+            changed = self.db.execute(
+                "update jobs set state='accepted', answer=? where id=? and lease=? and state='running' and until>=?",
+                (rev, job["id"], job["lease"], time.time()),
             )
-            invalid = {k}
-            current = d.execute(
-                "select h.scope,v.parents from heads h join versions v on h.hash=v.hash where state='current'"
-            ).fetchall()
-            while True:
-                stale = {
-                    a for a, b in current if set(json.loads(b)) & invalid
-                } - invalid
-                if not stale:
-                    break
-                invalid.update(stale)
-            if set(links) & invalid:
-                raise ValueError("cycle")
-            for a in invalid - {k}:
-                d.execute("update heads set state='stale' where scope=?", (a,))
-            d.execute("insert or replace into heads values(?,?,'current')", (k, h))
+            if changed.rowcount != 1:
+                raise ValueError("expired lease")
             self.event(
-                "revision",
-                "runtime",
-                "director",
-                dict(scope=k, hash=h, invalidated=sorted(invalid - {k})),
+                "produced", job["dst"], job["src"], dict(id=job["id"], result=rev)
             )
+            self.event(
+                "accepted",
+                job["src"],
+                "director",
+                dict(id=job["id"], reason="verified " + rev),
+            )
+            return rev
+
+    def _publish(self, k, v, parents, expected):
+        d = self.db
+        if expected is not None and self.head(k) != expected:
+            raise ValueError("conflict")
+        links = {p: self.head(p) for p in parents}
+        if not all(links.values()) or k in links:
+            raise ValueError("missing or recursive input")
+        h = digest([k, v, links])
+        if self.head(k) == h:
             return h
+        d.execute(
+            "insert or ignore into versions values(?,?,?,?,?)",
+            (h, k, J(v), J(links), time.time()),
+        )
+        invalid = {k}
+        current = d.execute(
+            "select h.scope,v.parents from heads h join versions v on h.hash=v.hash where state='current'"
+        ).fetchall()
+        while True:
+            stale = {a for a, b in current if set(json.loads(b)) & invalid} - invalid
+            if not stale:
+                break
+            invalid.update(stale)
+        if set(links) & invalid:
+            raise ValueError("cycle")
+        for a in invalid - {k}:
+            d.execute("update heads set state='stale' where scope=?", (a,))
+        d.execute("insert or replace into heads values(?,?,'current')", (k, h))
+        self.event(
+            "revision",
+            "runtime",
+            "director",
+            dict(scope=k, hash=h, invalidated=sorted(invalid - {k})),
+        )
+        return h
 
     def reserve(self, w, limit=290):
         with self.db:

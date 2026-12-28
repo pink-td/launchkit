@@ -84,7 +84,7 @@ async def revise(t, order, author="review"):
         )
         return t.ledger.head(label) != previous
     except (RuntimeError, ValueError) as ex:
-        if str(ex) == "DeepSeek HTTP 402":
+        if isinstance(ex, costs.Halt) or str(ex) == "DeepSeek HTTP 402":
             raise
         t.note(target, author, "blocked", dict(error=str(ex)[:400]))
         if not t.ledger.head(label):
@@ -102,6 +102,10 @@ async def approve(t, goal):
         "summary releaseBlockers",
         src="review",
     )
+    if not isinstance(data.get("releaseBlockers"), list):
+        raise ValueError("invalid release blockers")
+    if s["returnTo"] != "none":
+        data["releaseBlockers"].append(dict(scene=s["scene"], unresolved=s["task"]))
     return dict(
         decision=data,
         assembly=t.ledger.head("assembly"),
@@ -109,6 +113,30 @@ async def approve(t, goal):
         cut=t.ledger.head("cut"),
         humanApproved=False,
     )
+
+
+def revision_stop(db, target):
+    # Only automatic review counts against these limits. Restarts must not reset them.
+    scopes = {
+        "director": "cut",
+        "research": "understanding",
+        "marketing": "position",
+        "builder": "take",
+    }
+    label = scopes.get(target)
+    if (
+        label
+        and db.execute(
+            "select 1 from jobs where src='review' and goal like ?", (label + " %",)
+        ).fetchone()
+    ):
+        return "已有同类大范围返工，需确认新增证据后再开工"
+    done = db.execute(
+        "select count(*) from heads where scope like 'repair.%' and state='current'"
+    ).fetchone()[0]
+    if done >= 3:
+        return "本项目自动返工已达三次"
+    return ""
 
 
 async def review_cut(t):
@@ -122,7 +150,8 @@ async def review_cut(t):
     async def verify_copy(goal):
         return await evidence_titles(t, plan_for(t))
 
-    t.register("sourceCopy", "marketing", ["take", "cut"], verify_copy)
+    t.ledger.put("copyPolicy", sha(HERE / "screening.py"))
+    t.register("sourceCopy", "marketing", ["take", "cut", "copyPolicy"], verify_copy)
     t.register(
         "critique",
         "review",
@@ -154,14 +183,34 @@ async def review_cut(t):
             await animatic(t)
             await t.execute("visualRead", "director")
         order = await t.execute("critique", "director")
-        delegated = t.scene_db.execute(
-            "select count(*) from jobs where src='review' and goal like 'take %'"
-        ).fetchone()[0]
+        if order["returnTo"] == "builder":
+            i = order["scene"]
+            rep = t.snapshot("assembly")["scenes"][i]
+            if rep["used"] and not rep["missing"] and rep["offscreenPointer"]:
+                t.note(
+                    "director",
+                    "motion",
+                    "reframe",
+                    dict(scene=i, problem=order["task"]),
+                )
+                order = dict(
+                    order,
+                    returnTo="motion",
+                    task="先修正取景与指针，保留原片。" + order["task"],
+                )
+        stop = revision_stop(t.scene_db, order["returnTo"])
+        if stop and order["returnTo"] != "none":
+            t.note("review", "director", "deferred", dict(reason=stop, order=order))
+            break
         problem = (order["returnTo"], order["scene"])
         if (
-            attempt >= 3
+            (
+                order["returnTo"] == "builder"
+                and bool(t.snapshot("take").get("folder"))
+                and not t.snapshot("inspection").get("pickup")
+            )
+            or attempt >= 3
             or problem in seen_issues
-            or (order["returnTo"] == "builder" and delegated)
             or not await revise(t, order)
         ):
             break
@@ -170,10 +219,19 @@ async def review_cut(t):
     await t.execute("candidate", "review")
 
 
-def output(t):
+def output(t, diagnostic=False):
     p = plan_for(t)
     f = t.path
-    active = t.snapshot("candidate")
+    if diagnostic:
+        active = dict(
+            assembly=t.ledger.head("assembly"),
+            score=t.ledger.head("soundLock"),
+            cut=t.ledger.head("cut"),
+            humanApproved=False,
+            decision=dict(releaseBlockers=["技术审片，未通过创意审核"]),
+        )
+    else:
+        active = t.snapshot("candidate")
     a = t.snapshot("assembly")
     take = t.snapshot("take")
     if (
@@ -216,6 +274,13 @@ def output(t):
                         p["frames"],
                         p["typeMap"],
                         sha(HERE / "typeset.js"),
+                        sha(HERE / "handover.js"),
+                        sha(HERE / "composition.py"),
+                        [
+                            tr
+                            for tr in p.get("actorTracks", [])
+                            if tr["end"] >= s["start"] and tr["start"] < s["end"]
+                        ],
                     ]
                 )
                 t.notify("合成镜头 " + str(s["id"] + 1) + " / " + str(len(p["scenes"])))
@@ -235,7 +300,8 @@ def output(t):
     record = check_frames(p, evidence)
     if any(s["missing"] for s in record):
         raise ValueError("missing capture in final")
-    name = "cut-" + t.ledger.head("candidate")[:16] + ".mp4"
+    version = active["assembly"] if diagnostic else t.ledger.head("candidate")
+    name = ("diagnostic-" if diagnostic else "cut-") + version[:16] + ".mp4"
     mux(f, files, wav, f / name, p["frames"] / 30)
     metrics = read_metrics(f / name)
     if not (
@@ -253,10 +319,18 @@ def output(t):
         if recorded
         else dict(path="C", boundary="源码概念示意，无实拍证明")
     )
+    last_review = t.snapshot("critique")
+    if diagnostic and not last_review:
+        row = t.scene_db.execute(
+            "select content from versions where scope='critique' order by ts desc limit 1"
+        ).fetchone()
+        if row:
+            last_review = dict(previousVersion=True, **json.loads(row[0]))
     result = dict(
         repo=t.repo,
         verified=True,
-        version=t.ledger.head("candidate"),
+        version=version,
+        diagnostic=diagnostic,
         sha=sha(f / name),
         media=metrics,
         route=route,
@@ -271,7 +345,7 @@ def output(t):
         full=name,
         profile=profile(f / name),
         shots=record,
-        critique=t.snapshot("critique"),
+        critique=last_review,
         visualRead=t.snapshot("visualRead"),
         approval=active,
         parts=parts,
@@ -282,7 +356,7 @@ def output(t):
     if active["decision"].get("releaseBlockers"):
         result["disclosure"] = "存在审片异议 · " + result["disclosure"]
     save(
-        f / "manifest.json",
+        f / ("diagnostic.json" if diagnostic else "manifest.json"),
         dict(
             plan=p,
             technical=result,
@@ -292,6 +366,8 @@ def output(t):
             sourceCode=t.snapshot("repository"),
         ),
     )
+    if diagnostic:
+        return result
     shutil.copyfile(f / name, f / "spot.pending")
     (f / "spot.pending").replace(f / "spot.mp4")
     save(f / "audit.json", result)
@@ -302,6 +378,7 @@ async def produce(repo):
     t = Crew(repo)
     try:
         register(t)
+        restore_master(t)
         await review_cut(t)
         prior = load(t.path / "audit.json")
         if (
@@ -334,6 +411,8 @@ async def worker(repo):
     except Exception as exc:
         if str(exc) == "DeepSeek HTTP 402":
             failure = "billing"
+        elif isinstance(exc, costs.Halt):
+            failure = str(exc)
         traceback.print_exc()
     finally:
         save(ROOT / "state.json", dict(state=state, failure=failure))

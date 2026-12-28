@@ -12,6 +12,16 @@ def context_for(t):
     p = plan_for(t)
     return dict(
         brand=p["brand"],
+        availableObjects=[
+            dict(
+                id=o["id"],
+                label=o["meta"]["label"],
+                event=o["event"],
+                purpose=o["purpose"],
+            )
+            for o in (t.snapshot("plates") or {}).get("objects", [])
+        ],
+        sceneEnds=[s["events"][-1]["id"] if s["events"] else None for s in p["scenes"]],
         value=p["idea"],
         bpm=p["bpm"],
         story=[
@@ -29,7 +39,9 @@ def context_for(t):
 
 def package(programs):
     helper = (
-        (HERE / "motionkit.js").read_text("utf8")
+        (HERE / "handover.js").read_text("utf8")
+        + "\n"
+        + (HERE / "motionkit.js").read_text("utf8")
         + "\n"
         + (HERE / "typeset.js").read_text("utf8")
     )
@@ -50,20 +62,29 @@ def register(t):
     register_picture(t)
     t.ledger.put(
         "motionPolicy",
-        dict(version=3, prompt=digest(GUIDE), engine=sha(HERE / "motionkit.js")),
+        dict(
+            version=3,
+            prompt=digest(GUIDE),
+            engine=sha(HERE / "motionkit.js"),
+            actorAPI=1,
+        ),
     )
 
     async def direction(goal):
         return await t.decide(
             "motion",
             "你是发布片美术总监。重新设计整片，参考动效广告的对象接力、快速揭示、超大运动文字、曲面流光与多层前后景，避免单一卡片和标题。palette 给出强对比品牌配色，motif 说明主角怎样从首到尾改变，shots 数组逐场给出创意及出入场动作，真实片段用大幅推进、等比特写和重组让主体可读，创意图形不允许冒充UI，禁止空镜头。请精简。"
+            + ' 在 availableObjects 中挑选能衔接关键场景的真实对象，返回 carry 数组。每项 {"id":"匹配的对象id","x":画幅中目标中心X像素0到1920,"y":中心Y像素0到1080,"scale":1到2.2}。优先在sceneEnds衔接镜头，也可以选择场内动作特写。没有合适素材用空数组。'
             + J(context_for(t))
             + goal,
-            "palette motif shots",
+            "palette motif shots carry",
         )
 
     t.register(
-        "artDirection", "motion", ["cut", "soundLock", "motionPolicy"], direction
+        "artDirection",
+        "motion",
+        ["cut", "soundLock", "motionPolicy", "plates"],
+        direction,
     )
 
 
@@ -93,11 +114,20 @@ def shots(t):
                 scene=ctx["story"][i],
                 last=i == len(p["scenes"]) - 1,
             )
+            dataFor["priorEnd"] = ctx["story"][i - 1]["link"] if i else None
+            dataFor["nextBeat"] = (
+                ctx["story"][i + 1]["action"] if i + 1 < len(ctx["story"]) else None
+            )
+            dataFor["movingObjects"] = [
+                q
+                for q in p["actorTracks"]
+                if q["end"] >= s["start"] and q["start"] < s["end"]
+            ]
             actions = J(s["events"])[:2000]
             instruction = "此场是全屏创意图形，禁止展现软件面板、控件、窗口、卡片及假UI。图形与动态字演绎用途，不能用标题说明。"
             if s["events"]:
                 instruction = (
-                    """实拍段：只负责创作动态环境与真实UI镜头位置。绝对不要在实拍上绘制任何内容，禁止自己画任何控件、指示框、连线、放大镜、图标和文字，字形由独立字体轨合成。先画背景，构图要有色彩、韵律、穿越感和冲击力，避免重复的单一渐变。背景画完后在全程最后一步调用 D.take(x,y,w,h,zoom,rotation,r) 这是唯一实拍API且必须调用。x,y是输出画面(1920x1080)的左上角，w,h是目标大小（正数）。把目标框设计为占据主视野的大幅主体，源画面已自动聚焦到实操区域，无需自行计算源坐标。zoom(1到1.6)是额外推近，rotation为弧度，r为圆角。每一场创作独立的大幅场内摄像机轨迹，推拉和焦点要有节奏、稳住反馈，UI在画面内清晰。永远不要覆盖 UI。实拍随场景时间自动更新，6秒以上的场景请设计多段落、大幅度动态转场和特写。"""
+                    """实拍段：只负责创作动态环境与真实UI镜头位置。绝对不要在实拍上绘制任何内容，禁止自己画任何控件、指示框、连线、放大镜、图标和文字，字形由独立字体轨合成。先画背景，构图要有色彩、韵律、穿越感和冲击力，避免重复的单一渐变。背景画完后在全程最后一步调用 D.take(x,y,w,h,zoom,rotation,r,focus) 。可选focus=[源中心X,源中心Y,可见源宽]使用1536x864绝对坐标自主运镜，或不传以跟随真实反馈。允许铺满出血。只调用一次。x,y是输出画面(1920x1080)的左上角，w,h是目标大小（正数）。把目标框设计为占据主视野的大幅主体，源画面已自动聚焦到实操区域，无需自行计算源坐标。zoom(1到1.6)是额外推近，rotation为弧度，r为圆角。每一场创作独立的大幅场内摄像机轨迹，推拉和焦点要有节奏、稳住反馈，UI在画面内清晰。永远不要覆盖 UI。实拍随场景时间自动更新，6秒以上的场景请设计多段落、大幅度动态转场和特写。"""
                     + "动作"
                     + actions
                 )
@@ -159,7 +189,19 @@ def shots(t):
         validate_preview(media)
         return dict(**media, program="painting-" + key + ".js", codeHash=digest(script))
 
-    t.ledger.put("compositor", sha(HERE / "typeset.js"))
+    t.ledger.put(
+        "compositor",
+        [
+            sha(HERE / name)
+            for name in (
+                "typeset.js",
+                "plates.py",
+                "handover.js",
+                "choreography.py",
+                "composition.py",
+            )
+        ],
+    )
     t.register(
         "assembly",
         "director",

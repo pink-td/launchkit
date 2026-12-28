@@ -52,6 +52,22 @@ async def tour(t, v, brief):
     raise ValueError("incomplete rehearsal " + report)
 
 
+def state_proof(rows):
+    from proof import changes
+
+    try:
+        hits = changes(dict(requests=rows))
+    except (KeyError, ValueError, IndexError, TypeError):
+        hits = []
+    return dict(
+        readWriteRead=bool(hits),
+        fields=sorted({h["field"] for h in hits}),
+        limits="只证明模拟服务的记录读写读，取消、刷新和界面仍需独立核实"
+        if hits
+        else "仅界面交互，未核实写入及读回",
+    )
+
+
 def film_b(t, name, recipe):
     f = t.path / name
     f.mkdir(exist_ok=True)
@@ -72,7 +88,8 @@ def film_b(t, name, recipe):
     if not rows or not any(200 <= int(r["status"]) < 300 for r in rows):
         raise ValueError("no service response")
     save(f / "recipe.json", recipe)
-    save(f / "evidence.json", dict(views=views, traffic=rows))
+    checks = state_proof(rows)
+    save(f / "evidence.json", dict(views=views, requests=rows, checks=checks))
     encode(f)
     return dict(
         folder=name,
@@ -83,6 +100,7 @@ def film_b(t, name, recipe):
         notes=recipe["conclusion"],
         route=dict(
             path="B",
+            proof=checks,
             boundary="原始前端与本地模拟服务，不能证明生产后端行为、权限、性能或持久化",
         ),
     )
@@ -91,6 +109,7 @@ def film_b(t, name, recipe):
 async def stateful(crew, brief):
     await asyncio.to_thread(prepare, crew.repo)
     t = Project(crew.repo)
+    t.llm = crew.llm
     try:
 
         async def model_service():
