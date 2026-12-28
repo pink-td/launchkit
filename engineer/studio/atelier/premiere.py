@@ -4,6 +4,7 @@ from choreography import *
 from picture import Blank
 from screening import watch, evidence_titles
 from integrity import approved_media, archive_print
+from repair_guard import attempt as attempt_repair
 import shutil
 
 
@@ -221,7 +222,6 @@ async def review_cut(t):
         ["assembly", "critique", "soundLock", "cut"],
         lambda goal: approve(t, goal),
     )
-    seen_issues = set()
     for attempt in range(4):
         await t.execute("visualRead", "director")
         correction = await t.execute("sourceCopy", "review")
@@ -265,23 +265,13 @@ async def review_cut(t):
             )
         order = revised
         stop = revision_stop(t.scene_db, order["returnTo"])
-        if stop and order["returnTo"] != "none":
-            t.note("review", "director", "deferred", dict(reason=stop, order=order))
+        if (order["returnTo"] == "builder" and t.snapshot("take").get("folder")
+                and proved is not False and not t.snapshot("inspection").get("pickup")):
+            stop = "现有源片未证明需要补拍，保留异议"
+        if attempt >= 3:
+            stop = stop or "已达到本轮返工上限"
+        if not await attempt_repair(t, order, scene, revise, stop):
             break
-        problem = (order["returnTo"], order["scene"])
-        if (
-            (
-                order["returnTo"] == "builder"
-                and bool(t.snapshot("take").get("folder"))
-                and proved is not False
-                and not t.snapshot("inspection").get("pickup")
-            )
-            or attempt >= 3
-            or problem in seen_issues
-            or not await revise(t, order)
-        ):
-            break
-        seen_issues.add(problem)
         await animatic(t)
     await t.execute("candidate", "review")
 
