@@ -35,9 +35,9 @@ def separate_ui(x):
     js("""(()=>{window.__paused=document.getAnimations().filter(a=>a.playState==='running');window.__paused.forEach(a=>a.pause());return true})()""")
     try:
         before=png()
-        js("""(()=>{const s=document.createElement('style');s.textContent='[data-lk-take],[data-lk-take] * {visibility:hidden!important}';window.__mask=s;document.head.appendChild(s);window.__subject.setAttribute('data-lk-take','');return true})()""")
+        js("""(()=>{const s=document.createElement('style');s.textContent='*{transition-property:none!important} [data-lk-take],[data-lk-take] * {visibility:hidden!important}';window.__mask=s;document.head.appendChild(s);window.__subject.setAttribute('data-lk-take','');return true})()""")
         plate=png()
-        js("""(()=>{window.__mask.textContent='* {visibility:hidden!important} [data-lk-take], [data-lk-take] * {visibility:visible!important} html,body {background:transparent!important}';return true})()""")
+        js("""(()=>{window.__mask.textContent='* {transition-property:none!important;visibility:hidden!important} ::-webkit-scrollbar{visibility:hidden!important;opacity:0!important} [data-lk-take], [data-lk-take] * {visibility:visible!important} html,body {background:transparent!important}';return true})()""")
         cdp('Emulation.setDefaultBackgroundColorOverride',color=dict(r=0,g=0,b=0,a=0))
         subject=png()
     finally:

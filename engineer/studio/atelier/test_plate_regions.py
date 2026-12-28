@@ -32,3 +32,41 @@ class Reconstruction(TestCase):
             damaged.putpixel(point,(210,77,53,255))
             with self.assertRaisesRegex(ValueError, "local reconstruction"):
                 assess(damaged, self.plate, self.obj, self.box)
+
+
+class Alignment(TestCase):
+    def test_clock_layout_state_and_pixels(self):
+        from plates import align, save
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root/"layers"/"anchor"
+            folder.mkdir(parents=True)
+            ref = folder/"before.png"
+            image = Image.new("RGB",(384,216),"white")
+            image.paste("navy",(10,40,80,65))
+            image.save(ref)
+            original = ref.read_bytes()
+            image.paste("red",(10,40,80,65))
+            image.save(root/"other.png")
+            other = (root/"other.png").read_bytes()
+            (root/"video.bin").write_bytes(original+other)
+            save(root/"time.json",dict(frames=[[1,len(original)],[2,len(other)]]))
+            row = dict(url="/items",text="ready",inputs=["active"],nodes=[["button","OK",45,52,70,25]])
+            event = dict(id=1, at=.9, until=1.6, nodes=row["nodes"])
+            obj = dict(id="anchor", source=sha(ref),
+                       meta=dict(box=[10,40,80,65],viewport=[384,216]))
+            self.assertEqual(align(root,event,row,row,obj)["frame"],0)
+            with self.assertRaisesRegex(ValueError,"recorded point"):
+                anchor = folder.rename(folder.parent/"anchor-1-0")
+                try:
+                    align(root,dict(event,x=200,y=50),row,row,dict(obj,id=anchor.name))
+                finally:
+                    anchor.rename(folder)
+            for change in (dict(url="/other"),dict(inputs=["pending"]),dict(text="waiting"),
+                           dict(nodes=[["button","OK",48,52,70,25]])):
+                with self.assertRaisesRegex(ValueError,"layout"):
+                    align(root,event,row,dict(row,**change),obj)
+            with self.assertRaisesRegex(ValueError,"clock|anchor"):
+                align(root,dict(event,at=1.2),row,row,obj)
+            with self.assertRaisesRegex(ValueError,"pixel drift"):
+                align(root,dict(event,until=2),row,row,obj)

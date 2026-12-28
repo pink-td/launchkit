@@ -1,8 +1,8 @@
 """Extract separately on a fresh replay. Admit only plates with reversible composition."""
 
-from record import vm, op, pull, load, save, sha
+from record import vm, op, pull, load, save, sha, deploy, traffic
 from PIL import Image, ImageStat, ImageChops
-import math
+import math, hashlib
 
 
 def region_errors(diff, alpha, out=None):
@@ -76,7 +76,7 @@ def assess(before, base, subject, box, out=None):
     return rect, restored, diff, round(err, 4)
 
 
-def extract(v, root, point, slot, key, change=None):
+def extract(v, root, point, slot, key, change=None, check_anchor=None):
     meta = op(v, "separate", point=point, slot=slot, change=change or [])
     if not meta.get("box"):
         return
@@ -87,8 +87,22 @@ def extract(v, root, point, slot, key, change=None):
         pull(v, k + ".bin", out / (k + ".png"), 12 * 1024**2)
         with Image.open(out / (k + ".png")) as img:
             images.append(img.convert("RGBA"))
+    if check_anchor:
+        check_anchor(dict(id=key,meta=meta,source=sha(out/"before.png")))
     scale = [a / b for a, b in zip(images[0].size, meta["viewport"])]
     box = [round(x * scale[i % 2]) for i, x in enumerate(meta["box"])]
+    # Native scrollbars may survive CSS masking. Only discard pixels outside
+    # the DOM box plus the existing shadow allowance, never invent alpha.
+    w, h = images[2].size
+    l, t, r, b = box
+    limit = (max(0,l-24),max(0,t-24),min(w,r+24),min(h,b+24))
+    isolated = Image.new("RGBA", (w,h))
+    isolated.paste(images[2].crop(limit), limit)
+    rect = isolated.getchannel("A").getbbox()
+    if not rect or any(a==v and a!=border for a,v,border in zip(rect,limit,(0,0,w,h))):
+        raise ValueError("uncertain silhouette at crop boundary")
+    images[2] = isolated
+    isolated.save(out/"subject.png")
     rect, _, _, err = assess(*images, box, out)
     images[2].crop(rect).save(out / "object.png")
     return dict(
@@ -136,13 +150,70 @@ def layer_options(requests, result, take, events, usable):
     return choices
 
 
+def align(folder, event, recorded, replay, obj):
+    """Compare at the recorded event clock, never pick a lookalike from another event."""
+    from projector import Reader
+    from io import BytesIO
+    import numpy as np
+    from hub import digest
+    if not recorded.get("nodes") or event.get("nodes") != recorded["nodes"]:
+        raise ValueError("capture layout mismatch")
+    state = {k: recorded.get(k) for k in ("url","text","nodes","inputs")}
+    if state != {k: replay.get(k) for k in state}:
+        raise ValueError("replay state or layout mismatch")
+    reader = Reader(folder)
+    try:
+        j = reader.index(event["until"])
+        stamp = reader.times[j]
+        # CDP emits no new frame while the screen is unchanged.
+        if not event["at"] <= stamp <= event["until"]:
+            raise ValueError("no source frame at anchor")
+        frame = reader.data(j)
+    finally:
+        reader.file.close()
+    before = folder/"layers"/obj["id"]/"before.png"
+    if sha(before) != obj["source"]:
+        raise ValueError("changed replay reference")
+    def raster(image):
+        return np.asarray(image.convert("RGB").resize((384,216), Image.Resampling.BILINEAR),
+                          dtype="int16")
+    with Image.open(BytesIO(frame)) as src, Image.open(before) as ref:
+        delta = abs(raster(src)-raster(ref)).max(axis=2)
+    meta = obj["meta"]
+    if obj["id"].endswith(("-0","-1")) and "x" in event:
+        x,y = event.get("x2",event["x"]), event.get("y2",event["y"])
+        left,top,right,bottom = meta["box"]
+        if not (left <= x <= right and top <= y <= bottom):
+            raise ValueError("replay target misses recorded point")
+    l,t,r,b = [round(v*n/meta["viewport"][i%2])
+               for i,(v,n) in enumerate(zip(meta["box"],(384,216,384,216)))]
+    region = delta[t:b,l:r]
+    if not region.size:
+        raise ValueError("empty replay target")
+    stats = dict(event=event["id"], time=stamp, frame=j, until=event["until"],
+                 state=digest(state), sourceFrame=hashlib.sha256(frame).hexdigest(),
+                 replay=obj["source"], box=meta["box"], target=float(region.mean()), scene=float(delta.mean()),
+                 worstTile=float(delta.reshape(27,8,48,8).mean(axis=(1,3)).max()))
+    if stats["target"]>7 or stats["scene"]>3 or stats["worstTile"]>24:
+        raise ValueError("source pixel drift frame %d target %.2f scene %.2f tile %.2f" %
+                         (j, stats["target"],stats["scene"],stats["worstTile"]))
+    return stats
+
+
 def recover_layers(t, take, assets, requested):
     from explorer import Expedition
 
     folder = t.path / take["folder"]
     recipe = load(folder / "recipe.json")
-    if not recipe.get("commands") or not requested:
+    simulated = take["mode"] == "stateful"
+    if not requested or (not simulated and not recipe.get("commands")):
         return dict(objects=[], reason="no reusable setup")
+    evidence = load(folder / "evidence.json")
+    views = evidence["views"][1:] if simulated else evidence
+    if simulated:
+        from state_replay import environment
+        if recipe.get("environment") != environment(t.path):
+            return dict(objects=[], reason="changed environment")
     cam = Expedition(t, t.src, take["folder"])
     cam.stage = take["mode"]
     actions = recipe["actions"]
@@ -161,13 +232,17 @@ def recover_layers(t, take, assets, requested):
         return dict(objects=[], reason="no target")
     objects = []
     errors = []
+    anchors = {}
     with vm(1500) as v:
         cam.v = v
-        v.serve()
-        if v.load(t.src)["status"] != 0:
-            raise ValueError("no snapshot")
+        if simulated:
+            deploy(v,t.path)
+        else:
+            v.serve()
+            if v.load(t.src)["status"] != 0:
+                raise ValueError("no snapshot")
         op(v, "init")
-        for cmd in recipe["commands"]:
+        for cmd in recipe.get("commands",[]):
             cam.execute("shell", cmd)
         point = []
         for i, a in enumerate(actions):
@@ -177,7 +252,7 @@ def recover_layers(t, take, assets, requested):
             if a["op"] in ("type", "key"):
                 point = []
             for (eid, slot), purpose in todo.items():
-                if eid != i - 1:
+                if eid != i - (0 if simulated else 1):
                     continue
                 e = assets["events"][eid]
                 if e.get("view") and row["text"][:430] != e["view"]:
@@ -193,16 +268,25 @@ def recover_layers(t, take, assets, requested):
                     continue
                 key = f"anchor-{eid}-{slot}"
                 try:
-                    info = extract(v, out, point, slot, key, e.get("changed"))
+                    def check_anchor(ref):
+                        anchors[key] = align(folder, e, views[i], row, ref)
+                    info = extract(v, out, point, slot, key, e.get("changed"),check_anchor)
                     if info:
-                        objects.append(dict(info, event=eid, purpose=purpose))
+                        objects.append(dict(info, event=eid, purpose=purpose, alignment=anchors[key]))
                     else:
                         errors.append([eid, "no target"])
                 except (ValueError, KeyError, OSError) as ex:
                     errors.append([eid, str(ex)[:110]])
-            if i > max(event for event, slot in todo):
+            if not simulated and i > max(event for event, slot in todo):
                 break
-    result = dict(objects=objects, issues=errors, source=take["raw"])
+        if simulated:
+            from state_replay import assertions
+            from location_unit import state_proof
+            if not recipe.get("assertions") or assertions(state_proof(traffic(v))) != recipe["assertions"]:
+                objects.clear()
+                anchors.clear()
+                errors.append(["service", "replay readback mismatch"])
+    result = dict(objects=objects, issues=errors, source=take["raw"], anchors=anchors)
     save(folder / "layers.json", result)
     return result
 
