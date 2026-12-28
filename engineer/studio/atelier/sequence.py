@@ -206,7 +206,7 @@ def attach(t):
             return dict(
                 usable=[],
                 reject=[],
-                limits="仅可依据原始仓库事实制作概念示意，不得模拟或声称真实操作。",
+                limits="仅可依据原始仓库事实制作概念示意，不得模拟或声称真实操作。" + str(proof.get("limit",""))[:480],
                 pickup="",
             )
         if proof.get("folder"):
@@ -218,6 +218,7 @@ def attach(t):
                 mode=proof["mode"],
                 route=proof.get("route"),
                 inputs=verified_mount(t,proof,a),
+                revisions=[r["decision"] for r in proof.get("alternatives",[])],
             )
         return await t.decide(
             "review",

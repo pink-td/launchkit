@@ -505,6 +505,12 @@ def pickup_recipe(root, take, mode, source):
     return data, views
 
 
+def has_feedback(observed, measure):
+    return measure["native_frames"] >= 3 and any(
+        e["op"] in ("type","fill","key","drag","click","button") and e.get("changed")
+        for e in observed["events"])
+
+
 async def capture(t, goal):
     async with t.capture_lock:
         source = await asyncio.to_thread(sha, t.src)
@@ -534,30 +540,30 @@ async def capture(t, goal):
         t.note(
             "director", "builder", "brief", dict(spec=spec, extra=goal, options=options)
         )
-        pending = list(dict.fromkeys(modes[k] for k in order + ["A", "D"]))
-        attempted = set()
-        while pending:
-            mode = pending.pop(0)
-            if mode in attempted:
-                continue
-            attempted.add(mode)
-            if mode == "stateful":
-                try:
-                    from location_unit import stateful
-
-                    return await stateful(t, desc + J(records)[-850:])
-                except Exception as ex:
-                    if isinstance(ex, costs.Halt) or str(ex) == "DeepSeek HTTP 402":
-                        raise
-                    records.append(str(ex)[:350])
-                    t.note(
-                        "builder", "director", "alternative", dict(reason=str(ex)[:300])
-                    )
-                    continue
-            name = "raw-" + digest([source, desc, mode, t.ledger.head("take") if goal else None])[:10]
-            cam = Expedition(t, t.src, name)
-            cam.stage = mode
+        options = {
+            "A":dict(cost="最小模块、示例挂载和一次隔离重演",scope="仅证明选定模块或示例行为"),
+            "B":dict(cost="前端构建、模拟服务和干净重演",scope="仅证明原前端配模拟数据，不证明真实后端"),
+            "D":dict(cost="应用依赖、启动和独立实录",scope="仅证明可启动并实际操作的原应用路径"),
+        }
+        history = []
+        route = order[0] if order else "A"
+        while route in options:
+            mode = modes[route]
+            options.pop(route)
             try:
+                if mode == "stateful":
+                    from location_unit import stateful
+                    result = await stateful(t, desc + J(records)[-850:])
+                    if not result.get("folder") or not valid_take(t, result):
+                        raise ValueError("模拟服务未产生可核验的原前端录像")
+                    from sequence import geometry
+                    observed = await asyncio.to_thread(geometry, t.path / result["folder"])
+                    if not has_feedback(observed, result["measure"]):
+                        raise ValueError("模拟服务有响应，但无可核验的页面交互反馈")
+                    return dict(result, alternatives=history)
+                name = "raw-" + digest([source, desc, mode, t.ledger.head("take") if goal else None])[:10]
+                cam = Expedition(t, t.src, name)
+                cam.stage = mode
                 cache = load(cam.f / "recipe.json")
                 if not cache and not goal:
                     cache = load(cam.f / "progress.json")
@@ -583,13 +589,7 @@ async def capture(t, goal):
                     from sequence import geometry
 
                     rr = await asyncio.to_thread(geometry, cam.f)
-                    changes = [
-                        e
-                        for e in rr["events"]
-                        if e["op"] in ("type", "fill", "key", "drag", "click", "button")
-                        and e.get("changed")
-                    ]
-                    if changes and m["native_frames"] >= 3:
+                    if has_feedback(rr, m):
                         result = dict(
                             folder=name,
                             sourceHash=source,
@@ -615,37 +615,41 @@ async def capture(t, goal):
                             )[:3400],
                             "path boundary",
                         )
-                        return result
-                records.append(data)
-                if not data["recorded"] or data["actions"]:
-                    report = (
-                        "未能证明目标变化。" + str(data.get("conclusion", ""))[:350]
-                    )
-                    t.note(
-                        "builder",
-                        "director",
-                        "alternative",
-                        dict(mode=mode, reason=report),
-                    )
-                    decision = await t.decide(
-                        "director",
-                        "实拍失败，请决定缩减或更换目标。next 为 A/B/D 中一个尚未试过的可行路线或 stop，task 写具体替代或理由。"
-                        + report
-                        + J(story["brief"])[:780],
-                        "next task",
-                        src="builder",
-                    )
-                    if decision["next"] == "stop":
-                        break
-                    if decision["next"] in modes:
-                        pending.insert(0, modes[decision["next"]])
-                    desc += " 改拍要求 " + str(decision["task"])[:500]
+                        return dict(result, alternatives=history)
+                gap = "缺少可见交互反馈或有效源帧。" + str(data.get("conclusion",""))[:350]
             except Exception as exc:
                 if isinstance(exc, costs.Halt) or str(exc) == "DeepSeek HTTP 402":
                     raise
-                records.append(str(exc)[:450])
-                traceback.print_exc()
-        return dict(unavailable=records or ["no verified take"])
+                gap = type(exc).__name__ + ": " + str(exc)[:330]
+            from repair_guard import allowance
+            offer = dict(failed=route, gap=gap, options=options.copy(),
+                         requested=J(spec["requests"])[:640],
+                         remaining=allowance(t.scene_db), fallback="仅作有源码依据的概念预览")
+            records.append(dict(route=route, gap=gap))
+            t.note("builder","director","alternative",offer)
+
+            def validate(d):
+                if d["next"] not in (*options, "stop") or not isinstance(d["task"],str) or not d["task"].strip():
+                    raise ValueError("必须选择未尝试的路线或 stop，并说明替代任务或缺口")
+
+            if options:
+                decision = await t.decide(
+                    "director",
+                    "实拍尚未证明工单目标。依据剩余额度、依赖代价和可证明范围决定。"
+                    "next 只能选 options 的键或 stop，task 给出收窄后的具体任务，停止时列材料缺口。"
+                    + J(offer) + J(story["brief"])[:700] + goal[:400],
+                    "next task", src="builder", valid=validate)
+                validate(decision)
+            else:
+                decision = dict(next="stop", task="全部路线已尝试，需补充可运行入口、依赖或有效交互材料")
+            history.append(dict(offer, decision=decision))
+            t.note("director" if options else "runtime","builder","captureDecision",
+                   dict(failed=route,decision=decision))
+            route = decision["next"]
+            if route == "stop":
+                break
+            desc = "导演改拍要求 " + decision["task"][:500] + "\n原工单 " + desc
+        return dict(unavailable=records, alternatives=history, limit=history[-1]["decision"]["task"])
 
 
 def register_capture(t):
