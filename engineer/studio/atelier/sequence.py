@@ -248,6 +248,9 @@ def attach(t):
                 mode=proof["mode"],
                 route=proof.get("route"),
                 inputs=verified_mount(t,proof,a),
+                launch=[x.get("command","")[:500] for x in a.get("commands",[])[:5]],
+                sources=(t.snapshot("understanding") or {}).get("sourceIndex", [])[:8]
+                    if isinstance((t.snapshot("understanding") or {}).get("sourceIndex"),list) else [],
                 revisions=[r["decision"] for r in proof.get("alternatives",[])],
             )
         return await t.decide(
@@ -255,8 +258,9 @@ def attach(t):
             "独立核对拍摄记录。列出 usable 确实展示有效结果的事件数字ID数组，reject 无效或试错事件，limits 禁止宣传的内容，pickup 仅需原流程的结果行特写时填“追加结果特写”，缺少关键实拍则给出可行补拍工单，否则空字符串。不要根据鼠标按下推断成功，比较前后状态和变化区域 changed。"
             + " control 是按记录坐标和当帧控件边界核对的目标。inputs 存在时仅替换示例的依赖引用。"
               "相同操作若没有新效果必须拒绝。可见变化需要与控件语义相符。"
+            + " routeCheck 返回 {path,entry}，entry 为经核实的仓库入口文件路径。根据真实启动命令与页面判断，原组件或官方示例 A，模拟后端 B，包装示意或不明 C，仅完整原应用且无替换可填 D。"
             + J([proof, summary_events(t.snapshot("assets"))])[:19000],
-            "usable reject limits pickup",
+            "usable reject limits pickup routeCheck",
         )
 
     async def layer_request(goal):

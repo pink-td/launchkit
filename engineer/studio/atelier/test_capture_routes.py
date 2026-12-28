@@ -90,6 +90,7 @@ class Routes(IsolatedAsyncioTestCase):
                 "writers.valid_take",return_value=True),patch(
                 "sequence.geometry",return_value=dict(events=[dict(op="click",changed=[40,3,190,35])])):
             result=await capture(self.t,"")
+        self.assertEqual(result["requestedRoute"],"D")
         self.assertEqual(result["route"]["boundary"],"simulated")
         self.assertEqual(result["alternatives"][0]["decision"]["task"],"show edit")
         run.assert_awaited_once()

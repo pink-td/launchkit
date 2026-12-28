@@ -409,11 +409,8 @@ def output(t, diagnostic=False):
         raise ValueError("technical export failed " + J(metrics)[:380])
     if len(metrics["flat"]) > max(8, 0.03 * p["frames"]):
         raise ValueError("excess blank frames")
-    route = (
-        take.get("route", {})
-        if recorded
-        else dict(path="C", boundary="源码概念示意，无实拍证明")
-    )
+    from disclosure import disclose
+    route = disclose(t, p, record, evidence)
     last_review = t.snapshot("critique")
     if diagnostic and not last_review:
         row = t.scene_db.execute(
@@ -430,13 +427,7 @@ def output(t, diagnostic=False):
         media=metrics,
         route=route,
         mainCapture=take["folder"] + "/operation.mp4" if recorded else "none",
-        disclosure=(
-            "隔离环境交互录像 · 仅证明演示范围 · 待审片"
-            if recorded
-            else "概念示意 · 未验证真实交互"
-        )
-        if route.get("path") != "B"
-        else "原前端 + 模拟服务 · 待审片",
+        disclosure=route["boundary"] + " · 待审片",
         full=name,
         profile=profile(f / name),
         shots=record,

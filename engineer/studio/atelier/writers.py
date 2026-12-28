@@ -569,7 +569,7 @@ async def capture(t, goal):
                     observed = await asyncio.to_thread(geometry, t.path / result["folder"])
                     if not has_feedback(observed, result["measure"]):
                         raise ValueError("模拟服务有响应，但无可核验的页面交互反馈")
-                    return dict(result, alternatives=history)
+                    return dict(result, alternatives=history, requestedRoute=order[0] if order else "A")
                 name = "raw-" + digest([source, desc, mode, t.ledger.head("take") if goal else None])[:10]
                 cam = Expedition(t, t.src, name)
                 cam.stage = mode
@@ -625,7 +625,7 @@ async def capture(t, goal):
                             )[:3400],
                             "path boundary",
                         )
-                        return dict(result, alternatives=history)
+                        return dict(result, alternatives=history, requestedRoute=order[0] if order else "A")
                 gap = "缺少可见交互反馈或有效源帧。" + str(data.get("conclusion",""))[:350]
             except Exception as exc:
                 if isinstance(exc, costs.Halt) or str(exc) == "DeepSeek HTTP 402":
@@ -659,7 +659,7 @@ async def capture(t, goal):
             if route == "stop":
                 break
             desc = "导演改拍要求 " + decision["task"][:500] + "\n原工单 " + desc
-        return dict(unavailable=records, alternatives=history, limit=history[-1]["decision"]["task"])
+        return dict(unavailable=records, alternatives=history, requestedRoute=order[0] if order else "A", limit=history[-1]["decision"]["task"])
 
 
 def register_capture(t):
