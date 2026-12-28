@@ -164,6 +164,12 @@ async def approve(t, goal):
         raise ValueError("invalid release blockers")
     if s["returnTo"] != "none":
         data["releaseBlockers"].append(dict(scene=s["scene"], unresolved=s["task"]))
+    # An empty director verdict cannot dismiss an outstanding capture request.
+    pickup = (t.snapshot("inspection") or {}).get("pickup")
+    if pickup:
+        data["releaseBlockers"].append(dict(
+            kind="source", unresolved=pickup, inspection=t.ledger.head("inspection"),
+            nextStep="补拍并复核，或由导演收缩主张后重新核验素材"))
     return dict(
         decision=data,
         assembly=t.ledger.head("assembly"),
@@ -219,7 +225,7 @@ async def review_cut(t):
     t.register(
         "candidate",
         "director",
-        ["assembly", "critique", "soundLock", "cut"],
+        ["assembly", "critique", "soundLock", "cut", "inspection"],
         lambda goal: approve(t, goal),
     )
     for attempt in range(4):

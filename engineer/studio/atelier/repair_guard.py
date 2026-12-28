@@ -33,18 +33,24 @@ async def attempt(t, order, scene, revise, reason=""):
             state text, detail text)""")
         previous = db.execute("select state from repair_attempts where identity=?", (key,)).fetchone()
         budget = allowance(db)
+        request = t.ledger.event("repairIntent", "review", target, dict(
+            key=key, order=order, remaining=budget, assembly=old,
+            take=t.ledger.head("take"), inspection=t.ledger.head("inspection"),
+            accepts=("retain previous actions and verify requested evidence"
+                     if target == "builder" else "validate revised artifact and review again")))
         if not reason and previous:
             reason = "同一缺陷已尝试，需新证据或改派。上次状态 " + previous[0]
         if not reason and (not budget["calls"] or budget["tokens"] == 0):
             reason = "返工预算耗尽，保留审片异议"
         if reason:
             t.ledger.event("repairBlocked", "review", "director",
-                           dict(key=key, reason=reason, remaining=budget, order=order, assembly=old))
+                           dict(key=key, request=request, reason=reason, remaining=budget, order=order,
+                                assembly=old, nextStep="new evidence or reassign" if previous else "director arbitration"))
             return False
         db.execute("insert into repair_attempts values(?,?,?,?,?,?)",
                    (key,time.time(),old,J(order),"running",J(budget)))
         t.ledger.event("repairStarted","review",target,
-                       dict(key=key, remaining=budget, order=order, assembly=old))
+                       dict(key=key, request=request, remaining=budget, order=order, assembly=old))
     state = "interrupted"
     try:
         changed = await revise(t, order)
@@ -55,7 +61,7 @@ async def attempt(t, order, scene, revise, reason=""):
         raise
     finally:
         with db:
-            detail = dict(key=key, state=state, remaining=allowance(db), previous=old,
+            detail = dict(key=key, request=request, state=state, remaining=allowance(db), previous=old,
                           versions={scope: t.ledger.head(scope) for scope in
                                     ("take", "cut", "typeMap", "scene."+str(scene["id"]),
                                      "mixA", "mixB", "understanding", "position")})

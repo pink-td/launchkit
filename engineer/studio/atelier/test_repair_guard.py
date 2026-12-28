@@ -66,3 +66,37 @@ class Guard(IsolatedAsyncioTestCase):
             db.execute("update cost_policy set max_calls=0")
         self.assertFalse(await attempt(self.t,dict(self.order,kind="audio"),self.scene,worker))
         worker.assert_awaited_once()
+
+    async def test_deferred_pickup_survives_clean_critique_and_restart(self):
+        t = self.t
+        t.ledger.put("take", {"raw":"original"})
+        t.ledger.put("inspection", {"pickup":"record persisted result"}, ["take"])
+        with t.scene_db as db:
+            db.execute("update cost_policy set max_calls=0")
+        worker = AsyncMock()
+        order = dict(self.order, returnTo="builder", kind="source", task="record persisted result")
+        self.assertFalse(await attempt(t, order, self.scene, worker))
+        worker.assert_not_awaited()
+        t.scene_db.close()
+        self.open()
+        t = self.t
+        rows = t.scene_db.execute(
+            "select id,kind,body from events where kind like 'repair%' order by id").fetchall()
+        self.assertEqual([r[1] for r in rows], ["repairIntent","repairBlocked"])
+        intent, blocked = [json.loads(r[2]) for r in rows]
+        self.assertEqual(intent["inspection"], t.ledger.head("inspection"))
+        self.assertEqual(intent["remaining"]["calls"], 0)
+        self.assertEqual(blocked["request"], rows[0][0])
+        self.assertTrue(blocked["nextStep"])
+        def snapshot(key):
+            if key == "inspection":
+                return json.loads(t.scene_db.execute("select content from versions where hash=?",
+                                  (t.ledger.head(key),)).fetchone()[0])
+            return {"returnTo":"none", "profile":{}}
+        t.snapshot = snapshot
+        t.decide = AsyncMock(side_effect=lambda *a, **kw: dict(summary="ok",releaseBlockers=[]))
+        with patch.object(premiere,"effective_story",return_value={}):
+            result = await premiere.approve(t,"")
+            self.assertEqual(result["decision"]["releaseBlockers"][0]["unresolved"],order["task"])
+            t.ledger.put("inspection", {"pickup":""}, ["take"])
+            self.assertFalse((await premiere.approve(t,""))["decision"]["releaseBlockers"])
