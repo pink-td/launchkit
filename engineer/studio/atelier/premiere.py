@@ -351,6 +351,7 @@ def output(t, diagnostic=False):
                     [
                         t.ledger.head(scope),
                         s,
+                        [j for j in p.get("sourceJoins",()) if j["first"]<s["end"] and j["last"]>s["start"]],
                         sha(HERE / "stage.js"),
                         sha(HERE / "motionkit.js"),
                         take.get("raw"),

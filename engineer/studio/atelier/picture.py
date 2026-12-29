@@ -135,6 +135,9 @@ def plan_for(t):
     p = performed(t)
     take = t.snapshot("take")
     from framing import prepare_layers
+    from projector import join_windows
+    if take.get("folder"):
+        join_windows(p,(t.snapshot("blocking") or {}).get("tracks",{}))
     prepare_layers(t, p)
     if take.get('folder'):
         measure_responses(t.path / take['folder'], p)

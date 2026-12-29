@@ -28,7 +28,40 @@ class Reader:
         return self.file.read(n)
 
 
+def join_windows(plan,paths):
+    """Map overlapping handles once, keeping the filmed gesture and reply on their frames."""
+    events={e["begin"]:e for scene in plan["scenes"] for e in scene["events"]}
+    joins=[]
+    for left,right in zip(plan["clips"],plan["clips"][1:]):
+        a,cut,s,end=left[:4]
+        start,b,lo,hi=right[:4]
+        prev,nxt=events.get(a),events.get(start)
+        if (not prev or not nxt or cut!=start or not s<lo<end<hi
+                or prev["id"]>=nxt["id"] or prev["stop"]!=cut or nxt["stop"]!=b):
+            continue
+        turn=paths.get(str(prev["id"]),{}).get("turn")
+        if not isinstance(turn,(int,float)) or not math.isfinite(turn):
+            continue
+        first=math.ceil(max(turn,30*prev["time"]))
+        last=math.floor(30*nxt["time"])
+        if not a<=first<cut<=last<b:
+            continue
+        t0=s+(end-s)*(first-a)/(cut-a)
+        t1=lo+(hi-lo)*(last-start)/(b-start)
+        if t0>=t1:
+            continue
+        joins.append(dict(cut=cut,first=first,last=last,source=[t0,t1],
+                          events=[prev["id"],nxt["id"]]))
+    plan["sourceJoins"]=joins
+    return joins
+
+
 def at(plan, i):
+    for seam in plan.get("sourceJoins",()):
+        a,b=seam["first"],seam["last"]
+        if a<i<b:
+            s,e=seam["source"]
+            return s+(e-s)*(i-a)/(b-a)
     for clip in plan["clips"]:
         a, b, s, e = clip[:4]
         if a <= i < b:

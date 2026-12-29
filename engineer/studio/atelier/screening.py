@@ -2,7 +2,7 @@
 
 import base64, io, subprocess, asyncio
 from PIL import Image, ImageDraw
-from projector import FF, Reader
+from projector import FF, Reader, at
 from hub import parsed, sha, J
 
 
@@ -24,6 +24,8 @@ def raw_sheet(t, plan):
             ]
             mid = staging[len(staging) // 2]
             samples = [staging[0][2], mid[2] + 0.45 * (mid[3] - mid[2]), staging[-1][3]]
+            if plan.get("sourceJoins"):
+                samples=[at(plan,i) for i in (staging[0][0],mid[0]+.45*(mid[1]-mid[0]),staging[-1][1]-1)]
             strip = Image.new("RGB", (1536, 312), "#14151b")
             ImageDraw.Draw(strip).text(
                 (14, 5), "Scene " + str(scene["id"]), fill="white"

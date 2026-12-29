@@ -148,3 +148,25 @@ assert.deepEqual(at(1,.3),mid);
                     rows[:-1]+[dict(rows[-1],productObject=" ")]):
             with self.assertRaises(ValueError):
                 check_keyframes(dict(keyframes=bad),2)
+
+    def test_source_overlap_visits_each_action_once(self):
+        from projector import at, join_windows
+        import json
+        events=[dict(id=i,begin=i*30,stop=i*30+30,time=i+.25) for i in range(3)]
+        p=dict(scenes=[dict(events=events)],clips=[[0,30,0,1.3],[30,60,1.,2.3],[60,90,2.,3.]])
+        before=[at(p,i) for i in range(90)]
+        self.assertGreater(before[29],before[30])
+        joins=join_windows(p,{"0":dict(turn=17),"1":dict(turn=49)})
+        self.assertEqual([j["cut"] for j in joins],[30,60])
+        after=[at(p,i) for i in range(90)]
+        self.assertEqual(after,sorted(after))
+        self.assertEqual(after,[at(json.loads(json.dumps(p)),i) for i in reversed(range(90))][::-1])
+        for i in (7,8,17,37,38,49,67,68):
+            self.assertEqual(before[i],after[i])
+        self.assertEqual(join_windows(p,{}),[])
+        self.assertEqual(before,[at(p,i) for i in range(90)])
+        events[0]["id"]=4
+        self.assertEqual(join_windows(p,{"4":dict(turn=17)}),[])
+        events[0]["id"]=0
+        p["clips"][1][2]=1.6
+        self.assertEqual(join_windows(p,{"0":dict(turn=17)}),[])

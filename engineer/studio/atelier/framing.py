@@ -2,7 +2,7 @@
 from io import BytesIO
 from PIL import Image
 import numpy as np
-from projector import Reader
+from projector import Reader, at
 
 
 def bounds(before, after, rect):
@@ -71,6 +71,7 @@ def study(folder, plan):
             im=Image.open(BytesIO(reader.data(reader.index(t))))
             return np.asarray(im.convert("L").resize((768,432)))
         lookup={clip[0]:clip for clip in plan["clips"]}
+        seams={j["cut"] for j in plan.get("sourceJoins",())}
         output={}
         for scene in plan["scenes"]:
             for e in scene["events"]:
@@ -78,6 +79,10 @@ def study(folder, plan):
                 if len(bands)!=2 and plan.get("coverage",{}).get(str(e["id"]),{}).get("paper",0)<.8:
                     continue
                 _,_,a,b=lookup[e["begin"]][:4]
+                if e["begin"] in seams:
+                    a=at(plan,e["begin"])
+                if e["stop"] in seams:
+                    b=at(plan,e["stop"]-1)
                 old,new=shot(a),shot(max(a,b-.09))
                 if len(bands)!=2:
                     split=separate_action(old,new,e)
@@ -106,7 +111,7 @@ def prepare_layers(t, p):
             for event in scene["events"]:
                 event["bands"] = t._bands.get(event["id"], [])
         p["coverage"] = {str(x["id"]):x for x in (t.snapshot("coverageMap") or {}).get("events",[])}
-        stamp=(take["raw"],t.ledger.head("cut"),t.ledger.head("concert"),t.ledger.head("coverageMap"))
+        stamp=(take["raw"],p.get("sourceJoins"),t.ledger.head("cut"),t.ledger.head("concert"),t.ledger.head("coverageMap"))
         if getattr(t,"_detail_stamp",None)!=stamp:
             t._details=study(t.path / take["folder"],p)
             t._detail_stamp=stamp
