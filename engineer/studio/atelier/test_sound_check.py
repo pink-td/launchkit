@@ -117,3 +117,24 @@ class SoundCheck(TestCase):
         single=focus_mix(music,music*.08,cue,[],[7])
         np.testing.assert_array_equal(single,focus_mix(music,music*.08,cue*2,[],[7]))
         self.assertTrue(np.isfinite(single).all())
+
+    def test_recurrence_keeps_solo_chords_sync_and_cadence(self):
+        from arrangement import phrase_dynamics
+        plan=dict(scenes=[dict(id=4,start=0,end=120,events=[dict(id=2,time=2)])])
+        def score(tracks):
+            return dict(parts=[dict(cycle=4,tracks=tracks)],sync=[2])
+        line=[[i,62+2*i,.4,.6] for i in range(4)]
+        part=score(dict(keys=line,harp=line))
+        def gains(data):
+            return phrase_dynamics(plan,data,.5,0)
+        adjusted=gains(part)
+        self.assertTrue(adjusted)
+        self.assertEqual(adjusted,gains(score(dict(harp=line,keys=line))))
+        self.assertTrue(all(2<t<3.5 for _,_,t in adjusted))
+        self.assertEqual(len(adjusted),len({t for _,_,t in adjusted}))
+        self.assertFalse(gains(score(dict(keys=line))))
+        self.assertFalse(gains(dict(part,licensed="local")))
+        self.assertFalse(gains(dict(part,preserveDynamics=True)))
+        self.assertFalse(gains(score(dict(keys=line,harp=[]))))
+        chord=line+[[i,70+i,.5,.5] for i in range(4)]
+        self.assertFalse(gains(score(dict(keys=chord,harp=chord))))

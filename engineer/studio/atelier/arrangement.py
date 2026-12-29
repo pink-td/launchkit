@@ -206,3 +206,79 @@ def shape_phrases(music, plan, score, notes, alignment, beat):
             x=np.arange(len(rest))
             rest*=np.maximum(0,1-np.minimum(x,len(rest)-1-x)/540)[:,None]
     return answers
+
+
+def phrase_dynamics(plan,score,beat,swing):
+    """Reduce recurring melodic figures in layered passages, without changing the score."""
+    from bisect import bisect_left
+    from collections import defaultdict, Counter
+    from groove import anchors
+    if score.get("licensed") or score.get("preserveDynamics"):
+        return {}
+    voices=defaultdict(list)
+    gains={}
+    melodic={"felt","piano","prism","ep","keys","pizz","marimba","harp","pluck","bells","reed","flute"}
+    for scene,part in zip(plan["scenes"],score["parts"]):
+        start,end=scene["start"]/30,scene["end"]/30
+        first=start if part.get("reset") else math.ceil((start-.00001)/beat)*beat
+        period=float(part["cycle"])*beat
+        targets=[t for t,_,_ in anchors(scene,score,part)]
+        layers=[k for k,notes in part["tracks"].items()
+                if k in melodic and any(float(n[3])>0 for n in notes)]
+        if len(layers)<2 or part.get("preserveDynamics"):
+            continue
+        for k in layers:
+            for rep in range(math.ceil((end-start)/period)):
+                for b,n,_,g in part["tracks"][k]:
+                    b=float(b)
+                    time=first+rep*period+(b+(swing if abs(b%1-.5)<.02 else 0))*beat
+                    if b>=float(part["cycle"]) or time>=end-.015 or float(g)<=0:
+                        continue
+                    rest=part.get("break")
+                    if rest and rest[0]<=(time-start)/(end-start)<=rest[1]:
+                        continue
+                    protected=any(abs(t-time)<.17 for t in targets)
+                    voices[k].append((round(time,5),int(n),scene["id"],protected))
+    available=defaultdict(list)
+    for k,rows in voices.items():
+        for t,_,scene,_ in rows:
+            available[scene,k].append(t)
+    for times in available.values():
+        times.sort()
+
+    # Keep one supporting line at its written level, even for simultaneous repeats.
+    def supported(scene,k,t):
+        for other in voices:
+            if other==k:
+                continue
+            times=available.get((scene,other),())
+            pos=bisect_left(times,t)
+            for at in times[max(0,pos-1):pos+1]:
+                if abs(at-t)<beat*.6 and (scene,other,at) not in gains:
+                    return True
+        return False
+
+    for k in sorted(voices):
+        rows=sorted(voices[k])
+        counts=Counter(row[0] for row in rows)
+        seen={}
+        for i in range(2,len(rows)):
+            a,b,c=rows[i-2:i+1]
+            if a[2]!=c[2] or any(counts[r[0]]>1 for r in (a,b,c)):
+                continue
+            gaps=[round((y[0]-x[0])/beat*4) for x,y in ((a,b),(b,c))]
+            if min(gaps)<1 or max(gaps)>8:
+                continue
+            signature=(b[1]-a[1],c[1]-b[1],*gaps)
+            if signature not in seen:
+                seen[signature]=c[0]
+                continue
+            if a[0]<=seen[signature]:
+                continue
+            for t,n,scene,protected in (a,b,c):
+                if protected or n<60 or t==rows[-1][0]:
+                    continue
+                if not supported(scene,k,t):
+                    continue
+                gains[scene,k,t]=.42 if n>=72 else .64
+    return gains

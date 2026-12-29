@@ -196,6 +196,9 @@ def session(folder, plan, score, tag):
     pulse = Mixer(D)
     downbeats = []
     swing = max(0, min(0.20, float(score.get("swing", 0))))
+    from arrangement import phrase_dynamics
+    dynamics=phrase_dynamics(plan,score,beat,swing)
+    adjusted=[]
     for s, part in zip(plan["scenes"], score["parts"]):
         start = s["start"] / 30
         end = s["end"] / 30
@@ -221,8 +224,11 @@ def session(folder, plan, score, tag):
                     )
                     if t >= end - 0.015:
                         continue
+                    gain=dynamics.get((s["id"],k,round(t,5)),1.)
                     t = warp(t)
-                    g = float(g) * 0.48
+                    if gain!=1.:
+                        adjusted.append([s["id"],k,round(t,5),gain])
+                    g = float(g) * 0.48 * gain
                     if k in ("hat", "brushed", "tick"):
                         g *= 0.25
                     if k == "kick":
@@ -317,7 +323,7 @@ def session(folder, plan, score, tag):
     alignment.extend([eid, "answer", at, at] for at, _, _, eid in answers)
     save(
         folder / ("timing" + tag + ".json"),
-        dict(notes=timing, actions=cue, hardSync=sorted(strong), ensemble=added, alignment=alignment),
+        dict(notes=timing, dynamics=adjusted, actions=cue, hardSync=sorted(strong), ensemble=added, alignment=alignment),
     )
     selected = score.get("licensed")
     if selected and selected not in sources:
