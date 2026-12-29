@@ -75,6 +75,8 @@ def build_ensemble(music, drums, plan, score, notes, beat):
     added = []
     kicks = []
     for s, part in zip(plan["scenes"], score["parts"]):
+        if part.get("asWritten"):
+            continue
         section = [r for r in notes if r[1] == s["id"]]
         roots = sorted(r for r in section if r[2] in bass)
         motif = sorted(r for r in section if r[2] in tones)
@@ -172,7 +174,7 @@ def shape_phrases(music, plan, score, notes, alignment, beat):
         local = [n for n in notes if n[1] == scene["id"] and n[4]>0
                  and n[2] in ("felt","prism","ep","marimba","keys","piano","pluck","harp","reed","bow")]
         for at, eid, kind in anchors(scene, score, part):
-            if kind != "answer" or not local or end-at < .09:
+            if part.get("asWritten") or kind != "answer" or not local or end-at < .09:
                 continue
             if any(row[:2] == [eid,"answer"] for row in alignment):
                 continue

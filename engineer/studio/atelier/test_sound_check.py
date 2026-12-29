@@ -14,6 +14,28 @@ class SoundCheck(TestCase):
         self.score = dict(sync=[2], turns={"2":30}, idea="test", bpm=120, ensemble=False,
                           parts=[dict(cycle=4,tracks=dict(felt=[[0,60,3,.8]]))])
 
+    def test_written_arrangement_preserves_required_actions(self):
+        from score import check_score
+        from source import load
+        self.scene["events"].append(dict(id=3,time=1.5,op="click"))
+        self.score["ensemble"]=True
+        part=self.score["parts"][0]
+        part.update(asWritten=True,essentialOnly=True)
+        part["tracks"]["bass"]=[[0,40,2,.6]]
+        check_score(self.score,1)
+        with TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            result=session(folder,self.plan,self.score,"B")
+            record=load(folder/"timingB.json")
+            self.assertTrue(verified_mix(folder,"B",result,self.plan))
+            self.assertEqual(record["omittedActions"],[3])
+            self.assertEqual(record["ensemble"],[])
+            self.assertEqual(record["actions"],[[.5,"press",2]])
+            self.assertEqual(record["asWritten"],[0])
+        for key in ("asWritten","essentialOnly"):
+            with self.assertRaises(ValueError):
+                check_score(dict(self.score,parts=[dict(part,**{key:"false"})]),1)
+
     def test_missing_stem_and_truncated_tail(self):
         with TemporaryDirectory() as tmp:
             f=Path(tmp)

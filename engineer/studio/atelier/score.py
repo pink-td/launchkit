@@ -136,6 +136,9 @@ def check_score(data, n):
     if not 52 <= float(data["bpm"]) <= 195:
         raise ValueError("tempo")
     for part in data["parts"]:
+        for option in ("asWritten", "essentialOnly"):
+            if option in part and type(part[option]) is not bool:
+                raise ValueError("expected boolean " + option)
         if not part["tracks"]:
             raise ValueError("empty")
         for k, notes in part["tracks"].items():
@@ -184,6 +187,7 @@ def measure(x):
 def session(folder, plan, score, tag):
     from groove import pulse_map
     alignment=[]
+    omitted=[]
     D = plan["frames"] / 30
     beat = 60 / float(score["bpm"])
     music = Mixer(D)
@@ -267,6 +271,9 @@ def session(folder, plan, score, tag):
             foley.put(t, effect(k, 2), float(g) * (0.17 if k in ("sweep","lift","reverse","slide") else 0.39))
             cue.append([t, k])
         for e in s["events"]:
+            if part.get("essentialOnly") and e["id"] not in strong:
+                omitted.append(e["id"])
+                continue
             t = e["time"]
             key = {
                 "click": "press",
@@ -323,7 +330,9 @@ def session(folder, plan, score, tag):
     alignment.extend([eid, "answer", at, at] for at, _, _, eid in answers)
     save(
         folder / ("timing" + tag + ".json"),
-        dict(notes=timing, dynamics=adjusted, actions=cue, hardSync=sorted(strong), ensemble=added, alignment=alignment),
+        dict(notes=timing, dynamics=adjusted, actions=cue, hardSync=sorted(strong),
+             ensemble=added, alignment=alignment, omittedActions=omitted,
+             asWritten=[s["id"] for s,part in zip(plan["scenes"],score["parts"]) if part.get("asWritten")]),
     )
     selected = score.get("licensed")
     if selected and selected not in sources:
@@ -542,6 +551,10 @@ def register_audio(t):
             )
         )
         prompt += " events每行是事件号、动作秒、动效师提交的结果转折秒。用旋律回应结果，保留弱起与呼吸。开头要有明确辨识度的动机。请为各段写出不同的句尾和力度。必须严格使用已定bpm。曲谱中全部key只能来自给定清单，不得嵌套额外层级。"
+        if "direction" in plan:
+            prompt += ("每个 part 可独立设置布尔 asWritten=true 只演奏原谱，不自动添加打击、铺底及旋律回应。"
+                       "如需无鼓段还须省去谱内鼓轨。essentialOnly=true 只给硬同步事件自动配拟音。"
+                       "手写 fx 保留。按视听主次选择，不要求每个动作都踩点。")
         fail = ""
         for _ in range(4):
             m = await t.llm(
