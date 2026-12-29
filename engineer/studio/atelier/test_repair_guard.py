@@ -46,6 +46,23 @@ class Guard(IsolatedAsyncioTestCase):
         self.assertFalse(data["humanApproved"])
         self.assertTrue(data["decision"]["releaseBlockers"])
 
+    async def test_independent_camera_findings_and_repeated_dispute(self):
+        scene=dict(self.scene,events=[dict(id=3),dict(id=5)])
+        finding=dict(self.order,kind="camera",event=3)
+        worker=AsyncMock(return_value=True)
+        self.assertTrue(await attempt(self.t,finding,scene,worker))
+        self.t.scene_db.close()
+        self.open()
+        # New wording and a revised render are not new capture evidence.
+        self.t.ledger.put("assembly",dict(hash="next"))
+        self.assertFalse(await attempt(self.t,dict(finding,task="another description"),scene,worker))
+        self.assertTrue(await attempt(self.t,dict(finding,event=5),scene,worker))
+        self.assertEqual(worker.await_count,2)
+        rows=self.t.scene_db.execute("select body from events where kind='repairBlocked'").fetchall()
+        self.assertEqual(len(rows),1)
+        self.assertTrue(json.loads(rows[0][0])["nextStep"])
+        self.assertFalse(self.t.ledger.head("candidate"))
+
     async def test_simultaneous_return_then_new_evidence(self):
         async def repair(t, order):
             await asyncio.sleep(0)
