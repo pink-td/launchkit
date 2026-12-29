@@ -246,3 +246,18 @@ assert.equal(glyphs[0][3],60);
         written=[dict(a,marks=[token,token] if a["i"]!=2 else []) for a in clean]
         result=review(written,clean,960)
         self.assertEqual(result["runs"],[dict(tokens=["试","试"],start=i,end=i+2) for i in [0,3]])
+
+    def test_reading_time_preserves_the_fade_and_groups_latin_words(self):
+        here=Path(__file__).parent
+        kit=(here/"motionkit.js").read_text("utf8")
+        camera=(here/"follow.js").read_text("utf8")
+        code=kit[kit.index("const titleSegments="):kit.index("function titleLayout(")]
+        code+=camera[camera.index("function readingWindow"):camera.index("function liveLabel")]
+        subprocess.run(["node","-"],input=code+r"""
+const assert=require("node:assert/strict");
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+assert.ok(readingWindow("文".repeat(10),3)>1.8);
+assert.ok(readingWindow("A".repeat(10),3)<readingWindow("文".repeat(10),3));
+assert.ok(readingWindow("长".repeat(100),1.1)<=.781);
+assert.ok(readingWindow("é",2)===readingWindow("e\u0301",2));
+""",text=True,check=True)

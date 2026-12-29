@@ -13,12 +13,18 @@ function exposure(s,t,e){
  return {turn,begin,end,before,after,pass,push,settle,ach,c,
    focus:ach.map((v,i)=>mix(v,c[i],pin)),shock:Math.exp(-Math.abs(t-turn)*13)}
 }
+function readingWindow(text,duration){
+ // Count Latin words as groups. Reserve the fade inside the current shot.
+ const units=titleRuns(text).reduce((sum,token)=>sum+(!token.trim()?0:
+   latinToken.test(token)?Math.max(1.5,Array.from(token).length*.38):1),0);
+ return Math.min(Math.max(.01,duration-.32),clamp(.48+units*.145,1.1,3.4));
+}
 function liveLabel(s,u,t,text,pose,baseInk,sign,close){
  if(!text || close>=1)return;
  const duration=s.seconds,elapsed=u*duration;
  const safe=plan.typeMap?.[s.id]||{};
  const size=clamp(165-Array.from(text).length*5.7,71,148);
- const h=clamp(.19+text.length*.105,.85,2.25);
+ const h=readingWindow(text,duration);
  const alpha=(1-ramp(h,Math.min(h+.28,duration),elapsed))*(1-close);
  if(alpha<=0)return;
  C.save();const titleAdvance=titleWidth(text,size,800);
@@ -45,7 +51,8 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  const [[input,ink],[result,line]]=atlas;
  const text=copy===plan.brand&&s.end===plan.frames?'':copy;
  const sign=(plan.typeMap?.[s.id]?.position==='bottom')?1:-1;
- const gutter=text?230*(1-ramp(clamp(.19+text.length*.105,.85,2.25),clamp(.19+text.length*.105,.85,2.25)+.32,u*s.seconds)):0;
+ const hold=readingWindow(text||"",s.seconds);
+ const gutter=text?230*(1-ramp(hold,hold+.32,u*s.seconds)):0;
  const top=sign===-1?gutter:0,room=H-gutter;
  const width=a=>a[2],height=a=>a[3];
  const focal=(b,w,h)=>Math.min(w/b[2],h/b[3]);
