@@ -153,7 +153,10 @@ def plan_for(t):
         comparison = t.snapshot("viewChoice") if t.snapshot("comparison") else None
         p["treatments"] = (comparison or {}).get("shots", concert["shots"])
         blocking = t.snapshot("blocking") or {}
-        p["paths"] = blocking.get("tracks",{})
+        p["paths"] = dict(blocking.get("tracks",{}))
+        if "direction" in p:
+            from camera_repair import apply
+            apply(p, t.snapshot("cameraRepair") or {})
         for scene, surface in blocking.get("treatments",{}).items():
             p["treatments"][int(scene)]["treatment"]=surface
         p["visualDecision"] = (comparison or {}).get("choice", "director")
@@ -256,8 +259,12 @@ def check_frames(plan, logs):
     for s in plan["scenes"]:
         rows = [r for r in logs if s["start"] <= r["i"] < s["end"]]
         missing = []
+        camera = []
         for e in s["events"]:
             group = [r for r in rows if e["begin"] <= r["i"] < e["stop"]]
+            if "direction" in plan:
+                from camera_repair import movement
+                camera.append(movement(e,group))
             if not any(r["used"] for r in group):
                 missing.append(e["id"])
         words = list(dict.fromkeys(str(g[0]) for r in rows for g in r["text"] if g))
@@ -265,6 +272,7 @@ def check_frames(plan, logs):
         out.append(
             dict(
                 scene=s["id"],
+                **({"camera":camera} if camera else {}),
                 missing=missing,
                 used=sum(bool(r["used"]) for r in rows),
                 n=len(rows),

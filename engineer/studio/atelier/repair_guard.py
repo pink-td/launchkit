@@ -14,7 +14,8 @@ def allowance(db):
 
 def evidence(t, order, scene):
     # Only a change of the relevant source or assignment opens another attempt.
-    return digest([t.ledger.head("repository"), t.ledger.head("request"),
+    camera = [order.get("event")] if order["kind"] == "camera" else []
+    return digest([t.ledger.head("repository"), t.ledger.head("request"), *camera,
                    t.ledger.head("take"), order["returnTo"], order["kind"], scene["id"],
                    scene.get("purpose"), [e["id"] for e in scene["events"]]])
 
@@ -63,7 +64,7 @@ async def attempt(t, order, scene, revise, reason=""):
         with db:
             detail = dict(key=key, request=request, state=state, remaining=allowance(db), previous=old,
                           versions={scope: t.ledger.head(scope) for scope in
-                                    ("take", "cut", "typeMap", "scene."+str(scene["id"]),
+                                    ("take", "cut", "typeMap", "cameraRepair", "scene."+str(scene["id"]),
                                      "mixA", "mixB", "understanding", "position")})
             db.execute("update repair_attempts set state=?,detail=? where identity=?",
                        (state, J(detail), key))

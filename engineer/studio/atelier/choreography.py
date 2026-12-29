@@ -147,6 +147,8 @@ def register(t):
 
 def shots(t):
     director, guide = motion_brief(t)
+    if director and not t.ledger.head("cameraRepair"):
+        t.ledger.put("cameraRepair", {}, ["blocking","cut"])
     p = plan_for(t)
     ctx = context_for(t)
     source = regions(t)
@@ -258,6 +260,7 @@ def shots(t):
                 t.ledger.head("cut"),
                 t.ledger.head("soundLock"),
                 t.ledger.head("viewChoice"),
+                *([t.ledger.head("cameraRepair")] if director else []),
             ]
         )[:14]
         t.store("painting-" + key + ".js", script)
@@ -289,6 +292,7 @@ def shots(t):
         "director",
         ids
         + ["cut", "soundLock", "renderer", "compositor", "typeMap"]
+        + (["cameraRepair"] if director else [])
         + (["viewChoice"] if t.ledger.head("viewChoice") else []),
         preview,
         lambda d: (
