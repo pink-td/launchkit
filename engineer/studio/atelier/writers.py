@@ -17,12 +17,16 @@ class Crew(Team):
 
     def __init__(self, repo):
         self.repo = safe(repo)
-        self.src = pinned(repo)
+        from baseline import freeze
+        brief = os.environ.get("LK_BRIEF", "")
+        model = "offline" if os.getenv("LK_OFFLINE") == "1" else settings()[2]
+        self.src, self.baseline = freeze(area(repo), repo, pinned, brief, model)
         super().__init__("https://github.com/" + repo, area(repo), self.src)
         self.files = working_set.readable(self.z.infolist())
         self.ledger = Ledger(self.path)
-        costs.initialise(self.ledger.db)
-        self.brief = os.environ.get("LK_BRIEF", "")[:1500]
+        costs.initialise(self.ledger.db, self.baseline)
+        self.ledger.put("baseline", self.baseline)
+        self.brief = brief[:1500]
         self.ledger.put("repository", load(self.src.parent / "info.json"))
         self.ledger.put("request", self.brief)
         self.ledger.put("contextPolicy", dict(version=1))
@@ -42,7 +46,10 @@ class Crew(Team):
             raise asyncio.CancelledError
         if self.billing_blocked:
             raise RuntimeError("DeepSeek HTTP 402")
-        return await costs.invoke(self, who, messages, tools, cap, settings())
+        config = settings()
+        if hasattr(self, "baseline") and self.baseline["model"] != config[2] and os.getenv("LK_OFFLINE") != "1":
+            raise ValueError("model changed during production")
+        return await costs.invoke(self, who, messages, tools, cap, config)
 
     def notify(self, msg):
         print(msg, flush=True)

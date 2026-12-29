@@ -31,6 +31,10 @@ def area(repo):
 
 
 def pinned(repo):
+    frozen = area(repo) / "baseline"
+    if frozen.exists():
+        from baseline import checked, revision
+        return checked(frozen, repo, revision(repo))
     p = get(
         (
             "web",

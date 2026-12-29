@@ -10,7 +10,7 @@ class Halt(RuntimeError):
     """Never turn billing/transport failure into an editorial rejection."""
 
 
-def initialise(db):
+def initialise(db, baseline=None):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS requests(
       id TEXT PRIMARY KEY, task TEXT, role TEXT, model TEXT, ts REAL, signature TEXT,
@@ -23,8 +23,8 @@ def initialise(db):
         db.execute(
             "insert or ignore into cost_policy values(1,?,?)",
             (
-                int(os.getenv("LK_CALL_LIMIT", "160")),
-                int(os.getenv("LK_TOKEN_LIMIT", "0")),
+                baseline["calls"] if baseline else int(os.getenv("LK_CALL_LIMIT", "160")),
+                baseline["tokens"] if baseline else int(os.getenv("LK_TOKEN_LIMIT", "0")),
             ),
         )
 
