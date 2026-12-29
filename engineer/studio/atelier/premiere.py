@@ -347,38 +347,8 @@ def output(t, diagnostic=False):
                 if (ROOT / "cancel").exists():
                     raise asyncio.CancelledError
                 scope = "scene." + str(s["id"])
-                key = digest(
-                    [
-                        t.ledger.head(scope),
-                        s,
-                        [j for j in p.get("sourceJoins",()) if j["first"]<s["end"] and j["last"]>s["start"]],
-                        sha(HERE / "stage.js"),
-                        sha(HERE / "motionkit.js"),
-                        take.get("raw"),
-                        p["bpm"],
-                        p["cues"],
-                        p["brand"],
-                        p["frames"],
-                        p["typeMap"].get(str(s["id"])),
-                        sha(HERE / "typeset.js"),
-                        sha(HERE / "handover.js"),
-                        sha(HERE / "surface.js"),
-                        sha(HERE / "follow.js"),
-                        sha(HERE / "framing.py"),
-                        sha(HERE / "picture.py"),
-                        [(e["id"],p.get("paths",{}).get(str(e["id"])),
-                          p.get("details",{}).get(str(e["id"])), e["id"] in p.get("sync",[]))
-                         for e in s["events"]],
-                        p["treatments"][s["id"]-1] if s["id"] and p.get("treatments") else None,
-                        (p.get("treatments") or [None] * len(p["scenes"]))[s["id"]],
-                        sha(HERE / "composition.py"),
-                        [
-                            tr
-                            for tr in p.get("actorTracks", [])
-                            if tr["end"] >= s["start"] and tr["start"] < s["end"]
-                        ],
-                    ]
-                )
+                from projector import scene_key
+                key = scene_key(p,s,t.ledger.head(scope),take.get("raw"))
                 t.notify("合成镜头 " + str(s["id"] + 1) + " / " + str(len(p["scenes"])))
                 path = encode_range(v, rd, f, p, s["start"], s["end"], key)
                 files.append(path)

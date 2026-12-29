@@ -167,12 +167,49 @@ def preview(v, reader, plan, f, name="preview"):
     return logs
 
 
+def scene_key(plan, scene, program, raw, width=1920):
+    """Cache exactly the scene and the cross-cut inputs its renderer reads."""
+    start,end=scene["start"],scene["end"]
+    joins=[j for j in plan.get("sourceJoins",[]) if j["first"]<end and j["last"]>start]
+    ids={e["id"] for e in scene["events"]}
+    ids.update(i for j in joins for i in j["events"])
+    projections=[(e["id"],e.get("splitBySpace"),plan.get("paths",{}).get(str(e["id"])),
+                  plan.get("details",{}).get(str(e["id"])),e["id"] in plan.get("sync",[]))
+                 for s in plan["scenes"] for e in s["events"] if e["id"] in ids]
+    actors=[tr for tr in plan.get("actorTracks",[]) if tr["end"]>=start and tr["start"]<end]
+    clips=[clip for clip in plan["clips"] if clip[1]>start and clip[0]<end]
+    treatments=plan.get("treatments") or []
+    idx=scene["id"]
+    engines={file:sha(HERE/file) for file in ("stage.js","motionkit.js","typeset.js",
+             "handover.js","surface.js","follow.js","framing.py","picture.py","composition.py",
+             "choreography.py","projector.py")}
+    shared={k:plan.get(k) for k in ("brand","bpm","frames","cues","titleReview","seed","fonts")}
+    return digest([program,raw,width,30,engines,scene,shared,clips,actors,joins,projections,
+                   plan.get("typeMap",{}).get(str(idx)),treatments[max(0,idx-1):idx+1]])
+
+
+def cached_range(movie,trace,lo,hi,width,identity=None):
+    if not movie.is_file() or not trace.is_file():
+        return False
+    try:
+        data=load(trace)
+        frames=data["frames"]
+        return (data.get("renderer")==identity and data["width"]==width and len(frames)==hi-lo
+                and all(row["i"]==i for i,row in enumerate(frames,lo))
+                and data["logHash"]==digest(frames) and data["sha"]==sha(movie))
+    except (ValueError,KeyError,TypeError,OSError):
+        return False
+
+
 def encode_range(v, reader, f, plan, lo, hi, key, width=1920):
     d = f / "cache"
     d.mkdir(exist_ok=True)
     mp4 = d / (key + ".mp4")
     trace = d / (key + ".json")
-    if mp4.exists() and trace.exists() and sha(mp4) == load(trace)["sha"]:
+    if not getattr(v,"render_identity",None):
+        v.render_identity=op(v,"renderIdentity")
+    identity=v.render_identity
+    if cached_range(mp4,trace,lo,hi,width,identity):
         return mp4
     part = mp4.with_suffix(".tmp.mp4")
     cmd = [
@@ -214,7 +251,7 @@ def encode_range(v, reader, f, plan, lo, hi, key, width=1920):
     if ret or len(records) != hi - lo:
         raise ValueError("encode")
     part.replace(mp4)
-    save(trace, dict(sha=sha(mp4), frames=records))
+    save(trace, dict(sha=sha(mp4), width=width, renderer=identity, logHash=digest(records), frames=records))
     return mp4
 
 

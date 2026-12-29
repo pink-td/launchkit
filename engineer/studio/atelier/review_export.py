@@ -135,21 +135,8 @@ def review(f, dest):
         with vm(1400) as v:
             setup(v, dest, p, script)
             for s, js in zip(p["scenes"], srcs):
-                key = digest(
-                    [
-                        s,
-                        js,
-                        sha(HERE / "typeset.js"),
-                        sha(HERE / "motionkit.js"),
-                        sha(HERE / "stage.js"),
-                        take["raw"],
-                        p["typeMap"],
-                        p["frames"],
-                        p["brand"],
-                        p["bpm"],
-                        p["cues"],
-                    ]
-                )
+                from projector import scene_key
+                key = scene_key(p,s,js,take.get("raw"))
                 out = encode_range(v, rd, dest, p, s["start"], s["end"], key)
                 files.append(out)
                 log.extend(load(out.with_suffix(".json"))["frames"])

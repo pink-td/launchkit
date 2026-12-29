@@ -34,6 +34,18 @@ def script_activity(start):
 
 
 def dispatch(x):
+    if x["op"]=="renderIdentity":
+        import hashlib, subprocess
+        fonts=subprocess.check_output(["fc-list","--format=%{file}\\n"]).splitlines()
+        if not fonts:
+            raise ValueError("missing font inventory")
+        h=hashlib.sha256()
+        for font in sorted(set(fonts)):
+            with open(font,"rb") as stream:
+                h.update(font)
+                for chunk in iter(lambda:stream.read(262144),b""):
+                    h.update(chunk)
+        return dict(fonts=h.hexdigest(),engine=cdp("Browser.getVersion"))
     if x["op"]=="scriptActivity":return script_activity(x["start"])
     if x["op"]=="separate":return separate_ui(x)
     if x['op']=='cinema':
