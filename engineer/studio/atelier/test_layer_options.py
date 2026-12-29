@@ -27,3 +27,18 @@ class Fallback(TestCase):
         self.assertEqual(level([4]),"independent")
         self.result["source"]="previous"
         self.assertNotEqual(level([4]),"independent")
+
+    def test_bad_region_uses_original_and_bad_time_is_unavailable(self):
+        self.e["changed"] = [0,-1,40,40]
+        def option():
+            return layer_options(self.request,self.result,self.take,[self.e],[4])[0]
+        self.assertEqual(option()["region"],[0,0,1536,864])
+        for at,until in [(-1,1),(1,float("inf")),(1,None),(2,2)]:
+            self.e.update(at=at,until=until)
+            self.assertEqual(option()["level"],"unavailable")
+
+    def test_stale_carry_cannot_reintroduce_a_previous_take(self):
+        obj = dict(id="anchor-4-2",event=4)
+        old = dict(source="other",objects=[obj])
+        plan = dict(scenes=[dict(events=[self.e])])
+        self.assertEqual(tracks(plan,old,dict(carry=[obj]),take=self.take),[])

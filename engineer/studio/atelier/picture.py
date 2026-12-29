@@ -144,7 +144,7 @@ def plan_for(t):
     from plates import tracks
 
     p["actorTracks"] = tracks(
-        p, t.snapshot("plates") or {}, t.snapshot("artDirection") or {}
+        p, t.snapshot("plates") or {}, t.snapshot("artDirection") or {}, take=take
     )
     if p["actorTracks"]:
         p["layerFolder"] = take["folder"]

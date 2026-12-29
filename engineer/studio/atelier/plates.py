@@ -138,10 +138,15 @@ def layer_options(requests, result, take, events, usable):
         if row and slot is not None and source:
             if (eid,key) in isolated:
                 choice.update(level="independent",source=source,object=key,limit="仅已验证的前景与底板")
-            elif row.get("until",0)>row.get("at",0) and "at" in row:
+            elif (all(type(row.get(k)) in (int,float) and math.isfinite(row[k])
+                      for k in ("at","until")) and 0 <= row["at"] < row["until"]):
                 issues = [issue[1] for issue in result.get("issues",[])
                           if isinstance(issue,list) and len(issue)>1 and issue[0]==eid]
                 region = row.get("changed") if kind=="result" else None
+                if not (isinstance(region,(list,tuple)) and len(region)==4
+                        and all(type(v) in (int,float) for v in region)
+                        and 0<=region[0]<region[2]<=1536 and 0<=region[1]<region[3]<=864):
+                    region = [0,0,1536,864]
                 choice.update(level="recorded",source=source,
                               range=[row["at"],row["until"]],region=region or [0,0,1536,864],
                               reason=next(iter(issues),result.get("reason","未取得可逆图层")),
@@ -295,7 +300,9 @@ def coord(v, size):
     return v * size if 0 <= v <= 1 else min(size, max(v, 0))
 
 
-def tracks(plan, plates, direction):
+def tracks(plan, plates, direction, *, take=None):
+    if take is not None and (not take.get("raw") or plates.get("source") != take["raw"]):
+        return []
     selected = direction.get("carry", [])
     if not isinstance(selected, list):
         return []
