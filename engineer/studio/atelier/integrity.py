@@ -71,6 +71,15 @@ def approved_media(folder, audit):
             if audit["mainCapture"]!=name+"/operation.mp4":return False
             expected.update({name+"/video.bin":take["raw"],name+"/time.json":take["events"],
                              name+"/operation.mp4":take["measure"]["digest"]})
+            if take.get("mode")=="stateful":
+                bundle=audit.get("evidenceBundle",{})
+                if (bundle.get("media")!=audit["sha"] or bundle.get("raw")!=take["raw"]
+                        or bundle.get("evidence")!=take["viewHash"]):
+                    return False
+                expected.update({name+"/evidence.json":take["viewHash"],
+                                 name+"/recipe.json":take["recipeHash"]})
+                if take.get("detail"):
+                    expected[name+"/detail.png"]=take["detail"]["sha"]
             for layer in rows.get("plates",(None,{}))[1].get("objects",[]):
                 if Path(layer["id"]).name!=layer["id"] or layer["id"] in ("",".."):
                     return False

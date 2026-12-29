@@ -29,6 +29,8 @@ function panel(s,t,box,dest,r=0,pointer=true,overlay=null){
  const tr=C.getTransform(),scale=1920/out.width;
  const project=(a,b)=>[(tr.a*a+tr.c*b+tr.e)*scale,(tr.b*a+tr.d*b+tr.f)*scale];
  let ei=locate(s,t),e=s.events[ei];
+ if(e)marks.push({projection:e.id,crop:bounds,frame:serial,
+    matrix:[tr.a,tr.b,tr.c,tr.d,tr.e,tr.f].map(n=>n*scale)});
  if(overlay)overlay(e,project);
  if(pointer&&e&&Number.isFinite(e.x)&&
     (e.op!=="drag"||(e.pointerPath?.length&&serial<(e.cancelFrame??Infinity)))){

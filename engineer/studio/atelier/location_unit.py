@@ -12,7 +12,7 @@ async def tour(t, v, brief):
     for turn in range(24):
         report = J(trimlog(traffic(v))[-9:])[-1700:]
         task = (
-            """执行导演的场景需求，不要固定为单字段编辑。只能操作隔离机中当前真实前端与演示服务。先根据可见状态验证入口、必要时演示账号登录，排练核心任务。操作必须有明确结果。禁止执行脚本或改DOM。返回JSON {"note":"看到的变化","actions":[{"op":"click","x":整数,"y":整数}]}。支持click/fill(加text)/key(text)/button(text)/scroll/drag(增加x2,y2)/reload/goto(route本地相对路径)。视图1536x864。页面变化等下一轮观察。结束给 {"done":true,"result":"可见结果和限制"}，服务缺陷给 {"repair":"具体证据"}。"""
+            """执行导演的场景需求，不要固定为单字段编辑。只能操作隔离机中当前真实前端与演示服务。先根据可见状态验证入口、必要时演示账号登录，排练核心任务。操作必须有明确结果。涉及列表修改时，先让目标与一条对照记录同屏，打开并修改后取消，核对未变，再对同一记录重做相同步骤并提交，等待列表结果可辨，再 reload 核对同一身份及对照。禁止执行脚本或改DOM。返回JSON {"note":"看到的变化","actions":[{"op":"click","x":整数,"y":整数}]}。支持click/fill(加text)/key(text)/button(text)/scroll/drag(增加x2,y2)/reload/goto(route本地相对路径)。视图1536x864。页面变化等下一轮观察。结束给 {"done":true,"result":"可见结果和限制"}，服务缺陷给 {"repair":"具体证据"}。"""
             + brief[:3400]
             + " 服务摘要 "
             + t.text("service.py")[:2100]
@@ -99,7 +99,10 @@ def film_b(t, name, recipe):
     save(f / "recipe.json", dict(recipe, environment=env, assertions=expected))
     save(f / "evidence.json", dict(views=views, requests=rows, checks=checks))
     encode(f)
+    from evidence_bundle import transitions
+    matched, gaps = transitions(load(f/"evidence.json"),load(f/"time.json"))
     return dict(
+        stateEvidence=dict(verifiedSource=matched,gaps=gaps),
         folder=name,
         mode="stateful",
         sourceHash=env["source"],

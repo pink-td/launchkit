@@ -413,6 +413,8 @@ def output(t, diagnostic=False):
         raise ValueError("excess blank frames")
     from disclosure import disclose
     route = disclose(t, p, record, evidence)
+    from evidence_bundle import bundle
+    verified = bundle(f, take, p, evidence, record, f/name)
     last_review = t.snapshot("critique")
     if diagnostic and not last_review:
         row = t.scene_db.execute(
@@ -433,6 +435,7 @@ def output(t, diagnostic=False):
         full=name,
         profile=profile(f / name),
         shots=record,
+        evidenceBundle=verified,
         critique=last_review,
         visualRead=t.snapshot("visualRead"),
         audioRights=rights,
@@ -443,6 +446,14 @@ def output(t, diagnostic=False):
         creativeRating=None,
         recorded=recorded,
     )
+    if verified["returnTo"]:
+        if not diagnostic:
+            t.note("review",verified["returnTo"],"finding",dict(
+                media=verified["media"], gaps=verified["sourceGaps"],
+                omitted=verified["omitted"], hidden=[s["scene"] for s in verified["scenes"]
+                    if any(not row["verified"] for row in s["mutations"])],
+                task="业务证据不完整，修复后重新审片，或撤下相关主张"))
+        result["disclosure"] = "业务结果证据不足 · " + result["disclosure"]
     if active["decision"].get("releaseBlockers"):
         result["disclosure"] = "存在审片异议 · " + result["disclosure"]
     save(

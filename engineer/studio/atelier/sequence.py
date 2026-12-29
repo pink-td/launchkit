@@ -244,6 +244,7 @@ def attach(t):
                 location=a["actions"][0] if a["actions"] else None,
                 media=proof["measure"],
                 resultDetail=proof.get("detail"),
+                stateEvidence=proof.get("stateEvidence"),
                 observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
                 mode=proof["mode"],
                 route=proof.get("route"),
