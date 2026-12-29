@@ -87,6 +87,42 @@ class Collaboration(IsolatedAsyncioTestCase):
         self.assertEqual(t.scene_db.execute(
             "select count(distinct receipt) from subscriptions").fetchone()[0], 3)
 
+    async def test_director_restart_rejects_late_camera_edit(self):
+        t=self.t
+        ledger=t.ledger
+        first=ledger.put("cut",dict(direction={"subject":"initial"}))
+        ledger.intent("director","motion","delayed")
+        late=ledger.claim("motion")
+        ledger.put("cut",dict(direction={"subject":"readback"}))
+        calls=[]
+        async def frame(goal):
+            calls.append(goal)
+            return dict(camera="locked",subject=t.snapshot("cut")["direction"]["subject"])
+        t.register("blocking","motion",["cut"],frame)
+        with patch.object(ledger,"cached_receipt",side_effect=InterruptedError):
+            with self.assertRaises(InterruptedError):
+                await t.execute("blocking","director")
+        approved=ledger.head("blocking")
+        self.assertTrue(approved)
+        t.scene_db.close()
+        t.ledger=Ledger(t.path)
+        t.scene_db=t.ledger.db
+        with self.assertRaisesRegex(ValueError,"stale inputs"):
+            t.ledger.commit_task(late,"blocking",dict(camera="move"),["cut"],[first],approved)
+        self.assertEqual(t.ledger.head("blocking"),approved)
+        recovered=await t.execute("blocking","music")
+        self.assertEqual(recovered,dict(camera="locked",subject="readback"))
+        self.assertEqual(len(calls),1)
+        self.assertEqual(t.scene_db.execute(
+            "select count(*) from versions where scope='blocking'").fetchone()[0],1)
+        for role in ("director","music"):
+            received=[]
+            while (msg:=t.ledger.dispatch(role)):
+                if msg["kind"]=="receipt":
+                    received.append(json.loads(msg["body"])["version"])
+                t.ledger.ack(msg)
+            self.assertEqual(received,[approved])
+
     async def test_outbox_failure_rolls_back_publication_and_retry(self):
         t = self.t
         async def run(goal):
