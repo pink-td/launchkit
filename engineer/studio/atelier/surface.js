@@ -151,8 +151,8 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  render(second,xB-(1-k)*W*.42*horizontal,dyB,sizeB,ramp(0,.72,k),false);
  if(caption){
     const size=clamp(150-text.length*5,86,138);
-    C.save();C.font='800 '+size+'px Arial,"Noto Sans CJK SC",sans-serif';
-    const tw=C.measureText(text).width;
+    C.save();const titleAdvance=titleWidth(text,size,800);
+    const tw=titleAdvance;
     const enter=clamp(u*s.seconds/.43);
     const fade=(1-ramp(Math.min(2.33,s.seconds-.4),Math.min(2.65,s.seconds),u*s.seconds))*(1-close);
     const scale=Math.min(1,1660/tw);
@@ -162,8 +162,8 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  }
  if(close>0){
     C.save();C.globalAlpha=close;
-    C.font='800 248px Arial,"Noto Sans CJK SC",sans-serif';
-    const zoom=Math.min(1,1560/Math.max(1,C.measureText(plan.brand).width));
+    const titleAdvance=titleWidth(plan.brand,248,800);
+    const zoom=Math.min(1,1560/Math.max(1,titleAdvance));
     local(960,540,zoom*(.83+.17*ease(close)),0,()=>kinetic(plan.brand,0,0,248,fg,close,115,.4,800));
     C.restore()
  }

@@ -21,8 +21,8 @@ function liveLabel(s,u,t,text,pose,baseInk,sign,close){
  const h=clamp(.19+text.length*.105,.85,2.25);
  const alpha=(1-ramp(h,Math.min(h+.28,duration),elapsed))*(1-close);
  if(alpha<=0)return;
- C.save();C.font='800 '+size+'px Arial,"Noto Sans CJK SC",sans-serif';
- const tw=C.measureText(text).width;
+ C.save();const titleAdvance=titleWidth(text,size,800);
+ const tw=titleAdvance;
  const scale=Math.min(1,1640/Math.max(1,tw));
  const y=sign<0?120:H-120;
  const dx=safe.align==='left'?128+tw*scale/2:safe.align==='right'?W-128-tw*scale/2:W/2;
@@ -34,8 +34,8 @@ function liveLabel(s,u,t,text,pose,baseInk,sign,close){
 }
 function releaseMark(close,fg){
  if(close<=0)return;
- C.save();C.font='800 256px Arial,"Noto Sans CJK SC",sans-serif';
- const scale=Math.min(1,1580/Math.max(1,C.measureText(plan.brand).width));
+ C.save();const titleAdvance=titleWidth(plan.brand,256,800);
+ const scale=Math.min(1,1580/Math.max(1,titleAdvance));
  local(960,540,scale*(.79+.21*ease(close)),0,()=>kinetic(plan.brand,0,0,256,fg,close,115,.36,800),close);
  C.restore()
 }

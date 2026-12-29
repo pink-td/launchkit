@@ -67,9 +67,23 @@ function grad(x,y,x1,y1,...colors){
 function glow(x,y,r,c){
  if(r<=0)return;let g=C.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,c);g.addColorStop(1,'rgba(0,0,0,0)');disk(x,y,r,g)
 }
+function displayFont(text,size,weight){
+ const latin=/^[\x20-\x7e]+$/.test(text);
+ const bold=Number(weight)>=600||weight==="bold";
+ C.font=(bold?700:400)+' '+size+'px "Liberation Sans","WenQuanYi Zen Hei",sans-serif';
+ C.fontKerning='normal';
+ C.letterSpacing=(latin && size>=82 ? -Math.min(.028,(size-82)/4000)*size : 0)+'px';
+ return C.measureText(String(text)).width;
+}
 function type(s,x,y,size,ink='#12131b',weight=800,align='center',width=1820){
- C.font=weight+' '+size+'px "Arial","Noto Sans CJK SC","WenQuanYi Micro Hei",sans-serif';
- C.textAlign=align;C.textBaseline='middle';color(ink);C.fillText(String(s),x,y,width);glyphs.push([s,x,y,size])
+ C.save();
+ try{
+   const tw=displayFont(s,size,weight);
+   const fit=Math.min(1,width/Math.max(1,tw));
+   C.textAlign=align;C.textBaseline='middle';color(ink);
+   C.translate(x,y);C.scale(fit,fit);C.fillText(String(s),0,0);
+   glyphs.push([s,x,y,size*fit])
+ }finally{C.restore()}
 }
 function entity(id,visual,x,y,w,h,fn){
  const a=C.getTransform(),p=a.transformPoint({x,y});

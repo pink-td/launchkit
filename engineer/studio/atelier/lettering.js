@@ -18,7 +18,7 @@ function intro(u){
    local(960,540,.56+.44*spring((u-.46)/.38),0,()=>{
      C.shadowBlur=64;C.shadowColor=plan.paper;
      let size=Math.min(448,1460/Array.from(plan.token).length);
-     C.font='900 '+size+'px "Arial","Noto Sans CJK SC",sans-serif';
+     displayFont(plan.token,size,900);
      C.lineJoin='round';C.lineWidth=26;C.strokeStyle=plan.paper;C.textAlign='center';C.textBaseline='middle';C.strokeText(plan.token,0,0,1580);
      C.shadowBlur=0;
      type(plan.token,0,0,size,plan.ink,900,'center',1580)

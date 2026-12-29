@@ -202,3 +202,26 @@ seam.last=57;
 events[0].splitBySpace=false;
 assert.equal(get(50)[2],5);
 """,text=True,check=True)
+
+    def test_display_titles_keep_words_and_graphemes(self):
+        here=Path(__file__).parent
+        stage=(here/"stage.js").read_text("utf8")
+        fonts=stage[stage.index("function displayFont("):stage.index("function entity(")]
+        kit=(here/"motionkit.js").read_text("utf8")
+        runs=kit[kit.index("const titleSegments="):kit.index("function kinetic(")]
+        subprocess.run(["node","-"],input=fonts+runs+r"""
+const assert=require("node:assert/strict");
+let scale;
+const C={save(){},restore(){},translate(){},scale(x,y){scale=[x,y]},fillText(){},
+ measureText(t){return {width:Array.from(t).length*100}}};
+const glyphs=[],color=()=>{};
+assert.deepEqual(titleRuns("Cafe\u0301 中文 V2.0"),["Cafe\u0301"," ","中","文"," ","V2.0"]);
+assert.equal(titleRuns("👩‍💻").length,1);
+assert.equal(titleWidth("",140,700),0);
+assert.ok(titleWidth("确认。",140,700)<300);
+assert.equal(titleLayout("API中文",100,700).runs[0].em,93);
+assert.equal(titleLayout("API",100,700).runs[0].em,100);
+type("A".repeat(50),0,0,200,"white",700,"center",1500);
+assert.deepEqual(scale,[.3,.3]);
+assert.equal(glyphs[0][3],60);
+""",text=True,check=True)

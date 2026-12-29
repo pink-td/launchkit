@@ -49,15 +49,42 @@ function live(s,t,zoom=1,margin=0,radius=0){
  let z=clamp(zoom,1,5),w=1536/z,h=864/z;
  panel(s,t,[clamp(ax-w/2,0,1536-w),clamp(ay-h/2,0,864-h),w,h],[margin,margin*9/16,W-2*margin,H-margin*9/8],radius)
 }
+const titleSegments=new Intl.Segmenter('und',{granularity:'grapheme'});
+const latinToken=/^[\p{Script=Latin}\p{Number}\p{Mark}._+-]+$/u;
+function titleRuns(str){
+ const groups=[];
+ for(const {segment} of titleSegments.segment(String(str))){
+   if(groups.length && latinToken.test(segment) && latinToken.test(groups.at(-1)))groups[groups.length-1]+=segment;
+   else groups.push(segment)
+ }
+ return groups
+}
+function titleLayout(str,size,weight){
+ const mixed=/\p{Script=Han}/u.test(str);
+ let width=0;
+ const runs=titleRuns(str).map(text=>{
+   const em=mixed && latinToken.test(text)?size*.93:size;
+   const advance=displayFont(text,em,weight);
+   const trim=/^[，。、；：！？]$/.test(text)?advance*.32:0;
+   const x=width+advance/2-(/^[。、]$/.test(text)?0:trim*.35);
+   width+=advance-trim;
+   return {text,em,x,advance}
+ });
+ return {runs,width}
+}
+function titleWidth(str,size,weight){
+ return titleLayout(str,size,weight).width
+}
 function kinetic(str,x,y,size,ink,u,travel=90,stagger=.36,weight=800){
- let txt=Array.from(str);if(!txt.length)return;
- C.save();C.font=weight+' '+size+'px Arial,"Noto Sans CJK SC",sans-serif';
- let widths=txt.map(c=>C.measureText(c).width),left=-widths.reduce((a,b)=>a+b,0)/2;
- for(let j=0;j<txt.length;j++){
-  let p=clamp((u-stagger*j/txt.length)/(1-stagger)),d=1-ease(p);
-  local(x+left+widths[j]/2,y+travel*d,1-d*.2,d*.08,()=>type(txt[j],0,0,size,ink,weight),p*3);
-  left+=widths[j]
- } C.restore()
+ C.save();
+ const {runs,width}=titleLayout(str,size,weight);
+ for(let j=0;j<runs.length;j++){
+  const {text,em,x:centre,advance}=runs[j];
+  const p=clamp((u-stagger*j/runs.length)/(1-stagger)),d=1-ease(p);
+  if(text.trim())local(x+centre-width/2,y+travel*d,1-d*.2,d*.08,
+    ()=>type(text,0,0,em,ink,weight,'center',Math.max(1820,advance)),p*3);
+ }
+ C.restore()
 }
 function reveal(x,y,r,draw){
  C.save();C.beginPath();C.arc(x,y,Math.max(.0001,r),0,TAU);C.clip();draw();C.restore()

@@ -19,7 +19,7 @@ function titlePass(draw,s,u){
  type=function(str,x,y,size,ink,weight=800,align='center',width=1820){
    const m=C.getTransform(),p=m.transformPoint({x,y}),factor=Math.hypot(m.a,m.b)/unit;
    if(size*factor<82||align!=='center'||String(str).length<2)return title(...arguments);
-   C.save(); C.font=weight+' '+size+'px "Arial","Noto Sans CJK SC","WenQuanYi Micro Hei",sans-serif';
+   C.save(); displayFont(str,size,weight);
    const w=Math.min(width,C.measureText(String(str)).width)*factor;
    C.restore();
    jobs.push({m,args:[...arguments],alpha:C.globalAlpha,h:size*factor,w,x:p.x/unit,y:p.y/unit});
@@ -133,12 +133,12 @@ function composeLive(s,u,t,beat,D,draw) {
 
  rect(0,bottom?H-pad:0,W,pad,'rgba(8,10,17,.88)');
  C.save();
- C.font='800 '+size+'px Arial,"Noto Sans CJK SC",sans-serif';
- const scale=Math.min(1,(W-182)/Math.max(1,C.measureText(copy).width));
+ const titleAdvance=titleWidth(copy,size,800);
+ const scale=Math.min(1,(W-182)/Math.max(1,titleAdvance));
  const enter=clamp(u*s.seconds/.51),exit=last?0:ramp(s.seconds-.25,s.seconds,u*s.seconds);
  const slide=(1-ease(enter))*direction*34;
  const alignLeft=safe.align==='left',right=safe.align==='right';
- const tw=C.measureText(copy).width*scale;
+ const tw=titleAdvance*scale;
  const x0=alignLeft?96+tw/2:right?W-96-tw/2:W/2;
  const rgb=(safe.ink||'#FFFFFF').match(/[0-9a-fA-F]{2}/g)?.map(x=>parseInt(x,16))||[255,255,255];
  const c=rgb[0]*.21+rgb[1]*.72+rgb[2]*.07<129?blendInk(safe.ink,'#ffffff',.48):safe.ink||'#fff';
