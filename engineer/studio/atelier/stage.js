@@ -47,6 +47,21 @@ for(const name of ["translate","scale","rotate","transform","moveTo","lineTo","a
    if((typeof v==="number" && (!Number.isFinite(v)||Math.abs(v)>1e7))||v===undefined)
     throw Error("invalid geometry "+name)
   }
+  if((name==="fillText"||name==="strokeText") && plan.titleReview){
+   if(plan.titleReview==="clean")return;
+   if(C.globalAlpha>.01 && String(args[0]).trim()){
+    const [text,x,y,limit]=args,m=C.measureText(text),matrix=C.getTransform();
+    const scale=limit===undefined?1:Math.min(1,limit/Math.max(m.width,.001));
+    const pad=name==="strokeText"?C.lineWidth/2:0;
+    const points=[];
+    for(const dx of [-m.actualBoundingBoxLeft-pad,m.actualBoundingBoxRight+pad])
+     for(const dy of [-m.actualBoundingBoxAscent-pad,m.actualBoundingBoxDescent+pad])
+      points.push(matrix.transformPoint({x:x+dx*scale,y:y+dy}));
+    const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
+    marks.push({title:String(text),alpha:C.globalAlpha,font:C.font,
+     bounds:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]});
+   }
+  }
   return run(...args)
  }
 }

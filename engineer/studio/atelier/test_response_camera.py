@@ -225,3 +225,24 @@ type("A".repeat(50),0,0,200,"white",700,"center",1500);
 assert.deepEqual(scale,[.3,.3]);
 assert.equal(glyphs[0][3],60);
 """,text=True,check=True)
+
+    def test_clean_pass_rejects_camera_drift_and_reports_clipping(self):
+        from title_review import review
+        clean=dict(i=4,time=.2,media=7,used=True,objects={},marks=[[0,2,5,8]])
+        title=dict(title="Words",bounds=[-1,20,300,65],alpha=1)
+        written=dict(clean,marks=clean["marks"]+[title])
+        report=review([written],[clean],960)
+        self.assertEqual(report["outside"],[[4,"Words"]])
+        self.assertEqual(report["visibleFrames"],{"Words":1})
+        for bad in ([],[written],[dict(clean,media=8)],[dict(clean,marks=[])],[dict(clean,i=5)]):
+            with self.assertRaises(ValueError):
+                review([written],bad,960)
+
+
+    def test_title_runs_keep_duplicates_and_gaps(self):
+        from title_review import review
+        clean=[dict(i=i,time=i/30,media=i,used=True,objects={},marks=[]) for i in range(5)]
+        token=dict(title="试",bounds=[10,20,40,60],alpha=1)
+        written=[dict(a,marks=[token,token] if a["i"]!=2 else []) for a in clean]
+        result=review(written,clean,960)
+        self.assertEqual(result["runs"],[dict(tokens=["试","试"],start=i,end=i+2) for i in [0,3]])
