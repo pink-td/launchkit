@@ -39,7 +39,9 @@ class Guard(IsolatedAsyncioTestCase):
         self.assertIn("remaining",json.loads(row[1]))
         self.t.snapshot = lambda k: self.order if k=="critique" else {"profile":{}}
         self.t.decide=AsyncMock(return_value=dict(summary="ok",releaseBlockers=[]))
-        with patch.object(premiere,"effective_story",return_value={}):
+        with patch.object(premiere,"plan_for",return_value=dict(
+                frames=450,clips=[[0,450,0,0]],events=[],score="A",brand="demo",
+                scenes=[dict(id=0,seconds=15,start=0,end=450,events=[],words="")])):
             data=await premiere.approve(self.t,"")
         self.assertFalse(data["humanApproved"])
         self.assertTrue(data["decision"]["releaseBlockers"])
@@ -95,7 +97,9 @@ class Guard(IsolatedAsyncioTestCase):
             return {"returnTo":"none", "profile":{}}
         t.snapshot = snapshot
         t.decide = AsyncMock(side_effect=lambda *a, **kw: dict(summary="ok",releaseBlockers=[]))
-        with patch.object(premiere,"effective_story",return_value={}):
+        with patch.object(premiere,"plan_for",return_value=dict(
+                frames=450,clips=[[0,450,0,0]],events=[],score="A",brand="demo",
+                scenes=[dict(id=0,seconds=15,start=0,end=450,events=[],words="")])):
             result = await premiere.approve(t,"")
             self.assertEqual(result["decision"]["releaseBlockers"][0]["unresolved"],order["task"])
             t.ledger.put("inspection", {"pickup":""}, ["take"])

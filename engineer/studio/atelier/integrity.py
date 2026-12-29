@@ -47,6 +47,13 @@ def approved_media(folder, audit):
         if rows["candidate"][0]!=audit["version"] or rows["reviewFile"][1]!=audit:return False
         a=rows["candidate"][1]
         if audit["approval"]!=a:return False
+        if "timeline" in a:
+            clock = a["timeline"]
+            verified = audit.get("verifiedClock", {})
+            if (verified.get("version") != clock["version"]
+                    or verified.get("frames") != clock["frames"]
+                    or audit["media"]["frames"] != clock["frames"]):
+                return False
         for ref,scope in (("score","soundLock"),("cut","cut"),("assembly","assembly")):
             if a[ref]!=rows[scope][0]:return False
         if rows["soundLock"][1]["choose"] not in ("A","B"):return False

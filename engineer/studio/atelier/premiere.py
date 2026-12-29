@@ -6,10 +6,12 @@ from screening import watch, evidence_titles
 from integrity import approved_media, archive_print
 from repair_guard import attempt as attempt_repair
 import shutil
+import timeline_lock
 
 
-def effective_story(t):
-    p = plan_for(t)
+def effective_story(t, p=None):
+    if p is None:
+        p = plan_for(t)
     return dict(
         brand=p["brand"],
         task=t.snapshot("sourceCopy"),
@@ -162,12 +164,29 @@ async def revise(t, order, author="review"):
         return False
 
 
+def approval_clock(t, plan):
+    take = t.snapshot("take")
+    reader = Reader(t.path / take["folder"]) if take.get("folder") and plan["events"] else Blank()
+    try:
+        keys = ("cut", "assembly", "soundLock", "take", "plates", "typeMap",
+                "blocking", "concert", "mix" + plan["score"])
+        return timeline_lock.seal(plan, {key:t.ledger.head(key) for key in keys}, reader.index)
+    finally:
+        reader.file.close()
+
+
 async def approve(t, goal):
+    plan = plan_for(t)
+    clock = approval_clock(t, plan)
+    story = effective_story(t, plan)
+    story["timeline"] = dict(version=clock["version"], frames=clock["frames"],
+                             intervals=[[r["start"],r["end"]] for r in clock["parts"]],
+                             holds=clock["holds"])
     s = t.snapshot("critique")
     data = await t.decide(
         "director",
         "请逐条核对实拍、文案、音画信号和审片决定。不得声称自己看过音视频。没有事件的场景允许纯图形和动态字，missing数组为空则没有漏用已选事件。记录summary及releaseBlockers数组。候选仅供人工诊断，存在阻断项不能标成可发布。"
-        + J([s, effective_story(t), t.snapshot("assembly")["profile"]])
+        + J([s, story, t.snapshot("assembly")["profile"]])
         + goal,
         "summary releaseBlockers",
         src="review",
@@ -182,7 +201,9 @@ async def approve(t, goal):
         data["releaseBlockers"].append(dict(
             kind="source", unresolved=pickup, inspection=t.ledger.head("inspection"),
             nextStep="补拍并复核，或由导演收缩主张后重新核验素材"))
+    timeline_lock.match(clock, approval_clock(t, plan_for(t)))
     return dict(
+        timeline=clock,
         decision=data,
         assembly=t.ledger.head("assembly"),
         score=t.ledger.head("soundLock"),
@@ -234,10 +255,11 @@ async def review_cut(t):
         ["assembly", "inspection", "visualRead"],
         lambda goal: critique(t, goal),
     )
+    t.ledger.put("approvalPolicy", sha(HERE / "timeline_lock.py"))
     t.register(
         "candidate",
         "director",
-        ["assembly", "critique", "soundLock", "cut", "inspection"],
+        ["assembly", "critique", "soundLock", "cut", "inspection", "approvalPolicy"],
         lambda goal: approve(t, goal),
     )
     for attempt in range(4):
@@ -322,6 +344,9 @@ def output(t, diagnostic=False):
         or active["cut"] != t.ledger.head("cut")
     ):
         raise ValueError("stale candidate")
+    clock = approval_clock(t, p)
+    if not diagnostic:
+        timeline_lock.match(active.get("timeline"), clock)
     script = (f / a["program"]).read_text("utf8")
     wav = f / ("master" + p["score"] + ".wav")
     if (
@@ -364,6 +389,8 @@ def output(t, diagnostic=False):
                 evidence.extend(load(path.with_suffix(".json"))["frames"])
     finally:
         rd.file.close()
+    verified_clock = timeline_lock.verify(clock, evidence)
+    timeline_lock.match(clock, approval_clock(t, plan_for(t)))
     record = check_frames(p, evidence)
     if any(s["missing"] for s in record):
         missing = next(s for s in record if s["missing"])
@@ -413,6 +440,7 @@ def output(t, diagnostic=False):
         audioRights=rights,
         layerOptions=(t.snapshot("plates") or {}).get("options",[]),
         approval=active,
+        verifiedClock=verified_clock,
         parts=parts,
         humanReview="pending",
         creativeRating=None,
