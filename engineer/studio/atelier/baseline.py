@@ -30,7 +30,7 @@ def revision(repo):
 
 
 def policy():
-    value = os.getenv("LK_DIRECTION", "legacy")
+    value = os.getenv("LK_DIRECTION", "director")
     if value not in ("legacy", "director"):
         raise ValueError("invalid LK_DIRECTION")
     return value
@@ -40,11 +40,25 @@ def runtime():
     here = Path(__file__).resolve().parent
     files = [p for p in here.iterdir() if p.suffix in (".py", ".js")
              and not p.name.startswith(("test_", "check_"))]
-    return {p.name: sha(p) for p in sorted(files)}
+    root = here.parents[1]
+    files.extend([root/"source.py",root/"machine.py",root/"vm"/"guest.py",
+                  here.parent/"team.py",root/"brain.py"])
+    return {p.relative_to(root).as_posix(): sha(p) for p in sorted(files)}
+
+
+def worker_image():
+    if os.getenv("LK_OFFLINE") == "1":
+        return None
+    result = machine.cmd("image","inspect","--format","{{.Id}}",machine.IMAGE)
+    value = result.stdout.decode("ascii").strip()
+    if result.returncode or not re.fullmatch(r"sha256:[a-f0-9]{64}",value):
+        raise RuntimeError("local worker image is unavailable")
+    return value
 
 
 def freeze(folder, repo, resolve, prompt, model):
     safe(repo)
+    image_id = worker_image()
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "baseline"
     ledger = folder / "ledger.db"
@@ -67,7 +81,7 @@ def freeze(folder, repo, resolve, prompt, model):
             checked(stage, repo, revision(repo))
             save(stage / "manifest.json", dict(
                 schema=1, url="https://github.com/" + repo, source=source, prompt=prompt,
-                model=model, image=machine.IMAGE, fps=30, engine=runtime(),
+                model=model, image=machine.IMAGE, imageId=image_id, fps=30, engine=runtime(),
                 direction=policy(), aesthetic=1, camera=1, production=1,
                 calls=int(os.getenv("LK_CALL_LIMIT", "160")),
                 tokens=int(os.getenv("LK_TOKEN_LIMIT", "0"))))
@@ -81,6 +95,7 @@ def freeze(folder, repo, resolve, prompt, model):
             or manifest.get("prompt") != prompt or manifest.get("model") != model
             or manifest.get("direction") not in ("legacy", "director")
             or os.getenv("LK_DIRECTION", manifest["direction"]) != manifest["direction"]
+            or manifest.get("imageId") != image_id
             or manifest.get("engine") != runtime() or manifest.get("image") != machine.IMAGE):
         raise ValueError("changed job inputs: restore frozen configuration or create a new revision")
     return checked(target, repo, revision(repo)), manifest

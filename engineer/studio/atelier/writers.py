@@ -46,8 +46,10 @@ class Crew(Team):
             raise asyncio.CancelledError
         if self.billing_blocked:
             raise RuntimeError("DeepSeek HTTP 402")
+        if os.getenv("LK_OFFLINE") == "1":
+            raise costs.Halt("离线模式，未发送模型请求")
         config = settings()
-        if hasattr(self, "baseline") and self.baseline["model"] != config[2] and os.getenv("LK_OFFLINE") != "1":
+        if hasattr(self, "baseline") and self.baseline["model"] != config[2]:
             raise ValueError("model changed during production")
         return await costs.invoke(self, who, messages, tools, cap, config)
 

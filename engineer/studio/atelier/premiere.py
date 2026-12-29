@@ -495,8 +495,13 @@ def output(t, diagnostic=False):
 
 
 async def produce(repo):
+    import machine
     t = Crew(repo)
+    # production.py runs one job per child process, including VM launches on worker threads.
+    previous_image = machine.IMAGE
     try:
+        if t.baseline["imageId"]:
+            machine.IMAGE = t.baseline["imageId"]
         register(t)
         restore_master(t)
         await review_cut(t)
@@ -516,6 +521,7 @@ async def produce(repo):
         t.notify("已生成待审片版本 · " + str(result["media"]["frames"] / 30) + " 秒")
         return result
     finally:
+        machine.IMAGE = previous_image
         await t.close()
 
 

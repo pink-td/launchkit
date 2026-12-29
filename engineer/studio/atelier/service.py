@@ -23,6 +23,7 @@ def connect():
     db.row_factory = sqlite3.Row
     db.executescript("""pragma journal_mode=WAL;
  create table if not exists projects(id primary key,repo,brief,nonce unique,state,path,ts,lease,pid);
+ create table if not exists project_direction(project primary key, policy not null);
  create table if not exists feedback(id integer primary key,project,at,version,reason,ts,status);
  """)
     try:
@@ -69,6 +70,9 @@ def create(url, prompt="", nonce=""):
         ).fetchone()
         if (row["repo"], row["brief"]) != (r, prompt):
             raise HTTPException(409, "重复的请求标识")
+        if i == row["id"]:
+            from baseline import policy
+            d.execute("insert into project_direction values(?,?)", (i,policy()))
     return row["id"]
 
 
@@ -86,6 +90,10 @@ def execute(i):
                 return
         state = "incomplete"
         try:
+            with connect() as db:
+                row = db.execute("select policy from project_direction where project=?", (i,)).fetchone()
+            # Pre-migration tasks keep their recorded policy. Never infer it from a later launch.
+            policy = row[0] if row else load(Path(p["path"]) / "baseline" / "manifest.json").get("direction","legacy")
             (folder / "state.json").unlink(missing_ok=True)
             with (folder / "worker.log").open("ab") as log:
                 child = subprocess.Popen(
@@ -94,6 +102,7 @@ def execute(i):
                         os.environ,
                         LK_FILMS=str(folder),
                         LK_BRIEF=p["brief"],
+                        LK_DIRECTION=policy,
                         PYTHONUNBUFFERED="1",
                     ),
                     stdout=log,

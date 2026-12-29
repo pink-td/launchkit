@@ -82,3 +82,27 @@ class FrozenJob(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "archive revision"):
             Crew(self.repo)
         self.assertFalse((build.area(self.repo) / "baseline").exists())
+
+    async def test_job_creation_fixes_policy_before_launch(self):
+        import service
+        from unittest.mock import Mock
+        with patch.object(service,"REG",self.root/"registry.db"), patch.object(service,"ROOT",self.root):
+            os.environ.pop("LK_DIRECTION",None)
+            project=service.create("https://github.com/sample/demo",nonce="one")
+            os.environ["LK_DIRECTION"]="legacy"
+            self.assertEqual(project,service.create("https://github.com/sample/demo",nonce="one"))
+            other=service.create("https://github.com/sample/demo",nonce="two")
+            with patch.object(service.subprocess,"Popen",return_value=Mock(pid=7)) as worker:
+                for key,expected in [(project,"director"),(other,"legacy")]:
+                    service.execute(key)
+                    self.assertEqual(worker.call_args.kwargs["env"]["LK_DIRECTION"],expected)
+            with patch.dict(os.environ,LK_DIRECTION="unknown"), self.assertRaises(ValueError):
+                service.create("https://github.com/sample/demo",nonce="bad")
+            with service.connect() as db:
+                self.assertEqual(db.execute("select count(*) from projects").fetchone()[0],2)
+
+    async def test_changed_image(self):
+        with patch("baseline.worker_image",return_value="sha256:"+"a"*64):
+            await self.run_job()
+        with patch("baseline.worker_image",return_value="sha256:"+"b"*64), self.assertRaises(ValueError):
+            Crew(self.repo)
