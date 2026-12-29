@@ -21,6 +21,9 @@ class RangeCache(TestCase):
         changed(lambda:p["clips"][2].__setitem__(2,2.1),[2])
         changed(lambda:p.update(paths={"2":{"camera":"locked"}}),[2])
         changed(lambda:p["paths"].update({"1":{"camera":"locked"}}),[0,1])
+        changed(lambda:scenes[2].update(attention=dict(readFrames=16,focus="result")),[2])
+        changed(lambda:scenes[2]["attention"].update(readFrames=22),[2])
+        changed(lambda:scenes[2]["attention"].update(focus="input"),[2])
         changed(lambda:p.update(seed=33),[0,1,2])
         changed(lambda:p.update(titleReview="clean"),[0,1,2])
 
