@@ -17,6 +17,10 @@ def constraints(plan):
             safe = max(10, math.ceil((hi-lo) * (16 if e["op"]=="drag" else 10)))
             minimum = max(minimum, math.ceil(original * safe / span))
             maximum = min(maximum, math.floor(original * ((hi-lo)*30*3.8+36)/span))
+        reading = scene.get("attention", {}).get("readFrames", 0)
+        if reading > original:
+            raise ValueError("scene too short for approved reading time")
+        minimum = max(minimum, reading)
         allowed.append([scene["id"], original, min(minimum,original), max(maximum,original)])
     return allowed
 

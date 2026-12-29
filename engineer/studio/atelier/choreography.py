@@ -50,6 +50,7 @@ def context_for(t):
             for o in (t.snapshot("plates") or {}).get("objects", [])
         ],
         sceneEnds=[s["events"][-1]["id"] if s["events"] else None for s in p["scenes"]],
+        **({"direction":p["direction"]} if "direction" in p else {}),
         value=p["idea"],
         bpm=p["bpm"],
         story=[
@@ -172,6 +173,8 @@ def shots(t):
                 scene=ctx["story"][i],
                 last=i == len(p["scenes"]) - 1,
             )
+            if "attention" in s:
+                dataFor["attention"] = s["attention"]
             vote = (t.snapshot("concert") or {}).get("brief", {})
             refs = {e["id"] for e in s["events"]}
             dataFor["meeting"] = dict(

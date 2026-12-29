@@ -51,6 +51,8 @@ def facts(t):
             for s in cut["scenes"]
         ],
     }
+    if "direction" in cut:
+        hints["direction"] = cut["direction"]
     if not cut["events"]:
         return hints
     from projector import Reader
@@ -89,6 +91,8 @@ def facts(t):
 
 def compact(data):
     return {k: data[k] for k in ("brand", "purpose", "objects", "scenes")} | {
+        **({"direction": {k:v for k,v in data["direction"].items() if k!="inputs"}}
+           if "direction" in data else {}),
         "timing": data["timing"],
         "events": [
             [

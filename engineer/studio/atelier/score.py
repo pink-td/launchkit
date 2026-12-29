@@ -521,6 +521,10 @@ def register_audio(t):
             + tracks
             + goal
         )
+        if "direction" in plan:
+            direction = plan["direction"]
+            prompt = prompt.replace("按场替换和声、配器、节奏重音", "依据情绪发展安排乐句，允许跨场延续、无鼓段或留白")
+            prompt += J([direction["intent"]["sound"], direction["ruling"]["sound"]])
         prompt += (
             "\n配乐人负责节奏时尚感，不要8bit游戏音乐。"
             + (

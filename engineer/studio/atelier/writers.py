@@ -414,6 +414,8 @@ class Crew(Team):
 
 
 def register_story(t):
+    import intent
+    autonomous = intent.active(t)
     names = sorted(t.files, key=len)
     docs = "\n".join(t.read(k) for k in names if re.match("(?i)^readme(\\.|$)", k))[
         :4900
@@ -456,9 +458,10 @@ def register_story(t):
             "builder",
             "勘察可运行路径，工具查证。只做一次轻量勘察，输出不超过400字。routes 按成功率排序，每项给执行入口、依赖、隔离环境启动方式和局限；proposal 给导演拍摄建议。A原组件或官方示例 B原前端+有状态模拟 C示意 D完整应用。"
             + goal
-            + info,
+            + info + (intent.SCOUT if autonomous else ""),
             "routes proposal",
             turns=4,
+            valid=intent.scout if autonomous else None,
         )
 
     async def pitch(goal):
@@ -467,8 +470,9 @@ def register_story(t):
             "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。requests 只列关键镜头的实际拍摄要求，每项不超过90字，勿要求摄影搭建不存在的功能或修改产品源代码。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
             + goal
             + J([t.snapshot(k) for k in ["understanding", "position", "scout"]])
-            + t.brief,
+            + t.brief + (intent.PITCH if autonomous else ""),
             "brief requests motion music",
+            valid=intent.pitch if autonomous else None,
         )
 
     async def design(goal):
@@ -493,7 +497,8 @@ def register_story(t):
         "understanding", "research", ["repository", "request", "contextPolicy"], facts
     )
     t.register("position", "marketing", ["understanding"], market)
-    t.register("scout", "builder", ["repository", "request"], scout)
+    scout_inputs = ["repository", "request"] + (["baseline"] if autonomous else [])
+    t.register("scout", "builder", scout_inputs, scout)
     t.register("story", "director", ["scout", "position"], pitch)
     t.register("design", "motion", ["story"], design)
     t.register("soundBrief", "music", ["story"], sound)

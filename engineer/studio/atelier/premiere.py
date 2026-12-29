@@ -13,6 +13,7 @@ def effective_story(t):
     return dict(
         brand=p["brand"],
         task=t.snapshot("sourceCopy"),
+        **({"direction":p["direction"]} if "direction" in p else {}),
         scenes=[
             dict(id=s["id"], words=s["words"], actions=len(s["events"]))
             for s in p["scenes"]

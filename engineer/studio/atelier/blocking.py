@@ -79,7 +79,7 @@ def register(t):
             (DIRECTOR if director else LEGACY) +
             '若导演文字与提案色彩冲突，仅对需要调整的场号在treatments填入ink或native或paper。严禁用事件号作键，沿用导演色彩时直接返回空对象{}。'
             '动作数据为事件编号,场号,类型,控件,起帧,触发帧,结束帧,可拆分的真实区域[操作框,反馈框]或空数组。框为1536×864原片的左上xy宽高。宽条可交接后退出，避免连续上下排列。'+
-            J(dict(events=fields,goals=[s["purpose"] for s in plan["scenes"]],decision=resolution["brief"]["decisions"],
+            J(dict(events=fields,**({"direction":plan["direction"]} if "direction" in plan else {}),goals=[s["purpose"] for s in plan["scenes"]],decision=resolution["brief"]["decisions"],
                    treatments={str(s["id"]):shot["treatment"] for s,shot in zip(plan["scenes"],resolution["shots"])},sync=resolution["brief"]["hits"])),
             check,min(7000,1200+len(fields)*110))
         return dict(idea=response["idea"],tracks=resolve(response["moves"],plan,director),

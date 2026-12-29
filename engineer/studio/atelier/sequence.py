@@ -221,6 +221,8 @@ def briefplan(plan):
 
 
 def attach(t):
+    import intent
+    autonomous = intent.active(t)
     register_capture(t)
 
     async def media(goal):
@@ -349,7 +351,9 @@ def attach(t):
             if a["events"] and not selected:
                 raise ValueError("已有可用实拍却没有采用；说明缺口或选择有效事件")
             d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
-            compile_cut(d, a)
+            compiled = compile_cut(d, a)
+            if autonomous:
+                intent.decision(d, compiled, t.snapshot("story"))
             if a["events"]:
                 lead = next(i for i, r in enumerate(d["scenes"]) if r["use"])
                 if (
@@ -373,6 +377,15 @@ def attach(t):
         context.append(dict(verifiedMount=verified_mount(t,t.snapshot("take"),load(t.path/t.snapshot("take")["folder"]/"recipe.json")) if t.snapshot("take").get("folder") else None))
         prompt += " 目标是直接让人看到产品的价值。真实素材足够时，开场尽快给出核心改变，不能先放多段无实拍的介绍。纯图形段不要描述没有画面证据的工具操作。能用独立图层时尽量以它作为节点衔接场景，明确其所在实拍事件在场内的节奏。无事件素材无法证实功能。"
 
+        if autonomous:
+            context.append(dict(intent=t.snapshot("story")["intent"],
+                                feasibility=t.snapshot("scout")["feasibility"],
+                                design=t.snapshot("design")))
+            prompt = prompt.replace("动态图形和真实局部穿插，", "").replace(
+                "宁可拆分动作让节奏轻快，", "").replace("能用独立图层时尽量以它作为节点衔接场景", "按表达目的选用真实图层")
+            prompt = prompt.replace("跨镜头连续变化", "交接目的与手法，可保持固定构图")
+            prompt = prompt.replace("让动作触发下一种形态、布局或材质，动词直接变为对象，产品结果带来情绪高潮。短中文词嵌入视觉运动", "依据可见结果组织情绪和视线。文字服务主焦点")
+            prompt += intent.EDIT
         data = await t.decide(
             "director",
             prompt
@@ -389,7 +402,13 @@ def attach(t):
             src="review",
             valid=check,
         )
-        return compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
+        plan = compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
+        if autonomous:
+            direction = intent.decision(data, plan, t.snapshot("story"))
+            direction["inputs"] = {k: t.ledger.head(k) for k in
+                                   ("story","scout","design","inspection","soundBrief","plates")}
+            intent.attach(plan, direction)
+        return plan
 
     t.register("assets", "builder", ["take"], media)
     t.ledger.put("evidencePolicy", dict(version=3))
