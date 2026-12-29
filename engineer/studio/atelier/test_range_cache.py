@@ -40,3 +40,20 @@ class RangeCache(TestCase):
             self.assertFalse(cached_range(movie,trace,2,4,960))
             trace.write_text("{")
             self.assertFalse(cached_range(movie,trace,2,4,960))
+
+    def test_archived_inputs_never_read_latest_or_guess_an_ambiguous_parent(self):
+        import sqlite3
+        from review_export import linked_input
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("create table versions(hash,scope,content,parents)")
+        db.executemany("insert into versions values(?,?,?,?)",[
+            ("a","take",'{"raw":"first"}',"{}"),
+            ("b","take",'{"raw":"second"}',"{}"),
+            ("c","scene","{}",'{"take":"a"}'),
+            ("d","scene","{}",'{"take":"b"}')])
+        self.assertEqual(linked_input(db,{"scene":"c"},"take"),{"raw":"first"})
+        self.assertEqual(linked_input(db,{"scene":"c"},"unknown"),{})
+        for parents in ({"x":"c","y":"d"},{"x":"missing"}):
+            with self.assertRaises(ValueError):
+                linked_input(db,parents,"take")

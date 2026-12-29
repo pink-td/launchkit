@@ -29,6 +29,43 @@ def fetch_version(db, key):
     return json.loads(x[0]), json.loads(x[1])
 
 
+def linked_input(db,links,name):
+    """Walk only parents of the selected version, never current project heads."""
+    pending=list(links.values())
+    seen=set()
+    found=set()
+    while pending:
+        key=pending.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        row=db.execute("select scope,parents from versions where hash=?",(key,)).fetchone()
+        if not row:
+            raise ValueError("missing source revision")
+        if row[0]==name:
+            found.add(key)
+        else:
+            pending.extend(json.loads(row[1]).values())
+    if len(found)>1:
+        raise ValueError("ambiguous archived "+name)
+    return fetch_version(db,found.pop())[0] if found else {}
+
+
+def restore_framing(media,p,bands,coverage):
+    from framing import study,bind_regions
+    from picture import measure_responses
+    from projector import join_windows
+    for scene in p["scenes"]:
+        for event in scene["events"]:
+            event["bands"]=bands.get(event["id"],[])
+    if "paths" in p:
+        p["coverage"]={str(x["id"]):x for x in coverage.get("events",[])}
+        join_windows(p,p["paths"])
+        p["details"]=study(media,p)
+        bind_regions(p)
+        measure_responses(media,p)
+
+
 def review(f, dest):
     dest.mkdir(exist_ok=True, parents=True)
     db = sqlite3.connect((f / "ledger.db").as_uri() + "?mode=ro", uri=True)
@@ -37,8 +74,21 @@ def review(f, dest):
     ).fetchone()[0]
     a, links = fetch_version(db, assembly)
     p, refs = fetch_version(db, links["cut"])
-    assets, raw = fetch_version(db, refs["assets"])
-    take, _ = fetch_version(db, raw["take"])
+    if "assets" in refs:
+        assets, raw = fetch_version(db, refs["assets"])
+        take, _ = fetch_version(db, raw["take"])
+    else:
+        assets=linked_input(db,links,"assets")
+        take=linked_input(db,links,"take")
+        if not assets or not take:
+            raise ValueError("unbound archived capture")
+        known={e["id"]:e for e in assets["events"]}
+        for scene in p["scenes"]:
+            for event in scene["events"]:
+                original=known.get(event["id"])
+                if not original or any(event.get(k)!=original.get(k) for k in
+                                       ("op","x","y","x2","y2","transitionKey")):
+                    raise ValueError("archived cut does not match its capture")
     sound, buses = fetch_version(db, links["soundLock"])
     tag = sound["choose"]
     bus, mix_inputs = fetch_version(db, buses["mix" + tag])
@@ -94,9 +144,7 @@ def review(f, dest):
     if audit.get("approval", {}).get("assembly") == assembly:
         objections.update(disputed(audit.get("finalFrameRead", {}).get("report", {})))
     bands = change_bands(media, assets["events"])
-    if "blocking" in mix_inputs:
-        from framing import study
-        p["details"] = study(media, p)
+    restore_framing(media,p,bands,linked_input(db,links,"coverageMap") if "paths" in p else {})
     srcs = []
     removed = []
     for s in p["scenes"]:
@@ -109,8 +157,6 @@ def review(f, dest):
         srcs.append(js)
         if not s["events"]:
             continue
-        for e in s["events"]:
-            e["bands"] = bands.get(e["id"], [])
         # Keep the introduction. Withhold disputed and unsupported result captions.
         s["words"] = text.get("copy", {}).get(str(i), s["words"])
         if i > 0 and (i in objections or not audit.get("finalFrameRead")):

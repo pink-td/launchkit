@@ -116,9 +116,13 @@ def prepare_layers(t, p):
             t._details=study(t.path / take["folder"],p)
             t._detail_stamp=stamp
         p["details"]=t._details
-        for scene in p["scenes"]:
-            for event in scene["events"]:
-                detail=p["details"].get(str(event["id"]))
-                if detail and not event.get("bands"):
-                    event["bands"]=[box for box,_ in detail]
-                    event["splitBySpace"]=True
+        bind_regions(p)
+
+
+def bind_regions(p):
+    for scene in p["scenes"]:
+        for event in scene["events"]:
+            detail=p["details"].get(str(event["id"]))
+            if detail and not event.get("bands"):
+                event["bands"]=[box for box,_ in detail]
+                event["splitBySpace"]=True
