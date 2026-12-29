@@ -45,6 +45,32 @@ def space(audio, bpm):
     return np.tanh(mixed * 1.3)
 
 
+PRESENCE = butter(2,[1000,5800],fs=SR,btype="bandpass",output="sos")
+
+
+def cue_balance(music,effects,t,strong):
+    """Bounded adjustments for the attack only. Ignore isolated DC and silence."""
+    begin = max(0,round(t*SR))
+    end = min(len(music),round((t+.055)*SR))
+    if end<=begin:
+        return 0.,0.
+    start = max(0,begin-round(.025*SR))
+    def level(bus):
+        band = sosfilt(PRESENCE,bus[start:end],axis=0)[begin-start:]
+        return float(np.sqrt(np.mean(band**2)))
+    fx = level(effects)
+    if fx < 1e-6:
+        return 0.,0.
+    bed = level(music)
+    # When the effect already dominates, retain the unattenuated accompaniment.
+    target = .45 if strong else .22
+    desired = target*bed/fx
+    floor = .23 if strong else .18
+    depth = min(.67 if strong else .34, 1-np.sqrt(floor/max(floor,desired)))
+    boost = float(np.clip(desired*(1-depth),floor,.84 if strong else .42))-.18
+    return depth,boost
+
+
 def focus_mix(music, effects, cue, alignment, hard):
     """Make room in the presence band before an action and release on its reply."""
     if music.shape != effects.shape or music.ndim != 2 or music.shape[1] != 2:
@@ -72,8 +98,9 @@ def focus_mix(music, effects, cue, alignment, hard):
         strong = eid in hard
         answer = replies.get(eid, t+.24)
         hold = max(.035,min(.26, answer-t-.105))
-        envelope(duck,t-.135,t-.012,t+hold,t+hold+.16,.53 if strong else .24)
-        envelope(lift,t-.022,t-.003,t+.066,t+.18,.24 if strong else .12)
+        depth,boost = cue_balance(music,effects,t,strong)
+        envelope(duck,t-.135,t-.012,t+hold,t+hold+.16,depth)
+        envelope(lift,t-.022,t-.003,t+.066,t+.18,boost)
     # Leave bass and rhythmic pulse audible through the pause.
     low = sosfilt(butter(2,220,fs=SR,btype="lowpass",output="sos"), music,axis=0)
     bed = music - (music - low*.78)*duck[:,None]

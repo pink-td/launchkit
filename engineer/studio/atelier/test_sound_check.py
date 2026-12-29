@@ -97,3 +97,23 @@ class SoundCheck(TestCase):
         self.assertGreater(mix([3])[SR//2,0],mix([])[SR//2,0])
         np.testing.assert_array_equal(mix([3]),mix([3]))
         self.assertFalse(mix([3])[:SR//2].any())
+
+
+    def test_masked_actions_get_headroom_without_pumping_gaps(self):
+        from mastering import cue_balance, focus_mix
+        music = np.random.default_rng(4).normal(0,.06,(SR,2)).astype("float32")
+        silent = np.zeros_like(music)
+        cue=[[.5,"press",7]]
+        self.assertEqual(cue_balance(music,silent,.5,True),(0,0))
+        np.testing.assert_array_equal(focus_mix(music,silent,cue,[],[7]),
+                                      focus_mix(music,silent,[],[],[]))
+        faint = cue_balance(music,music*.08,.5,True)
+        clear = cue_balance(music,music*4,.5,True)
+        self.assertEqual(clear[0],0)
+        self.assertGreater(faint[0],clear[0])
+        self.assertGreater(faint[1],clear[1])
+        self.assertLessEqual(faint[0],.67)
+        self.assertLessEqual(faint[1],.66)
+        single=focus_mix(music,music*.08,cue,[],[7])
+        np.testing.assert_array_equal(single,focus_mix(music,music*.08,cue*2,[],[7]))
+        self.assertTrue(np.isfinite(single).all())
