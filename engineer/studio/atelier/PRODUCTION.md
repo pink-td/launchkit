@@ -52,3 +52,7 @@ python -S offline_checks.py replay ARCHIVE --out NEW
 ~~~
 
 diagnostic.py owner/repo 只在已保留分镜、实拍、对象、各场程序和混音的隔离运行目录中执行。将 LK_FILMS 指向该副本的父目录，保持 LK_OFFLINE=1。它重新写入副本的合成版本与诊断清单，可能使旧审片记录失效，禁止指向正在制作或已签收的原件。它不写 spot.mp4 或发布批准。关闭该 PowerShell 窗口后再从正常入口运行正式任务。
+
+## 本地等响盲听
+
+在制作运行环境中执行 `python -S listening_review.py 新目录 对照目录1 对照目录2`。每个输入目录需有 listen.json 和两份已授权的本地 listen.mp4，子目录名与清单键名一致。工具复核文件摘要、同画面视频流、响度与峰值。供审阅者使用的文件仅在新目录内，映射表在该目录外，勿一并交给听评者。用本地浏览器打开 index.html，分别记录独听和合看反馈。刷新前先下载匿名记录，刷新会重新随机排序。反馈不会自动上传或签收。

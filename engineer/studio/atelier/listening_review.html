@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>LaunchKit · 声画盲评</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:960px;padding:4vh 24px;background:#101316;color:#f3f3ee;font:16px/1.5 system-ui}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}
+small,output{color:#b2bbb9;font-variant-numeric:tabular-nums}h1{margin:10px 0;font-size:28px}
+button,select,textarea{color:inherit;background:#252a2d;border:1px solid #41484b;border-radius:10px;font:inherit;padding:9px 16px}
+button{cursor:pointer}button[aria-pressed=true],#play{background:#ccf4db;color:#16231a}
+section{position:relative;aspect-ratio:16/9;margin:16px 0;background:#080a0c;border-radius:14px;overflow:hidden;display:grid;place-items:center}
+video{width:100%;height:100%;position:absolute;background:black}section strong{font-size:clamp(24px,6vw,56px);font-weight:500;letter-spacing:.05em}
+input{min-width:100px;flex:1;accent-color:#ccf4db}textarea{width:100%;margin:14px 0;resize:vertical}footer{justify-content:space-between}
+</style>
+<header><small>LAUNCHKIT　/　匿名听评</small><div id="groups"></div></header>
+<h1>先听声音，再看画面</h1>
+<small>切换版本会保留播放位置。分别记录疲劳、遮挡反馈或节奏合适的时刻。反馈只下载到本机。</small>
+<section id="screen"><strong id="label"></strong><video playsinline preload="auto"></video><video playsinline preload="auto"></video></section>
+<nav><button id="play">播放</button><button id="a">A</button><button id="b">B</button>
+<input id="seek" type="range" aria-label="播放位置" min="0" max="1" step=".01" value="0"><output id="time">0.0 s</output>
+<button id="mode">带画面</button></nav>
+<p id="status" role="status"></p>
+<footer><label>这一轮偏好　<select id="choice"><option>未评</option><option>A</option><option>B</option><option>无明显差异</option><option>均不合适</option></select></label>
+<button id="mark">记录当前时刻</button></footer>
+<textarea id="notes" rows="3" placeholder="记下这一轮的听感和原因。请勿填写个人信息。"></textarea>
+<footer><small id="round"></small><button id="export">下载匿名反馈</button></footer>
+<script>
+const pairs=__PAIRS__, $=id=>document.getElementById(id), videos=[...document.querySelectorAll("video")];
+const answers={}, order=pairs.map(pair=>crypto.getRandomValues(new Uint8Array(1))[0]%2?[...pair].reverse():pair);
+let group=0,index=0,visual=false,token=0;
+function current(){return videos[index]}
+function key(){return group+"-"+(visual?"picture":"sound")}
+function storeAnswer(){
+  answers[key()]={versions:order[group],preference:$("choice").value,notes:$("notes").value};
+}
+function restore(){
+  const answer=answers[key()];
+  $("choice").value=answer?.preference||"未评";$("notes").value=answer?.notes||"";
+  $("round").textContent="第 "+(group+1)+" 组 · "+(visual?"声画合看":"独立听音");
+}
+function display(){
+  $("label").textContent="版本 "+(index?"B":"A");
+  videos.forEach((v,i)=>v.hidden=!visual||i!==index);
+  $("a").ariaPressed=String(!index);$("b").ariaPressed=String(!!index);
+  $("mode").textContent=visual?"只听声音":"带画面";
+  $("play").textContent=current().paused?"播放":"暂停";
+  $("time").value=current().currentTime.toFixed(1)+" s";
+  $("seek").max=current().duration||1;$("seek").value=current().currentTime;
+}
+async function play(){
+  const v=current(), id=++token;
+  try{await v.play();if(v!==current())v.pause()}
+  catch(e){if(id===token)$("status").textContent="无法播放，请检查同目录的媒体文件。"}
+  display();
+}
+function switchTo(i){
+  if(i===index)return;
+  const old=current(),at=old.currentTime,running=!old.paused;
+  token++;old.pause();index=i;current().currentTime=at;display();if(running)play();
+}
+function choose(g){
+  if(videos[0].getAttribute("src"))storeAnswer();
+  group=g;index=0;visual=false;token++;$("status").textContent="";
+  videos.forEach((v,i)=>{v.pause();v.src=order[g][i]+".mp4";v.load()});
+  [...$("groups").children].forEach((b,i)=>b.ariaPressed=String(g===i));
+  restore();display();
+}
+videos.forEach(v=>{for(const e of ["timeupdate","loadedmetadata","pause","play","ended"])v.addEventListener(e,display)});
+pairs.forEach((_,i)=>{const b=document.createElement("button");b.textContent="第 "+(i+1)+" 组";b.onclick=()=>choose(i);$("groups").append(b)});
+$("a").onclick=()=>switchTo(0);$("b").onclick=()=>switchTo(1);
+$("play").onclick=()=>current().paused?play():current().pause();
+$("seek").oninput=e=>current().currentTime=+e.target.value;
+$("mode").onclick=()=>{storeAnswer();visual=!visual;restore();display()};
+$("mark").onclick=()=>{$("notes").value+="\n"+(index?"B":"A")+" "+current().currentTime.toFixed(2)+" s  ";$("notes").focus()};
+$("export").onclick=()=>{
+  storeAnswer();
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(answers,null,2)],{type:"application/json"}));
+  a.download="listening-feedback.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+};
+choose(0);
+</script>
+</html>
