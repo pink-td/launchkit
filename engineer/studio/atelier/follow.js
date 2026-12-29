@@ -52,7 +52,8 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  const text=copy===plan.brand&&s.end===plan.frames?'':copy;
  const sign=(plan.typeMap?.[s.id]?.position==='bottom')?1:-1;
  const hold=readingWindow(text||"",s.seconds);
- const gutter=text?230*(1-ramp(hold,hold+.32,u*s.seconds)):0;
+ const lockedCamera=plan.paths?.[e.id]?.camera==="locked";
+ const gutter=text?230*(lockedCamera?1:1-ramp(hold,hold+.32,u*s.seconds)):0;
  const top=sign===-1?gutter:0,room=H-gutter;
  const width=a=>a[2],height=a=>a[3];
  const focal=(b,w,h)=>Math.min(w/b[2],h/b[3]);
@@ -67,6 +68,25 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
    marks.push({event:e.id,layer,rect:[cx-w/2,cy-h/2,w,h],weight:alpha});
  };
  const tool=Number.isFinite(e.x)&&Number.isFinite(e.y);
+ if(lockedCamera){
+   // Keep the native sheet, typography, lighting and source clock. Only the
+   // two independent camera projections stay fixed throughout the action.
+   const contains=(box,x,y)=>x>=box[0]&&x<=box[0]+box[2]&&y>=box[1]&&y<=box[1]+box[3];
+   const focusBox=(box,detail)=>detail&&detail[2]>=28&&detail[3]>=8?detail:box;
+   const trigger=tool?input:focusBox(input,ink);
+   if(tool&&!contains(trigger,e.x,e.y))return false;
+   const feedback=e.splitBySpace?result:focusBox(result,line);
+   const fixed=(layer,b,y,share,hand)=>{
+     const k=Math.min(8.5,focal(b,W*.86,room*share));
+     const x=clamp(pose.x,.28,.72)*(W-b[2]*k-128)+64+b[2]*k/2;
+     draw(layer,b,x,top+room*y,k,1,hand);
+   };
+   fixed("input",trigger,.23,.34,tool);
+   fixed("result",feedback,.69,.46,false);
+   liveLabel(s,u,t,text,pose,fg,sign,close);
+   releaseMark(close,fg);
+   return true;
+ }
  const lift=clamp((t-begin)/Math.max(.01,turn-begin));
  const z0=clamp(geometry[4]||1,1,1.55);
  const style=pose.treatment;

@@ -27,6 +27,7 @@ function stageColor(shot){
 }
 function showSurface(s,u,t,beat,pose,geometry,copy){
  const j=locate(s,t),e=s.events[j];
+ if(plan.paths?.[e?.id]?.camera==="locked" && (!plan.details?.[e.id]||e.op==="drag"))return false;
  if(!e||!e.bands||e.bands.length!==2)return false;
  const sheet=plan.coverage?.[e.id];
  if(!sheet||sheet.paper<.8)return false;
@@ -104,6 +105,7 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const closing=s.end===plan.frames&&u*s.seconds>s.seconds-1.15;
  const close=closing?ramp(s.seconds-1.15,s.seconds-.52,u*s.seconds):0;
  if(clock && actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry))return true;
+ if(plan.paths?.[e.id]?.camera==="locked")return false;
  const z=clamp(geometry[4]||1,1,1.7);
  const tool=Number.isFinite(e.x);
  const horizontal=hx>.5?1:-1;

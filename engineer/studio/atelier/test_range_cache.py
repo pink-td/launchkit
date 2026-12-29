@@ -19,6 +19,8 @@ class RangeCache(TestCase):
         changed(lambda:p["actorTracks"][0].update(source="new"),[0,1])
         changed(lambda:p["details"].update({"1":[42]}),[0,1])
         changed(lambda:p["clips"][2].__setitem__(2,2.1),[2])
+        changed(lambda:p.update(paths={"2":{"camera":"locked"}}),[2])
+        changed(lambda:p["paths"].update({"1":{"camera":"locked"}}),[0,1])
         changed(lambda:p.update(seed=33),[0,1,2])
         changed(lambda:p.update(titleReview="clean"),[0,1,2])
 

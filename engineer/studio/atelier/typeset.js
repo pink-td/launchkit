@@ -47,6 +47,53 @@ function titlePass(draw,s,u){
    }
  }
 }
+// A locked camera holds the framing, never the decoded source or the pointer.
+// Share one view across consecutive locked actions in this scene.
+function lockedView(s,index,paths){
+ const fixed=i=>s.events[i] && paths[s.events[i].id]?.camera==="locked";
+ let first=index,last=index;
+ while(first>0 && fixed(first-1))first--;
+ while(last+1<s.events.length && fixed(last+1))last++;
+ let left=1536,top=864,right=0,bottom=0;
+ function include(x,y,w=0,h=0){
+   if(![x,y,w,h].every(Number.isFinite))return;
+   left=Math.min(left,x);top=Math.min(top,y);
+   right=Math.max(right,x+w);bottom=Math.max(bottom,y+h);
+ }
+ for(const e of s.events.slice(first,last+1)){
+   if(e.bands?.length)for(const band of e.bands)include(...band);
+   else include(...aperture(e));
+   if(e.changed?.length===4){
+     const [x,y,r,b]=e.changed;include(x,y,r-x,b-y);
+   }
+   include(e.x,e.y);include(e.x2,e.y2);
+   for(const [,x,y] of e.pointerPath||[])include(x,y);
+ }
+ if(right<=left||bottom<=top)return [0,0,1536,864];
+ const width=Math.min(1536,Math.max(480,right-left+112));
+ const height=Math.min(864,Math.max(270,bottom-top+96));
+ return [clamp((left+right-width)/2,0,1536-width),
+         clamp((top+bottom-height)/2,0,864-height),width,height];
+}
+function lockedRun(s,u,t,pose,copy,index){
+ const box=lockedView(s,index,plan.paths);
+ const end=s.end===plan.frames;
+ const text=end&&copy===plan.brand?'':copy;
+ const sign=plan.typeMap?.[s.id]?.position==="bottom"?1:-1;
+ const gutter=text?226:0;
+ const room=H-gutter;
+ const k=Math.min(W/box[2],room/box[3]);
+ const w=box[2]*k,h=box[3]*k;
+ const bg=stageColor(pose),fg=luminance(bg)>.45?'#121522':'#fff';
+ fill(bg);
+ panel(s,t,box,[(W-w)/2,(room-h)/2+(sign<0?gutter:0),w,h],0,true);
+ const close=end?ramp(s.seconds-.91,s.seconds-.39,u*s.seconds):0;
+ liveLabel(s,u,t,text,pose,fg,sign,close);
+ if(close>0){
+   C.save();C.globalAlpha=close;fill(bg);C.restore();
+   releaseMark(close,fg);
+ }
+}
 // Partition a moving shot into its media aperture and type-safe area.
 // Coordinates are always in output space. Keep the authored timing and camera motion.
 function composeLive(s,u,t,beat,D,draw) {
@@ -69,7 +116,12 @@ function composeLive(s,u,t,beat,D,draw) {
  if(!a)throw Error("missing live source");
  if(a.slice(0,7).some(n=>n!==undefined&&!Number.isFinite(n))||a[2]<=0||a[3]<=0)throw Error("invalid shot geometry");
  const pose=plan.treatments?.[s.id];
+ const index=locate(s,t);
  if(pose&&showSurface(s,u,t,beat,pose,a,copy))return;
+ if(plan.paths?.[s.events[index]?.id]?.camera==="locked"){
+   if(!pose)throw Error("missing locked scene treatment");
+   return lockedRun(s,u,t,pose,copy,index);
+ }
  const safe=plan.typeMap?.[s.id]||{};
  const bottom=safe.position==='bottom';
  const size=copy?clamp((safe.size||100)*.72,64,104):0;
