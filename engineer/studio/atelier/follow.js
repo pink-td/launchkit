@@ -49,7 +49,7 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  const atlas=plan.details?.[e.id];if(!atlas)return false;
  const {begin,end,turn,push,pass,settle,ach,c,shock}=clock;
  const [[input,ink],[result,line]]=atlas;
- const text=copy===plan.brand&&s.end===plan.frames?'':copy;
+ const text=copy===plan.brand&&s.end===plan.frames&&!s.attention?.readFrames?'':copy;
  const sign=(plan.typeMap?.[s.id]?.position==='bottom')?1:-1;
  const hold=readingWindow(text||"",s.seconds);
  const lockedCamera=plan.paths?.[e.id]?.camera==="locked";
@@ -191,9 +191,9 @@ function nativeRun(s,u,t,pose,e,a,copy,clock){
  const high=clamp(py-clamp(focus[1],.30,.7)*sh,0,864-sh);
  const pointing=has&&(drag?Boolean(e.pointerPath?.length):t-e.time<.32&&pass<.33);
  panel(s,t,[left,high,sw,sh],[0,0,W,H],0,pointing);
- const close=s.end===plan.frames?ramp(s.seconds-.91,s.seconds-.39,u*s.seconds):0;
+ const close=s.end===plan.frames&&!s.attention?.readFrames?ramp(s.seconds-.91,s.seconds-.39,u*s.seconds):0;
  const sign=((py-high)/sh>.51)?-1:1;
- const text=s.end===plan.frames&&copy===plan.brand?'':copy;
+ const text=s.end===plan.frames&&!s.attention?.readFrames&&copy===plan.brand?'':copy;
  if(text){
    const d=sign<0?0:H;
    C.save();C.globalAlpha=1-ramp(1.42,1.86,u*s.seconds);

@@ -77,10 +77,11 @@ function lockedView(s,index,paths){
 }
 function lockedRun(s,u,t,pose,copy,index){
  const box=lockedView(s,index,plan.paths);
- const end=s.end===plan.frames;
+ const end=s.end===plan.frames&&!s.attention?.readFrames;
  const text=end&&copy===plan.brand?'':copy;
  const sign=plan.typeMap?.[s.id]?.position==="bottom"?1:-1;
- const gutter=text?226:0;
+ // Leave 864 output pixels for an uncropped 1536 x 864 recording.
+ const gutter=text?(s.attention?.readFrames?216:226):0;
  const room=H-gutter;
  const k=Math.min(W/box[2],room/box[3]);
  const w=box[2]*k,h=box[3]*k;

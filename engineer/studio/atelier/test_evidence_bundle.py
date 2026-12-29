@@ -60,3 +60,21 @@ class Evidence(TestCase):
         self.assertFalse(readable(ref,hidden,mark,regions))
         self.assertFalse(readable(ref,ref,dict(mark,crop=[80,0,50,70]),regions))
         self.assertFalse(readable(ref,ref,dict(mark,matrix=[.4,0,0,.4,0,0]),regions))
+
+    def test_single_result_requires_approved_reading_interval(self):
+        from unittest.mock import patch
+        from pathlib import Path
+        from evidence_bundle import bundle
+        clip = dict(id=6,op="click",time=7,begin=0,stop=60)
+        scene = dict(id=1,events=[clip],attention=dict(readFrames=18))
+        take = dict(mode="stateful",folder="capture")
+        for requested,minimum in [(18,18),(3,9)]:
+            scene["attention"]["readFrames"] = requested
+            with patch("evidence_bundle.load",side_effect=fixture()), \
+                 patch("evidence_bundle.Reader"), patch("evidence_bundle.sha"), \
+                 patch("evidence_bundle.visible_frames",return_value=[]) as verify:
+                report = bundle(Path("."),take,dict(scenes=[scene]),[],
+                                [dict(provenance="recorded")],Path("movie.mp4"))
+                self.assertEqual(verify.call_args.args[-1],minimum)
+                self.assertEqual(report["returnTo"],"motion")
+                self.assertEqual(report["scenes"][0]["mutations"][0]["requiredFrames"],minimum)

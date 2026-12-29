@@ -102,7 +102,7 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  }
  C.restore();
  const paint=detached?texture('#000000',fg,first):texture(native?'#000000':fg);
- const closing=s.end===plan.frames&&u*s.seconds>s.seconds-1.15;
+ const closing=s.end===plan.frames&&!s.attention?.readFrames&&u*s.seconds>s.seconds-1.15;
  const close=closing?ramp(s.seconds-1.15,s.seconds-.52,u*s.seconds):0;
  if(clock && actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry))return true;
  if(plan.paths?.[e.id]?.camera==="locked")return false;
@@ -112,7 +112,7 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const progress=clamp((t*30-e.begin)/(e.stop-e.begin));
  const travel=(1-ramp(0,.25,part))*.08;
  const text=String(copy||'').trim();
- const endTitle=s.end===plan.frames&&text===plan.brand;
+ const endTitle=s.end===plan.frames&&!s.attention?.readFrames&&text===plan.brand;
  const caption=text&&!endTitle;
  const top=caption&&hy>=.48;
  const viewH=H-(caption?202:0);

@@ -143,7 +143,7 @@ def readable(source, output, mark, regions):
     return True
 
 
-def visible_frames(movie, reader, clip, logs, proof):
+def visible_frames(movie, reader, clip, logs, proof, minimum=9):
     first = clip["time"]+.18
     def capture(stamp):
         with Image.open(BytesIO(reader.data(reader.index(stamp)))) as src:
@@ -160,31 +160,38 @@ def visible_frames(movie, reader, clip, logs, proof):
         return []
     group = [r for r in logs if clip["begin"]<=r["i"]<clip["stop"]
              and r["i"]/30>=first and r["used"] and r["time"]>=proof["write"]]
-    if len(group)<9:
+    if len(group)<minimum:
         return []
-    # Check a continuous reading interval, including its interior.
-    rows = group[-9:]
-    if rows[-1]["i"]-rows[0]["i"]!=8:
+    rows = group[-minimum:]
+    if any(row["i"]!=rows[0]["i"]+i for i,row in enumerate(rows)):
         return []
-    pixels = subprocess.check_output([FF,"-nostdin","-loglevel","error","-ss",
-        str(rows[0]["i"]/30),"-i",str(movie),"-frames:v","9","-an",
-        "-pix_fmt","rgb24","-f","rawvideo","pipe:1"])
+    cmd = [FF,"-nostdin","-loglevel","error","-ss",str(rows[0]["i"]/30),
+           "-i",str(movie),"-frames:v",str(minimum),"-an","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]
     size = 1920*1080*3
-    if len(pixels)!=9*size:
-        return []
-    for index,row in enumerate(rows):
-        j = reader.index(row["time"])
-        if j!=row["media"] or reader.times[j]<proof["write"]:
-            return []
-        source = capture(row["time"])
-        actual = np.asarray(source.crop(region),dtype=float)
-        if abs(actual-final)[changed].mean()>=abs(actual-old)[changed].mean():
-            return []
-        output = Image.frombytes("RGB",(1920,1080),pixels[index*size:(index+1)*size])
-        if not any(readable(reference,output,m,proof["regions"]) for m in row["marks"]
-                   if isinstance(m,dict) and m.get("projection")==clip["id"]
-                   and m.get("frame")==j):
-            return []
+    # Keep memory bounded for longer reading intervals.
+    with subprocess.Popen(cmd,stdout=subprocess.PIPE) as decoder:
+        try:
+            for row in rows:
+                pixels = decoder.stdout.read(size)
+                if len(pixels)!=size:
+                    return []
+                j = reader.index(row["time"])
+                if j!=row["media"] or reader.times[j]<proof["write"]:
+                    return []
+                source = capture(row["time"])
+                actual = np.asarray(source.crop(region),dtype=float)
+                if abs(actual-final)[changed].mean()>=abs(actual-old)[changed].mean():
+                    return []
+                output = Image.frombytes("RGB",(1920,1080),pixels)
+                if not any(readable(reference,output,m,proof["regions"]) for m in row["marks"]
+                           if isinstance(m,dict) and m.get("projection")==clip["id"]
+                           and m.get("frame")==j):
+                    return []
+            if decoder.wait():
+                return []
+        finally:
+            if decoder.poll() is None:
+                decoder.kill()
     return [rows[0]["i"],rows[-1]["i"]]
 
 
@@ -208,8 +215,12 @@ def bundle(root, take, plan, logs, shots, movie):
                 for change in changes:
                     if clip["id"]!=change["action"]:
                         continue
-                    frames = visible_frames(movie,reader,clip,logs,change)
-                    detail["mutations"].append(dict(change,visible=frames,
+                    # A multi-action scene has no per-result allocation.
+                    minimum = 9
+                    if len(scene["events"]) == 1:
+                        minimum = max(minimum,scene.get("attention",{}).get("readFrames",0))
+                    frames = visible_frames(movie,reader,clip,logs,change,minimum)
+                    detail["mutations"].append(dict(change,visible=frames,requiredFrames=minimum,
                         verified=bool(frames),returnTo=None if frames else "motion"))
             scenes.append(detail)
     finally:
