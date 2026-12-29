@@ -136,3 +136,27 @@ class Routes(IsolatedAsyncioTestCase):
         self.assertFalse(matches_order(self.t,dict(take,module="other"),spec,"source"))
         self.t.brief = "new request"
         self.assertFalse(matches_order(self.t,take,spec,"source"))
+
+
+    async def test_reassignment_does_not_inherit_an_unrelated_module(self):
+        import json
+        with ZipFile(self.t.src,"a") as z:
+            for folder in ("first","second"):
+                z.writestr("app/"+folder+"/package.json",json.dumps(dict(scripts=dict(build="compile"))))
+        (self.t.path/"info.json").write_text('{"repo":"test/app"}')
+        self.t.decide.side_effect=[
+            dict(order=["D"],reason="run app",module="first"),
+            dict(next="B",task="narrow to second workflow"),
+            dict(module="second",reason="matches reassignment")]
+        take=dict(folder="raw-new",module="second",measure=dict(native_frames=45),
+                  route=dict(path="B",boundary="simulated"))
+        with patch("writers.Expedition.run",new=AsyncMock(side_effect=ValueError("service unavailable"))), patch(
+                "location_unit.stateful",new=AsyncMock(return_value=take)) as capture_b, patch(
+                "writers.valid_take",return_value=True),patch(
+                "sequence.geometry",return_value=dict(events=[dict(op="click",changed=[40,3,190,35])])):
+            result=await capture(self.t,"")
+        self.assertIn("narrow to second workflow",self.t.decide.await_args.args[1])
+        self.assertEqual(capture_b.await_args.args[5],"second")
+        self.assertEqual(result["workOrder"]["executed"],"B")
+        self.assertEqual(result["workOrder"]["module"],"second")
+        self.assertEqual(result["workOrder"]["runtime"],"frontend_with_simulated_api")

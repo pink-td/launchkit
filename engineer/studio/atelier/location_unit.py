@@ -1,7 +1,7 @@
 """Stateful B route. Rehearse against the original frontend, then shoot on a new guest."""
 
 from record import *
-from build import prepare, build
+from build import prepare, build, module_id
 from discover import sourcepack
 from state_replay import restore, environment, assertions, detail
 
@@ -105,7 +105,7 @@ def film_b(t, name, recipe):
         stateEvidence=dict(verifiedSource=matched,gaps=gaps),
         folder=name,
         mode="stateful",
-        module=load(t.path/"build.json")["sub"],
+        module=env["module"],
         sourceHash=env["source"],
         briefHash=recipe.get("briefHash"),
         detail=detail(f, views, expected[-1]) if recipe.get("resultDetail") else None,
@@ -123,14 +123,17 @@ def film_b(t, name, recipe):
     )
 
 
-async def stateful(crew, brief, source, spec, goal, module=None):
+async def stateful(crew, brief, source, spec, goal, module=None, revision=None):
     prior = crew.snapshot("take") or {}
     if prior.get("mode") == "stateful" and (not goal or goal.strip() == "追加结果特写"):
         try:
             recipe = await asyncio.to_thread(restore, crew.path, prior, source, spec)
         except (ValueError, KeyError, OSError):
             recipe = None
-        if recipe and (module is None or load(crew.path/"build.json").get("sub")==module):
+        if recipe and module and "::" in module and (
+                not revision or recipe["environment"].get("client")!=revision):
+            recipe = None
+        if recipe and (module is None or module_id(load(crew.path/"build.json"))==module):
             order = dict(recipe, resultDetail=bool(goal))
             try:
                 return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14], order)
@@ -144,6 +147,8 @@ async def stateful(crew, brief, source, spec, goal, module=None):
                 return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14],
                                                dict(order, **patch))
     info = await asyncio.to_thread(prepare, crew.repo, module)
+    if revision and info["client"]["hash"]!=revision:
+        raise ValueError("frontend changed since scope selection")
     if info["source"]["hash"] != source:
         raise ValueError("source changed before B build")
     t = Project(crew.repo)

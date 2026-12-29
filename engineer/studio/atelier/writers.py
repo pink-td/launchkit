@@ -324,7 +324,7 @@ class Crew(Team):
             )
             task = goal + "\n" + error + " 顶层必须包含这些键名（不嵌套） " + required
             if not error:
-                task += ' 如需其他成员先交付专业判断，允许仅返回 {"askRole":"research/marketing/director/builder/motion/music/review 之一","question":"具体待决问题"}。不要为讨论而讨论。'
+                task += ' 不要向自己提问。回答和委派二选一。如需其他成员先交付专业判断，允许仅返回 {"askRole":"research/marketing/director/builder/motion/music/review 之一","question":"具体待决问题"}。不要为讨论而讨论。'
             if turns > 1:
                 raw = await self.ask(who, "可以先使用只读工具核实资料。最终答复只给 JSON。"+task, src, turns=turns)
             else:
@@ -340,8 +340,14 @@ class Crew(Team):
                 self.emit(who, src, "answer", raw)
             try:
                 data = parsed(raw or "")
-                if data.get("askRole") and not error:
+                if data.get("askRole"):
+                    if error:
+                        raise ValueError("answer required after consultation")
                     target = data["askRole"]
+                    if target == who and src in roles and src != who:
+                        # A self-addressed question cannot authorize its own proposal.
+                        # Ask the assignment owner and require a fresh, validated answer.
+                        target = src
                     if target not in roles or target == who:
                         raise ValueError("invalid delegate")
                     question = str(data["question"])[:900]
@@ -527,9 +533,13 @@ def filming_spec(t):
                 source=t.snapshot("understanding").get("sourceIndex", {}))
 
 
-async def select_frontend(t,spec,prior):
-    from build import web_modules
-    modules = [sub for _,sub,_,_ in await asyncio.to_thread(lambda:list(web_modules(t.src)))]
+async def select_frontend(t,spec,prior,inventory=None):
+    from build import frontend_options
+    options = (inventory["frontends"] if inventory is not None else
+               await asyncio.to_thread(frontend_options,getattr(t,"repo",None),t.src))
+    modules = [opt["module"] for opt in options]
+    if len(modules)==1 and options[0].get("unverified") and prior.get("module")!=modules[0]:
+        raise ValueError("unverified companion requires explicit selection")
     if len(modules)<2:
         return modules[0] if modules else None
     if prior.get("module") in modules:
@@ -557,8 +567,14 @@ def work_order(t,spec,source,requested,executed,result,goal,reason):
 
 def matches_order(t,take,spec,source):
     order = take.get("workOrder") or {}
+    if order and take.get("mode")=="component" and not take.get("actionSources"):
+        return False
     if order and take.get("mode")=="stateful":
         recipe = load(t.path/take["folder"]/"recipe.json")
+        from build import current_client
+        if not current_client(getattr(t,"repo",None),t.src,order.get("module"),
+                              recipe.get("environment",{}).get("client")):
+            return False
         if (recipe.get("briefHash")!=order.get("spec")
                 or recipe.get("environment",{}).get("module")!=order.get("module")):
             return False
@@ -576,28 +592,33 @@ async def capture(t, goal):
         if not spec["requests"]:
             t.note("builder","director","stop",dict(reason="无拍摄目标，不探索无关页面"))
             return dict(unavailable=[dict(gap="missing scene request")],limit="未提供拍摄工单")
-        matched = matches_order(t, prior, spec, source)
+        matched = await asyncio.to_thread(matches_order,t, prior, spec, source)
         if matched and not goal and not prior["workOrder"].get("extra") and valid_take(t, prior):
             t.note("builder","director","reuse",prior["workOrder"])
             return prior
         desc = J(spec) + " 补充要求 " + goal
         records = []
-        options = (
-            await t.decide(
-                "builder",
-                "拍摄工单只做所需任务。order 是仅含字母 A(示例或真实模块)、B(真实前端和有状态模拟)、D(真实应用)的优先顺序数组。给 reason。"
-                + desc,
-                "order reason",
-            )
-            if not matched else {"order":[prior["workOrder"]["executed"]],
-                                 "reason":"同一工单的后续取材"}
-        )
+        from scope_plan import compare, choose
+        replay = matched and (goal.strip()=="追加结果特写" or
+                              (not goal and not prior["workOrder"].get("extra")))
+        inventory = prior["workOrder"].get("inventory") if replay else None
+        if not inventory:
+            inventory = await asyncio.to_thread(compare,t)
+        if replay:
+            options = dict(prior["workOrder"].get("choice",{}),
+                           order=[prior["workOrder"]["executed"]],reason="同一工单的后续取材")
+        else:
+            options = await choose(t,desc,inventory)
+        choice = options.copy()
+        if replay and choice.get("order")!=prior["workOrder"].get("choice",{}).get("order"):
+            choice = dict(order=[prior["workOrder"]["executed"]],reason="沿用已有的实际执行路线")
+        desc += " 初始取材方案，若改派以导演新要求为准 " + J(choice)[:900]
         modes = {"D": "exploration", "B": "stateful", "A": "component"}
         order = [
             k for k in options.get("order", []) if isinstance(k, str) and k in modes
         ]
         t.note(
-            "director", "builder", "brief", dict(spec=spec, extra=goal, options=options)
+            "director", "builder", "brief", dict(spec=spec, extra=goal, options=options, inventory=inventory)
         )
         options_reason = str(options.get("reason",""))[:460]
         options = {
@@ -611,6 +632,8 @@ async def capture(t, goal):
         rationale = options_reason
         def finish(result):
             job = work_order(t, spec, source, requested, route, result, goal, rationale)
+            from scope_plan import ROUTES
+            job.update(choice=choice,inventory=inventory,runtime=ROUTES[route])
             t.note("builder","director","captureStop",job)
             return dict(result, workOrder=job, alternatives=history, requestedRoute=requested)
         while route in options:
@@ -619,9 +642,15 @@ async def capture(t, goal):
             try:
                 if mode == "stateful":
                     from location_unit import stateful
-                    module = await select_frontend(t, spec, prior if matched else {})
+                    assignment = dict(spec,extra=goal)
+                    if history:
+                        assignment["reassigned"] = history[-1]["decision"]["task"]
+                    approved = {} if history else (prior if replay else choice)
+                    module = await select_frontend(t, assignment, approved, inventory)
+                    revision = next((row.get("client") for row in inventory["frontends"]
+                                     if row["module"]==module),None)
                     result = await stateful(t, desc + J(records)[-850:], source,
-                                            digest([spec, getattr(t, "brief", "")]), goal, module)
+                                            digest([spec, getattr(t, "brief", "")]), goal, module, revision)
                     if module and result.get("module")!=module:
                         raise ValueError("unexpected frontend module")
                     if not result.get("folder") or not valid_take(t, result):
@@ -640,14 +669,15 @@ async def capture(t, goal):
                     cache = load(cam.f / "progress.json")
                     if cache.get("actions"):
                         save(cam.f / "recipe.json", cache)
-                if (cache.get("actions") and (cam.f / "measure.json").exists()
+                if (cache.get("actions") and (mode!="component" or cache.get("activity"))
+                        and (cam.f / "measure.json").exists()
                         and recorded_motion_ok(cam.f,load(cam.f/"measure.json"))):
                     data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 elif cache.get("actions"):
                     await asyncio.to_thread(cam.rebuild)
                     data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 else:
-                    if goal and matched:
+                    if goal and replay and not history:
                         cam.pickup = await asyncio.to_thread(
                             pickup_recipe, t.path, t.snapshot('take') or {}, mode, source)
                     data = await cam.run(
@@ -674,11 +704,17 @@ async def capture(t, goal):
                             notes=str(data["conclusion"])[:770],
                             mount=load(cam.f / "recipe.json").get("mount"),
                         )
+                        if mode=="component":
+                            from showcase import original_sample
+                            result["actionSources"] = original_sample(t,load(cam.f/"recipe.json"),result["raw"])
+                            if not result["actionSources"]:
+                                raise ValueError("无法同时核实原页面、启动命令及区别于空闲状态的同仓脚本调用，不能证明最小挂载")
                         result["route"] = await t.decide(
                             "builder",
                             "根据真实执行记录归类 path 为 A/B/C/D 或 unknown，A 原组件或示例，B 原前端模拟，C 示意，D 完整原应用。写出 boundary 限制及是否使用挂载壳。"
                             + J(
                                 [
+                                    result.get("actionSources",[])[:4],
                                     load(cam.f / "recipe.json")["actions"][:24],
                                     load(cam.f / "time.json")["events"][-1].get("view"),
                                     m,
@@ -727,7 +763,8 @@ async def capture(t, goal):
 
 def register_capture(t):
     register_story(t)
-    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),api=3))
+    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),scope=sha(HERE/"scope_plan.py"),
+                                      activity=sha(HERE/"guest_ext.py"),api=5))
     t.register(
         "take",
         "builder",

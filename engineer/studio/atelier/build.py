@@ -46,74 +46,120 @@ def pinned(repo):
 
 
 def web_modules(z):
-    with zipfile.ZipFile(z) as a:
-        for k in a.namelist():
-            if (
-                not k.endswith("/package.json")
-                or k.count("/") > 4
-                or not re.fullmatch(r"[\w@./-]+", k)
-                or ".." in k
-            ):
+    """Inspect manifests only. Do not rank by package, framework or folder name."""
+    repo = load(z.parent/"info.json").get("repo")
+    with zipfile.ZipFile(z) as archive:
+        for entry in archive.infolist():
+            path = entry.filename
+            if (not path.endswith("/package.json") or entry.file_size>1000000
+                    or not re.fullmatch(r"[\w@./ -]+",path)
+                    or any(part in ("",".","..","node_modules") for part in path.split("/"))):
                 continue
             try:
-                p = json.loads(a.read(k))
-            except Exception:
+                package = json.loads(archive.read(entry))
+            except (UnicodeError, ValueError, RecursionError):
                 continue
-            if (not isinstance(p,dict) or not isinstance(p.get("scripts"),dict)
-                    or not any(k in p["scripts"] for k in ("build", "build:prod"))):
+            scripts = package.get("scripts") if isinstance(package,dict) else None
+            if not isinstance(scripts,dict):
                 continue
-            sub = (
-                k.partition("/")[2].removesuffix("package.json").rstrip("/") or "."
-            )
-            deps = {key for name in ("devDependencies","dependencies")
-                    if isinstance(p.get(name),dict) for key in p[name]}
-            score = (
-                int(sub == ".")
-                + int("vue" in deps or "react" in deps)
-            )
-            yield score, sub, load(z.parent / "info.json")["repo"], p
+            task = next((k for k in ("build","build:prod")
+                         if isinstance(scripts.get(k),str) and scripts[k].strip()),None)
+            if task:
+                sub = path.partition("/")[2].removesuffix("package.json").rstrip("/") or "."
+                yield task,sub,repo,package
+
+
+def companions(repo,z):
+    owner = safe(repo).split("/")[0]
+    links = set()
+    with zipfile.ZipFile(z) as archive:
+        for entry in archive.infolist():
+            if (entry.file_size>2000000 or entry.filename.count("/")!=1 or
+                    not re.fullmatch(r"readme(?:[._-][a-z0-9_-]+)?(?:[.](?:md|rst|txt))?",
+                                     entry.filename.split("/")[1],re.I)):
+                continue
+            raw = archive.read(entry).decode("utf8","replace")
+            for candidate in re.findall(r"https://(?:github|gitcode|gitee)\.com/("
+                    + re.escape(owner) + r"/[\w.-]+)",raw):
+                candidate = candidate.removesuffix(".git")
+                if candidate==repo:
+                    continue
+                try:
+                    links.add(safe(candidate))
+                except ValueError:
+                    continue
+    return sorted(links)
+
+
+def module_id(info):
+    if info["repo"] == info["web"]:
+        return info["sub"]
+    return "@" + info["web"] + "::" + info["sub"]
+
+
+def companion_hash(web):
+    folder = DATA/"sources"/safe(web)/"HEAD"
+    try:
+        info = load(folder/"info.json")
+        if info.get("repo")==web and info.get("hash")==sha(folder/"source.zip"):
+            return info["hash"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def current_client(repo,src,module,expected):
+    if not isinstance(module,str) or "::" not in module:
+        return True
+    web,_,sub = module.partition("::")
+    return bool(expected and sub and web.startswith("@") and repo
+                and web[1:] in companions(repo,src) and companion_hash(web[1:])==expected)
+
+
+def frontend_options(repo,z):
+    rows = []
+    def append(module,package,**proof):
+        counts = {k:len(package[k]) for k in ("dependencies","devDependencies")
+                  if isinstance(package.get(k),dict)}
+        rows.append(dict(module=module,declared=counts,**proof))
+    for _,sub,_,package in web_modules(z):
+        append(sub,package)
+    local = bool(rows)
+    if repo:
+        for web in companions(repo,z):
+            # Reconnaissance does not fetch other repositories. Only a selected route may build.
+            folder = DATA/"sources"/web/"HEAD"
+            path = folder/"source.zip"
+            if not path.is_file():
+                if not local:
+                    rows.append(dict(module="@"+web+"::.",unverified=True))
+                continue
+            revision = companion_hash(web)
+            if not revision:
+                continue
+            for _,sub,_,package in web_modules(path):
+                append("@"+web+"::"+sub,package,client=revision)
+    return sorted(rows,key=lambda row:row["module"])
 
 
 def clients(repo, module=None):
     z = pinned(repo)
-    owner = repo.split("/")[0]
-
     choices = list(web_modules(z))
-    if not choices:
-        with zipfile.ZipFile(z) as a:
-            raw = next(
-                (
-                    a.read(x).decode("utf8", "replace")
-                    for x in a.namelist()
-                    if x.count("/") == 1 and x.lower().endswith("/readme.md")
-                ),
-                "",
-            )
-        for candidate in dict.fromkeys(
-            re.findall(
-                r"https://(?:github|gitcode|gitee)\.com/("
-                + re.escape(owner)
-                + r"/[\w.-]+)",
-                raw,
-            )
-        ):
-            if candidate == repo or not re.search(
-                "web|frontend|vue|admin|react|client", candidate, re.I
-            ):
-                continue
-            try:
-                choices = list(web_modules(pinned(candidate)))
-            except Exception:
-                continue
-            if choices:
-                break
-    if not choices:
-        raise ValueError("No web package found")
+    if not choices or (module and module.startswith("@") and "::" in module):
+        available = companions(repo,z)
+        web,separator,sub = (module or "").partition("::")
+        if not separator or not web.startswith("@") or web[1:] not in available:
+            raise ValueError("select one same-owner frontend referenced by the repository")
+        archive = pinned(web[1:])
+        if not companion_hash(web[1:]):
+            raise ValueError("frontend archive does not match source record")
+        choices = [row for row in web_modules(archive) if row[2]==web[1:]]
+        module = sub
     if module is not None:
         choices = [item for item in choices if item[1] == module]
-        if len(choices)!=1:
-            raise ValueError("requested frontend is missing or ambiguous")
-    return max(choices, key=lambda x: x[0])
+    if len(choices)!=1:
+        raise ValueError("requested frontend is missing or ambiguous")
+    return choices[0]
 
 
 @contextlib.contextmanager
@@ -230,7 +276,7 @@ def command(v, cmd, seconds, log):
 def prepare(repo, module=None):
     f = area(repo)
     f.mkdir(parents=True, exist_ok=True)
-    _, sub, web, p = clients(repo, module)
+    task, sub, web, p = clients(repo, module)
     info = dict(
         repo=repo,
         web=web,
@@ -246,7 +292,7 @@ def prepare(repo, module=None):
 def build(repo, module=None):
     f = area(repo)
     f.mkdir(parents=True, exist_ok=True)
-    _, sub, web, p = clients(repo, module)
+    task, sub, web, p = clients(repo, module)
     z = pinned(web)
     info = dict(
         repo=repo,
@@ -282,7 +328,6 @@ def build(repo, module=None):
         )
         print(repo, "installed", flush=True)
         env = 'export NODE_OPTIONS="--openssl-legacy-provider --max-old-space-size=1152" VUE_APP_BASE_API=/api VITE_APP_BASE_API=/api BROWSERSLIST_IGNORE_OLD_DATA=1; '
-        task = "build" if "build" in p["scripts"] else "build:prod"
         cmd = "npm run " + task
         if "vue-cli-service" in p["scripts"][task]:
             cmd = (

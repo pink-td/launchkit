@@ -17,6 +17,12 @@ def origin(t, take, inspection):
     folder = t.path / take["folder"]
     recipe = load(folder / "recipe.json")
     mode = take.get("mode")
+    if take.get("workOrder") and (mode=="component" or take.get("route",{}).get("path")=="A"
+                                  or take.get("mount") or recipe.get("mount")):
+        from showcase import original_sample
+        if (sha(folder/"recipe.json")!=take.get("recipeHash") or not take.get("actionSources")
+                or original_sample(t,recipe,take.get("raw"))!=take["actionSources"]):
+            return "C", dict(replaced="无可核验的原页面和同仓脚本调用")
     if take.get("mount") or recipe.get("mount"):
         verified = verified_mount(t, take, recipe)
         if verified:

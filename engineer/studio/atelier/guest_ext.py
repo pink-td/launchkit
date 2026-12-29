@@ -1,4 +1,40 @@
+def script_activity(start):
+    """Observe executed functions after navigation. Never return source text."""
+    import hashlib
+    from urllib.parse import urlsplit, unquote
+    if start:
+        cdp("Debugger.enable")
+        cdp("Profiler.enable")
+        cdp("Profiler.startPreciseCoverage",callCount=True,detailed=False)
+        cdp("Profiler.takePreciseCoverage")
+        return dict(active=True)
+    scripts=[]
+    try:
+        for row in cdp("Profiler.takePreciseCoverage")["result"]:
+            if len(scripts)>=32:
+                break
+            if not row["url"].startswith(("http://127.0.0.1:","http://localhost:")):
+                continue
+            url=urlsplit(row["url"])
+            path=unquote(url.path).lstrip("/")
+            if url.hostname not in ("127.0.0.1","localhost") or not path.endswith((".js",".mjs",".cjs")):
+                continue
+            calls=[f["ranges"][0] for f in row["functions"] if f["ranges"]
+                   and f["ranges"][0]["count"]>0 and f["ranges"][0]["startOffset"]>0]
+            if not calls:
+                continue
+            text=cdp("Debugger.getScriptSource",scriptId=row["scriptId"])["scriptSource"]
+            scripts.append(dict(path=path[:512],sha=hashlib.sha256(text.encode()).hexdigest(),
+                                functions=len(calls),calls=sum(x["count"] for x in calls)))
+    finally:
+        cdp("Profiler.stopPreciseCoverage")
+        cdp("Profiler.disable")
+        cdp("Debugger.disable")
+    return dict(scripts=scripts)
+
+
 def dispatch(x):
+    if x["op"]=="scriptActivity":return script_activity(x["start"])
     if x["op"]=="separate":return separate_ui(x)
     if x['op']=='cinema':
         if not web:start()

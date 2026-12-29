@@ -250,6 +250,8 @@ def attach(t):
                 workOrder=proof.get("workOrder"),
                 route=proof.get("route"),
                 inputs=verified_mount(t,proof,a),
+                actionSources=proof.get("actionSources",[])[:6],
+                caution="仅证实操作期间发生同仓脚本调用。核对实际业务逻辑和可见结果，排除无关脚本与仿制页面。",
                 launch=[x.get("command","")[:500] for x in a.get("commands",[])[:5]],
                 sources=(t.snapshot("understanding") or {}).get("sourceIndex", [])[:8]
                     if isinstance((t.snapshot("understanding") or {}).get("sourceIndex"),list) else [],
@@ -426,7 +428,9 @@ def verified_mount(team,proof,recipe):
     command,url=launch(page,bundle)
     if len(recipe.get("commands",()))!=1 or recipe["commands"][0].get("command")!=command:
         return None
-    if not recipe.get("actions") or recipe["actions"][0].get("url")!=url:
+    actions=recipe.get("actions",[])
+    if (not actions or actions[0].get("op")!="open" or actions[0].get("url")!=url
+            or any(a.get("op") in ("open","goto") for a in actions[1:])):
         return None
     return dict(page=page,bundle=bundle,
                 boundary="仓库示例及同仓浏览器包，保留 DOM 和内联逻辑，非完整部署" if bundle else "仓库原页面",

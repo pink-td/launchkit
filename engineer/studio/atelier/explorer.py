@@ -201,6 +201,12 @@ class Expedition:
             return
         i = next(i for i, x in enumerate(attempts) if x["op"] == "open")
         before = op(v, "step", actions=[attempts[i]])
+        trace = self.stage == "component" or bool(recipe.get("mount"))
+        if trace:
+            op(v,"scriptActivity",start=True)
+            op(v,"step",actions=[])
+            idle = op(v,"scriptActivity",start=False)
+            op(v,"scriptActivity",start=True)
         op(v, "startCamera")
         views = [before["state"]]
         try:
@@ -209,10 +215,16 @@ class Expedition:
                 views.append(r["state"])
         finally:
             op(v, "stopCamera")
+        if trace:
+            active = op(v,"scriptActivity",start=False)
+            recipe["activity"] = dict(idle=idle,active=active)
         for k in ["video.bin", "time.json"]:
             pull(v, k, self.f / k, 185000000)
         save(self.f / "evidence.json", views)
         encode(self.f)
+        if trace:
+            recipe["activity"]["video"] = sha(self.f/"video.bin")
+            save(self.f/"recipe.json",recipe)
 
     async def resume_pickup(self):
         """Restore in the active isolated guest. Stop at the first divergent state."""

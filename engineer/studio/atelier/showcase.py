@@ -51,8 +51,8 @@ def candidates(team):
             resolved=normpath(join(dirname(path),unquote(u.path))).lstrip("/")
             if u.scheme or u.netloc or resolved not in team.files:missing.append(src)
         pages.append((path,doc.controls,len(missing),len(doc.scripts),doc.module))
-    pages.sort(key=lambda r:(not r[1],r[2]>0,-r[1],len(r[0])))
-    return pages[:35],sorted(bundles,key=len)[:29]
+    pages.sort(key=lambda r:(not r[1],r[2]>0,-r[1],len(r[0]),r[0]))
+    return pages[:35],sorted(bundles,key=lambda name:(len(name),name))[:29]
 
 
 def launch(page,bundle=None):
@@ -138,3 +138,54 @@ async def try_sample(cam,goal):
             raise ValueError("example runtime error after interaction")
         if performed>=12:break
     return "仓库自带示例，按源帧复核操作结果。" if performed else None
+
+
+def executed_scripts(team,activity,bundle=None):
+    """Match browser-observed functions to original source, not to a filename alone."""
+    import hashlib
+    matches=[]
+    for row in activity.get("scripts",[]):
+        path=row.get("path")
+        if (not isinstance(path,str) or path not in team.files or path.startswith("/")
+                or ".." in PurePosixPath(path).parts or "\\" in path
+                or not path.endswith((".js",".cjs",".mjs")) or (bundle and path!=bundle)
+                or team.files[path].file_size>16000000):
+            continue
+        if not all(type(row.get(k)) is int and row[k]>0 for k in ("calls","functions")):
+            continue
+        source=team.z.read(team.files[path]).removeprefix(b"\xef\xbb\xbf")
+        if hashlib.sha256(source).hexdigest()==row.get("sha"):
+            matches.append({k:row[k] for k in ("path","sha","calls","functions")})
+    return matches
+
+
+def action_sources(team,recipe,raw):
+    """Evidence of runtime activity only. The reviewer checks business meaning."""
+    trace=recipe.get("activity") or {}
+    if not raw or trace.get("video")!=raw:
+        return []
+    bundle=(recipe.get("mount") or {}).get("bundle")
+    idle={row["sha"] for row in executed_scripts(team,trace.get("idle",{}),bundle)}
+    if "idle" not in trace:
+        return []
+    return [row for row in executed_scripts(team,trace.get("active",{}),bundle)
+            if row["sha"] not in idle]
+
+
+def original_sample(team,recipe,raw):
+    # No model-authored shell or page is sufficient evidence of the original UI.
+    from sequence import verified_mount
+    from urllib.parse import urlsplit, unquote
+    if not recipe.get("actions"):
+        return []
+    mount=recipe.get("mount")
+    if not mount:
+        url=recipe["actions"][0].get("url","")
+        page=unquote(urlsplit(url).path).lstrip("/")
+        if not page.lower().endswith((".html",".htm")):
+            return []
+        mount=dict(page=page,bundle=None)
+        recipe=dict(recipe,mount=mount)
+    if not verified_mount(team,dict(mount=mount),recipe):
+        return []
+    return action_sources(team,recipe,raw)
