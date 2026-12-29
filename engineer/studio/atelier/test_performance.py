@@ -159,6 +159,25 @@ class Approval(TestCase):
             self.assertFalse(approved_media(self.f,dict(self.audit,version="wrong")))
             self.assertFalse(approved_media(self.f,dict(self.audit,diagnostic=True)))
 
+    def test_creative_head_change_without_graph_edge_blocks_playback(self):
+        l=self.l
+        for scope in ("story","cameraRepair","artDirection","blocking","typeMap"):
+            with self.subTest(scope=scope):
+                head=l.put(scope,dict(choice="first"))
+                clock=dict(version=head,frames=470,heads={scope:head})
+                a=dict(self.audit["approval"],timeline=clock)
+                ver=l.put("candidate",a,["assembly","soundLock","cut"])
+                audit=dict(self.audit,version=ver,approval=a,verifiedClock=dict(version=head,frames=470),
+                           media=dict(frames=470))
+                save(self.f/"audit.json",audit)
+                l.put("reviewFile",audit,["candidate"])
+                self.assertTrue(approved_media(self.f,audit))
+                archive_print(self.f,self.f/"spot.mp4",audit["sha"])
+                l.put(scope,dict(choice="revised"))
+                self.assertFalse(approved_media(self.f,audit))
+                from integrity import prior_prints
+                self.assertEqual(prior_prints(self.f)[0]["version"],ver)
+
     def test_timeline_invalidates_old_approval(self):
         self.assertTrue(approved_media(self.f,self.audit))
         archive_print(self.f,self.f/"spot.mp4",self.audit["sha"])

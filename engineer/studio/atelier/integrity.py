@@ -40,6 +40,7 @@ def approved_media(folder, audit):
     try:
         with closing(sqlite3.connect(ledger.as_uri()+"?mode=ro",uri=True)) as db:
             db.execute("begin")
+            current = dict(db.execute("select scope,hash from heads where state='current'"))
             rows={scope:(key,json.loads(content)) for scope,key,content in db.execute(
                 "select h.scope,h.hash,v.content from heads h join versions v on v.hash=h.hash "
                 "where h.state='current' and h.scope=v.scope and h.scope in "
@@ -49,6 +50,9 @@ def approved_media(folder, audit):
         if audit["approval"]!=a:return False
         if "timeline" in a:
             clock = a["timeline"]
+            # Revalidate the approved inputs even if a dependency edge was lost.
+            if any(current.get(key,"") != version for key,version in clock.get("heads",{}).items()):
+                return False
             verified = audit.get("verifiedClock", {})
             if (verified.get("version") != clock["version"]
                     or verified.get("frames") != clock["frames"]
@@ -112,13 +116,16 @@ def prior_prints(folder):
     if not dbfile.is_file() or not (root/"prints").is_dir():
         return []
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True)) as db:
-        rows=db.execute("select content from versions where scope='reviewFile' and hash not in "
-                        "(select hash from heads where scope='reviewFile' and state='current') order by ts desc").fetchall()
+        rows=db.execute("select v.content,h.hash from versions v left join heads h "
+                        "on h.scope=v.scope and h.hash=v.hash and h.state='current' "
+                        "where v.scope='reviewFile' order by v.ts desc").fetchall()
     found={}
-    for (data,) in rows:
+    for data,current in rows:
         record=json.loads(data)
+        if current and approved_media(root,record):
+            continue
         key=record.get("sha","")
-        if len(key)!=64 or any(c not in "0123456789abcdef" for c in key):
+        if key in found or len(key)!=64 or any(c not in "0123456789abcdef" for c in key):
             continue
         movie=root/"prints"/(key+".mp4")
         if record.get("verified") and not record.get("diagnostic") and movie.resolve().is_relative_to(root) and movie.is_file() and sha(movie)==key:

@@ -185,7 +185,11 @@ def approval_clock(t, plan):
     try:
         keys = ("cut", "assembly", "soundLock", "take", "plates", "typeMap",
                 "blocking", "concert", "mix" + plan["score"])
-        return timeline_lock.seal(plan, {key:t.ledger.head(key) for key in keys}, reader.index)
+        keys += ("story","artDirection","cameraRepair")
+        heads = {key:t.ledger.head(key) for key in keys}
+        clock = timeline_lock.seal(plan, heads, reader.index)
+        clock["heads"] = heads
+        return clock
     finally:
         reader.file.close()
 
@@ -270,7 +274,7 @@ async def review_cut(t):
         ["assembly", "inspection", "visualRead"],
         lambda goal: critique(t, goal),
     )
-    t.ledger.put("approvalPolicy", sha(HERE / "timeline_lock.py"))
+    t.ledger.put("approvalPolicy", digest(["creative-heads-v1", sha(HERE / "timeline_lock.py")]))
     t.register(
         "candidate",
         "director",
