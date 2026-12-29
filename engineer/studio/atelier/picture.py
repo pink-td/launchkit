@@ -6,10 +6,23 @@ from audit import read_metrics
 from rhythm import profile
 
 
+def foreground(rgb):
+    """Use a uniform perimeter as the background. Avoid guessing from the centre."""
+    if not rgb.size:
+        return None
+    edge = np.concatenate((rgb[0],rgb[-1],rgb[1:-1,0],rgb[1:-1,-1])).astype("int16")
+    background = np.median(edge,axis=0).astype("int16")
+    if (np.abs(edge-background).max(axis=1)<=12).mean()<.90:
+        return None
+    return np.abs(rgb.astype("int16")-background).max(axis=2)>44
+
+
 def visible_span(rgb):
     """Measure occupied columns, not the union of previous and current layouts."""
     dark = rgb.min(axis=2)
-    ink = dark < 211
+    ink = foreground(rgb)
+    if ink is None:
+        return None
     cols = np.flatnonzero(ink.mean(axis=0) > .06)
     if len(cols) < 8:
         return None
@@ -44,29 +57,44 @@ def study_regions(rgb, box):
     """Rectangular source fragments separated by actual blank gutters, never inferred layers."""
     x,y,w,h = box
     pixels = rgb[y:y+h,x:x+w]
-    if pixels.shape[:2]!=(h,w) or h<24 or w<80:
+    if pixels.shape[:2]!=(h,w) or min(w,h)<26 or max(w,h)<80:
         return []
-    active = pixels.min(axis=2)<211
-    columns = np.flatnonzero(active.any(axis=0))
-    if not len(columns):
+    active = foreground(pixels)
+    if active is None:
         return []
-    groups = np.split(columns,np.flatnonzero(np.diff(columns)>4)+1)
+
+    def runs(mask):
+        filled = np.flatnonzero(mask)
+        if len(filled):
+            for group in np.split(filled,np.flatnonzero(np.diff(filled)>4)+1):
+                yield int(group[0]),int(group[-1])+1
+
     pieces = []
-    for group in groups:
-        left,right = int(group[0]),int(group[-1])+1
-        rows = np.flatnonzero(active[:,left:right].any(axis=1))
-        top,bottom=int(rows[0]),int(rows[-1])+1
-        if (left<2 or right>w-2 or top<1 or bottom>h-1
-                or min(right-left,bottom-top)<24
-                or active[top:bottom,left:right].mean()<.45):
+    for top,bottom in runs(active.any(axis=1)):
+        if bottom-top<24:
             continue
-        pieces.append([x+left,y+top,right-left,bottom-top])
+        for left,right in runs(active[top:bottom].any(axis=0)):
+            if left<2 or right>w-2 or right-left<24:
+                continue
+            for start,stop in runs(active[top:bottom,left:right].any(axis=1)):
+                y0,y1 = top+start,top+stop
+                if (y0<1 or y1>h-1 or y1-y0<24
+                        or active[y0:y1,left:right].mean()<.45):
+                    continue
+                pieces.append([x+left,y+y0,right-left,y1-y0])
     return pieces[:24] if len(pieces)>=3 else []
 
 
 def measure_responses(folder, plan):
     from projector import Reader, at
-    events = [e for s in plan["scenes"] for e in s["events"] if e.get("splitBySpace")]
+    events = []
+    for scene in plan["scenes"]:
+        scene.pop("study",None)
+        for event in scene["events"]:
+            event.pop("liveSpan",None)
+            event.pop("responsePath",None)
+            if event.get("splitBySpace"):
+                events.append(event)
     if not events:
         return
     reader = Reader(folder)

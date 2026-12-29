@@ -105,6 +105,39 @@ assert.deepEqual(at(1,.3),mid);
         rgb[32:34,26:251]=0
         self.assertFalse(study_regions(rgb,box))
 
+    def test_vertical_and_grid_fragments_use_measured_background(self):
+        import numpy as np
+        from picture import study_regions, visible_span
+        for background in ([8,13,31],[248,241,230]):
+            rgb=np.full((200,160,3),background,dtype=np.uint8)
+            for y in (10,70,130):
+                rgb[y:y+50,10:50]=[210,85,25]
+            self.assertEqual(study_regions(rgb,[0,0,60,200]),[[10,y,40,50] for y in (10,70,130)])
+            self.assertEqual(visible_span(rgb),[10/160,50/160,True])
+            for y in (10,70,130):
+                rgb[y:y+50,70:110]=[210,85,25]
+            self.assertEqual(study_regions(rgb,[0,0,160,200]),
+                             [[x,y,40,50] for y in (10,70,130) for x in (10,70)])
+            rgb[0]=[90,90,90]
+            self.assertFalse(study_regions(rgb,[0,0,160,200]))
+            self.assertIsNone(visible_span(rgb))
+
+    def test_ambiguous_strokes_and_old_layout_do_not_supply_objects(self):
+        import numpy as np
+        from picture import study_regions, measure_responses
+        rgb=np.full((110,240,3),12,dtype=np.uint8)
+        for x in (10,90,170):
+            rgb[10:90,x:x+50]=230
+            rgb[12:88,x+2:x+48]=12
+        self.assertFalse(study_regions(rgb,[0,0,240,110]))
+        rgb[15:85:8,10:220]=235
+        self.assertFalse(study_regions(rgb,[0,0,240,110]))
+        event=dict(splitBySpace=False,liveSpan=[[0,1,True]],responsePath=[[0,.5,.1]])
+        scene=dict(events=[event],study=dict(frame=0,boxes=[[0,0,100,100]]))
+        measure_responses(None,dict(scenes=[scene]))
+        self.assertNotIn("study",scene)
+        self.assertEqual(event,dict(splitBySpace=False))
+
     def test_visual_tasks_can_share_a_scene(self):
         from choreography import check_keyframes
         rows = [dict(task=k,scene=i//2,productObject="recorded controls",
