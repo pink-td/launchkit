@@ -8,6 +8,33 @@ GUIDE = """用原生 JS 手工设计一场顶级软件发布会宣传广告。�
 禁止绘制红框、标注圈、放大镜、指示线、装饰边框，文字不能出屏、叠字、露出残缺字。品牌结尾要让名称好看并完整。不要在所有帧固定构图，镜头要大幅度推进和转折，文字用字形、色彩、尺度、空间变化。全场考虑进场和出场动作的动势衔接。视觉震撼与能看懂同等重要。请输出完整可运行函数，不要说明。"""
 
 
+def study_order(s):
+    boxes = s.get("study",{}).get("boxes",[])
+    if not boxes:
+        return ""
+    return ("初始画面的真实对象提供 " + str(len(boxes)) + " 个原帧裁片。"
+            "可用 D.study(i,x,y,w,angle,opacity) 在中心 x,y 以宽度 w 等比绘制第 i 个，"
+            "i 从 0 开始，angle 弧度，opacity 0..1。只可作概念引子，不能计为用户交互。每帧同一裁片只显示一次。"
+            "保持可读的留白和清晰的景深关系。不要复用同一个对象做装饰。"
+            "从用户面临的具体困难出发，第一帧便给出视觉冲突，用前后景纵深、焦点和运动解释变化，"
+            "镜头结束引向下一场操作。避免卡片墙、标题页、装饰性彩带。若采用原片，只用真实裁片，禁止重画。")
+
+
+def check_keyframes(direction, scenes):
+    refs = direction.get("keyframes")
+    required = {"opening", "change", "peak", "ending"}
+    if not isinstance(refs,list) or not all(isinstance(row,dict) for row in refs):
+        raise ValueError("keyframes must be a list")
+    for row in refs:
+        if (row.get("task") not in required or type(row.get("scene")) is not int
+                or not 0<=row["scene"]<scenes
+                or not all(isinstance(row.get(k),str) and row[k].strip()
+                           for k in ("productObject","painPointOrResultBasis","compositionAndGazeHandoff"))):
+            raise ValueError("missing subject, scene, visual rationale or handoff")
+    if required!={row["task"] for row in refs}:
+        raise ValueError("incomplete keyframe direction")
+
+
 def context_for(t):
     p = plan_for(t)
     return dict(
@@ -32,6 +59,7 @@ def context_for(t):
                 action=s["purpose"],
                 copy=s["words"],
                 link=s["transition"],
+                sourceFragments=len(s.get("study",{}).get("boxes",[])),
             )
             for s in p["scenes"]
         ],
@@ -57,6 +85,12 @@ def package(programs):
       const D={film:(src,dest,r=0,hand=true)=>panel(s,t,src,dest,r,hand),
       focus:(z,margin=0,r=0)=>live(s,t,z,margin,r),layer:id=>layer(s,t,id),event:s.events[locate(s,t)]};
       D.take=(...args)=>photograph(s,t,...args);
+      const fragments=new Set();
+      D.study=(i,...args)=>{
+        if(fragments.has(i))return;
+        fragments.add(i);
+        studyImage(s,u,i,...args)
+      };
       const draw=filmShots[s.id];
       try{if(s.events.length)composeLive(s,u,t,beat,D,draw);else titlePass(()=>draw(s,u,t,beat,D),s,u)}catch(err){throw Error("SCENE="+s.id+" "+err)}
     }""")
@@ -68,7 +102,7 @@ def register(t):
     t.ledger.put(
         "motionPolicy",
         dict(
-            version=3,
+            version=4,
             prompt=digest(GUIDE),
             engine=sha(HERE / "motionkit.js"),
             actorAPI=1,
@@ -76,13 +110,17 @@ def register(t):
     )
 
     async def direction(goal):
+        context = context_for(t)
         return await t.decide(
             "motion",
             "你是发布片美术总监。重新设计整片，参考动效广告的对象接力、快速揭示、超大运动文字、曲面流光与多层前后景，避免单一卡片和标题。palette 给出强对比品牌配色，motif 说明主角怎样从首到尾改变，shots 数组逐场给出创意及出入场动作，真实片段用大幅推进、等比特写和重组让主体可读，创意图形不允许冒充UI，禁止空镜头。请精简。"
             + ' 在 availableObjects 中挑选能衔接关键场景的真实对象，返回 carry 数组。每项 {"id":"匹配的对象id","x":画幅中目标中心X像素0到1920,"y":中心Y像素0到1080,"scale":1到2.2}。优先在sceneEnds衔接镜头，也可以选择场内动作特写。没有合适素材用空数组。'
-            + J(context_for(t))
+            + " keyframes 按 opening、change、peak、ending 列出四个视觉任务的场号、产品对象、用户痛点或结果依据、构图与视线交接。允许同场承担不同任务。"
+            + " keyframes 为对象数组，每项必须包含 task、scene（从0开始的整数）、productObject、painPointOrResultBasis、compositionAndGazeHandoff（后三项均为字符串）。"
+            + J(context)
             + goal,
-            "palette motif shots carry",
+            "palette motif shots carry keyframes",
+            valid=lambda d:check_keyframes(d,len(context["story"])),
         )
 
     t.register(
@@ -116,6 +154,7 @@ def shots(t):
                 if isinstance(art["shots"], list) and len(art["shots"]) > i
                 else "",
                 concept=s["visual"],
+                keyframes=art.get("keyframes"),
                 scene=ctx["story"][i],
                 last=i == len(p["scenes"]) - 1,
             )
@@ -138,6 +177,8 @@ def shots(t):
             ]
             actions = J(s["events"])[:2000]
             instruction = "此场是全屏创意图形，禁止展现软件面板、控件、窗口、卡片及假UI。图形与动态字演绎用途，不能用标题说明。"
+            if s.get("study"):
+                instruction = "只允许真实采集裁片与原创图形，不能绘制假界面。用物件而非说明文字传递痛点。保持与下一场的色彩和焦点衔接。"
             if s["events"]:
                 instruction = (
                     """实拍段：只负责创作动态环境与真实UI镜头位置。绝对不要在实拍上绘制任何内容，禁止自己画任何控件、指示框、连线、放大镜、图标和文字，字形由独立字体轨合成。先画背景，构图要有色彩、韵律、穿越感和冲击力，避免重复的单一渐变。背景画完后在全程最后一步调用 D.take(x,y,w,h,zoom,rotation,r,focus) 。可选focus=[源中心X,源中心Y,可见源宽]使用1536x864绝对坐标自主运镜，或不传以跟随真实反馈。允许铺满出血。只调用一次。x,y是输出画面(1920x1080)的左上角，w,h是目标大小（正数）。把目标框设计为占据主视野的大幅主体，源画面已自动聚焦到实操区域，无需自行计算源坐标。zoom(1到1.6)是额外推近，rotation为弧度，r为圆角。每一场创作独立的大幅场内摄像机轨迹，推拉和焦点要有节奏、稳住反馈，UI在画面内清晰。永远不要覆盖 UI。实拍随场景时间自动更新，6秒以上的场景请设计多段落、大幅度动态转场和特写。"""
@@ -146,7 +187,7 @@ def shots(t):
                 )
             data = J(dataFor) + " 只完成这一场。" + instruction + "\n" + goal
             if not s["events"]:
-                data += " 全屏概念演绎，必须执行场景文案，若last为true则主体为品牌名称，最后0.65s清晰可读。不要缩成面板。"
+                data += study_order(s) + " 全屏概念演绎，必须执行场景文案，若last为true则主体为品牌名称，最后0.65s清晰可读。不要缩成面板。"
             error = ""
             for _ in range(3):
                 async with gate:

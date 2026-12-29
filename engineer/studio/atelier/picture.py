@@ -18,6 +18,52 @@ def visible_span(rgb):
             bool(colour.mean() > .08 and colour.sum() > .55*ink.sum())]
 
 
+def response_path(frames):
+    """Smoothed centre and extent of actual moving pixels, in source-band units."""
+    samples = []
+    for (i, before), (j, after) in zip(frames, frames[1:]):
+        motion = np.max(np.abs(after.astype("int16")-before), axis=2) > 34
+        mass = motion.mean(axis=0)
+        if mass.mean()<.012:
+            continue
+        x = (np.arange(len(mass))+.5)/len(mass)
+        center = float(np.average(x, weights=mass))
+        spread = float(np.average((x-center)**2, weights=mass)**.5)
+        samples.append([(i+j)*.5, center, spread, float(mass.mean())])
+    if len(samples)<2:
+        return []
+    times, centers, spreads, weights = np.asarray(samples).T
+    def point(t):
+        gain = weights*np.exp(-.5*((times-t)/5.0)**2)
+        return [t, float(np.average(centers, weights=gain)),
+                float(np.average(spreads, weights=gain))]
+    return [point(row[0]) for row in samples]
+
+
+def study_regions(rgb, box):
+    """Rectangular source fragments separated by actual blank gutters, never inferred layers."""
+    x,y,w,h = box
+    pixels = rgb[y:y+h,x:x+w]
+    if pixels.shape[:2]!=(h,w) or h<24 or w<80:
+        return []
+    active = pixels.min(axis=2)<211
+    columns = np.flatnonzero(active.any(axis=0))
+    if not len(columns):
+        return []
+    groups = np.split(columns,np.flatnonzero(np.diff(columns)>4)+1)
+    pieces = []
+    for group in groups:
+        left,right = int(group[0]),int(group[-1])+1
+        rows = np.flatnonzero(active[:,left:right].any(axis=1))
+        top,bottom=int(rows[0]),int(rows[-1])+1
+        if (left<2 or right>w-2 or top<1 or bottom>h-1
+                or min(right-left,bottom-top)<24
+                or active[top:bottom,left:right].mean()<.45):
+            continue
+        pieces.append([x+left,y+top,right-left,bottom-top])
+    return pieces[:24] if len(pieces)>=3 else []
+
+
 def measure_responses(folder, plan):
     from projector import Reader, at
     events = [e for s in plan["scenes"] for e in s["events"] if e.get("splitBySpace")]
@@ -25,6 +71,16 @@ def measure_responses(folder, plan):
         return
     reader = Reader(folder)
     try:
+        opener = plan["scenes"][0]
+        if (not opener["events"] and plan.get("clips") and list(plan["clips"][0][:2])==[0,opener["end"]]
+                and plan["clips"][0][2]==plan["clips"][0][3]
+                and events[0]["begin"]==opener["end"]):
+            frame = reader.index(at(plan,0))
+            with Image.open(io.BytesIO(reader.data(frame))) as image:
+                pixels = np.asarray(image.convert("RGB").resize((1536,864)))
+            boxes = study_regions(pixels,events[0]["bands"][1])
+            if boxes:
+                opener["study"] = dict(frame=frame,boxes=boxes,event=events[0]["id"])
         for event in events:
             x,y,w,h = event["bands"][1]
             spans = []
@@ -34,6 +90,15 @@ def measure_responses(folder, plan):
                     spans.append(visible_span(np.asarray(image.convert("RGB").resize((1536,864)).crop((x,y,x+w,y+h)))))
             if all(spans):
                 event["liveSpan"] = spans
+                if (w>=5*h and event["stop"]-event["begin"]>=36
+                        and all(span[2] for span in spans)):
+                    frames = []
+                    for i in range(event["begin"],event["stop"],4):
+                        data = reader.data(reader.index(at(plan,i)))
+                        with Image.open(io.BytesIO(data)) as image:
+                            region = image.convert("RGB").resize((1536,864)).crop((x,y,x+w,y+h))
+                            frames.append((i,np.asarray(region.resize((256,24)))))
+                    event["responsePath"] = response_path(frames)
     finally:
         reader.file.close()
 

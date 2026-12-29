@@ -364,6 +364,7 @@ def output(t, diagnostic=False):
                         sha(HERE / "surface.js"),
                         sha(HERE / "follow.js"),
                         sha(HERE / "framing.py"),
+                        sha(HERE / "picture.py"),
                         [(e["id"],p.get("paths",{}).get(str(e["id"])),
                           p.get("details",{}).get(str(e["id"])), e["id"] in p.get("sync",[]))
                          for e in s["events"]],

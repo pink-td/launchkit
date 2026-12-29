@@ -55,3 +55,63 @@ assert.ok(reduced.rx+(.06-.5)*result[2]*reduced.zoom>=0);
 assert.ok(reduced.rx+(.45-.5)*result[2]*reduced.zoom<=W);
 assert.equal(reduced.alpha,0);
 """, text=True, check=True)
+
+
+    def test_change_follows_actual_pixels(self):
+        from picture import response_path
+        import numpy as np
+        still = np.full((24,256,3),255,dtype="uint8")
+        frames = [(0,still)]
+        for i in range(1,7):
+            img = still.copy()
+            img[:,i*30:i*30+25,:]=40
+            frames.append((i*4,img))
+        points = response_path(frames)
+        self.assertGreater(points[-1][1]-points[0][1],.3)
+        self.assertEqual(response_path([(i,still) for i in range(5)]),[])
+        self.assertEqual(points,response_path(frames))
+
+    def test_tracking_releases_to_unmodified_view(self):
+        here = Path(__file__).parent
+        stage = (here / "stage.js").read_text("utf8")
+        math = stage[stage.index("const W="):stage.index("function blendInk")]
+        keys = stage[stage.index("function keys("):stage.index("function image(")]
+        camera = (here / "follow.js").read_text("utf8")
+        subprocess.run(["node","-"],input=math+keys+camera+r"""
+const assert=require('node:assert/strict');
+const path=[[5,.2,.1],[24,.6,.15],[36,.8,.1]];
+const base={rx:960,ry:620,zoom:1.3};
+const at=(pass,settle,duration=2,data=path)=>trackResponse([0,0,1400,95],
+ {responsePath:data},{turn:.3,end:duration,pass,settle},940,.8,base);
+assert.deepEqual(at(0,0),base);
+assert.deepEqual(at(1,1),base);
+assert.deepEqual(at(1,.3,1),base);
+assert.deepEqual(at(1,.3,2,[]),base);
+const mid=at(1,.3);
+assert.ok(mid.rx<960 && mid.zoom>1.3 && mid.roll>0);
+assert.deepEqual(at(1,.3),mid);
+""",text=True,check=True)
+
+
+    def test_source_fragments_require_real_gutters(self):
+        import numpy as np
+        from picture import study_regions
+        rgb = np.full((120,280,3),255,dtype="uint8")
+        box = [16,10,248,100]
+        self.assertFalse(study_regions(rgb,box))
+        for x in (26,94,191):
+            rgb[20:86,x:x+60]=[42,80,230]
+        self.assertEqual(study_regions(rgb,box),[[x,20,60,66] for x in (26,94,191)])
+        rgb[32:34,26:251]=0
+        self.assertFalse(study_regions(rgb,box))
+
+    def test_visual_tasks_can_share_a_scene(self):
+        from choreography import check_keyframes
+        rows = [dict(task=k,scene=i//2,productObject="recorded controls",
+                     painPointOrResultBasis="search time",compositionAndGazeHandoff="follow input")
+                for i,k in enumerate(("opening","change","peak","ending"))]
+        check_keyframes(dict(keyframes=rows),2)
+        for bad in (rows[:-1], rows[:-1]+[dict(rows[-1],scene=2)],
+                    rows[:-1]+[dict(rows[-1],productObject=" ")]):
+            with self.assertRaises(ValueError):
+                check_keyframes(dict(keyframes=bad),2)

@@ -68,7 +68,9 @@ def disclose(t, plan, shots, frames):
         media = "graphics"
         if live:
             media = "video" if len({r.get("media") for r in live}) > 1 else "still"
-        actual = route if live else "C"
+        fragments = sorted({m["fragment"] for r in live for m in r.get("marks",[])
+                            if isinstance(m,dict) and m.get("illustrative")})
+        actual = route if live and not fragments else "C"
         verified = []
         if actual != "C" and media == "video":
             for clip in scene["events"]:
@@ -81,7 +83,10 @@ def disclose(t, plan, shots, frames):
         shot["provenance"] = dict(requested=take.get("requestedRoute","unknown"),
             path=actual, media=media, verifiedActions=verified, boundary=LIMIT[actual],
             repository=repo, sources=sources, raw=take.get("raw") if live else None,
-            scope=support if live else dict(replaced="原创图形解释"))
+            scope=(dict(replaced="原帧裁片重新构图，仅作概念引子",
+                        fragments=fragments, frame=scene["study"]["frame"],
+                        source=support) if fragments else
+                   support if live else dict(replaced="原创图形解释")))
     paths = list(dict.fromkeys(s["provenance"]["path"] for s in shots))
     return dict(path=paths[0] if len(paths)==1 else "mixed", paths=paths,
                 boundary=" · ".join(LIMIT[k] for k in paths))

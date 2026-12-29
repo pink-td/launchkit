@@ -107,3 +107,37 @@ function paint(t,D){
  const patch=Object.hasOwn(overrides,s.id)?overrides[s.id]:sequence;
  patch(s,u,t,beat)
 }
+
+
+function studyImage(s,u,i,x,y,w,angle=0,opacity=1){
+ const region=s.study?.boxes?.[i];
+ if(!region||!Number.isInteger(i)||s.events.length||s.study.frame!==serial)
+   throw Error("unavailable opening fragment");
+ if(![x,y,w,angle,opacity].every(Number.isFinite)||w<=0)
+   throw Error("invalid geometry study");
+ if(opacity<=0)return;
+ const h=w*region[3]/region[2];
+ // Resolve screen-space crowding in a dense study after the initial camera move.
+ // Work in output coordinates, then restore the artist's local transform.
+ C.save();
+ if(s.words && s.study.boxes.length>=6){
+   const basis=C.getTransform(), q=basis.transformPoint({x,y});
+   const unit=out.width/W, dx=q.x/unit-W/2, dy=q.y/unit-H/2;
+   const length=Math.hypot(dx,dy)||1;
+   const k=ramp(.05,.36,u)*(1-.22*ramp(.76,1,u));
+   const squeeze=1-k*.34;
+   const radius=Math.hypot(w,h)*Math.hypot(basis.a,basis.b)*.5/unit*squeeze;
+   const edge=1/Math.max(1/620,Math.hypot(dx/length/620,dy/length/165));
+   const push=k*Math.max(0,edge+radius-length);
+   const px=dx/length*push,py=(dx===0&&dy===0?-1:dy/length)*push;
+   C.setTransform(unit,0,0,unit,0,0);
+   C.translate(q.x/unit+px,q.y/unit+py);C.scale(squeeze,squeeze);
+   C.rotate(Math.atan2(basis.b,basis.a)+angle+.12*Math.sin(u*PI)*Math.sign(dx));
+   const z=Math.hypot(basis.a,basis.b)/unit;
+   C.scale(z,z);
+   C.globalAlpha*=clamp(opacity)*(1-.22*k);
+   image(...region,-w/2,-h/2,w,h);
+ }else local(x,y,1,angle,()=>image(...region,-w/2,-h/2,w,h),opacity);
+ C.restore();
+ marks.push({fragment:i,sourceFrame:serial,illustrative:true})
+}

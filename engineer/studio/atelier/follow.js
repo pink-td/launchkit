@@ -79,7 +79,8 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  if(e.splitBySpace){
    // Keep motion visible during contact. Both regions come from the same decoded instant.
    const shot=responseShot(input,result,e,clock,room);
-   const {x,y,k,alpha,rx,ry,zoom}=shot;
+   const {x,y,k,alpha}=shot;
+   const {rx,ry,zoom,roll}=trackResponse(result,e,clock,room,t,shot);
    draw('input',input,x,top+y,k,alpha,realPress&&t-e.time<.29);
    // The changed pixels cast light onto the stage. No independent decorative loop.
    if(e.liveSpan?.every(span=>span[2]) && pose.treatment==='native' && luminance(pose.base)<.29){
@@ -91,7 +92,12 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
                  result[2]*zoom,result[3]*zoom*1.18);
      C.restore()
    }
+   C.save();
+   if(roll){
+     C.translate(W*.5,top+ry);C.rotate(roll);C.translate(-W*.5,-top-ry)
+   }
    draw('result',result,rx,top+ry,zoom,1);
+   C.restore();
    liveLabel(s,u,t,text,pose,fg,sign,close);
    releaseMark(close,fg);
    return true;
@@ -194,7 +200,7 @@ function responseShot(input,result,e,clock,room){
  const arc=roomForDetail*(1-ramp(.18,.91,settle));
  // End a reordering on the live detail. Expansion and contraction need the full outline.
  const stability=spans?1-ramp(.02,.19,Math.abs(spans[0][1]-spans[1][1])):0;
- const hold=roomForDetail*stability*.45;
+ const hold=e.responsePath?.length?0:roomForDetail*stability*.45;
  const zoom=mix(whole,Math.max(whole,detail),arc+hold*(1-arc));
  const centre=(extent[0]+extent[1])/2;
  const aim=mix(mix(contact,focus,ease(pass)),centre,arrive);
@@ -206,4 +212,29 @@ function responseShot(input,result,e,clock,room){
  const margin=h*zoom/2+14;
  const ry=clamp(room*mix(.719,clamp(c[1],.31,.69),ramp(.38,1,pass)),margin,room-margin);
  return {x,y,k,alpha,rx,ry,zoom}
+}
+
+
+// An optical move only. Never rearrange, duplicate or synthesize product pixels.
+function trackResponse(result,e,clock,room,t,shot){
+ const path=e.responsePath;
+ if(!path?.length||clock.end-clock.turn<.72)return shot;
+ const [,,w,h]=result;
+ const [aim,spread]=keys(t*30,path);
+ const enter=ramp(.15,.92,clock.pass);
+ const release=ramp(.48,.93,clock.settle);
+ const weight=enter*(1-release);
+ if(weight<=0)return shot;
+ const vector=path.at(-1)[1]-path[0][1];
+ const tilt=clamp(vector*.65,-.19,.19);
+ const roll=tilt*weight;
+ const view=clamp(3.3*spread,.17,.52);
+ const near=Math.min(room*.62/h,W/(w*view),6.25);
+ const zoom=mix(shot.zoom,Math.max(near,shot.zoom),weight);
+ const visible=W/(2*w*zoom);
+ const anchor=clamp(aim,Math.min(.5,visible),Math.max(.5,1-visible));
+ const center=.5+(W*.5-shot.rx)/(shot.zoom*w);
+ const rx=W*.5+(.5-mix(center,anchor,weight))*zoom*w;
+ const ry=mix(shot.ry,room*.51,weight);
+ return {rx,ry,zoom,roll}
 }
