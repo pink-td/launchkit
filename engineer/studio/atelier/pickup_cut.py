@@ -111,6 +111,9 @@ def apply_pickup(plan,binding):
     if (scene["events"][0]["id"]!=binding["event"] or scene.get("words","")!=binding["title"]
             or scene["events"][0].get("transitionKey")!=binding["object"]):
         raise ValueError("stale pickup")
+    reading=scene.get("attention",{}).get("readFrames",0)
+    if reading and scene["end"]-binding["completion"]<reading:
+        raise ValueError("pickup would truncate approved result reading time")
     if binding["actions"][1]>1:
         path=updated["paths"][str(binding["event"])]
         path["turn"]=binding["completion"]

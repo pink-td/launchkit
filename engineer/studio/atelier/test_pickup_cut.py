@@ -26,6 +26,16 @@ class Pickup(TestCase):
             with self.assertRaisesRegex(ValueError,"edit changed"):
                 apply_pickup(updated,binding)
 
+    def test_pickup_observes_approved_result_time(self):
+        scene=dict(id=0,start=0,end=96,words="",events=[dict(id=1)],
+                   attention=dict(readFrames=40))
+        plan=dict(scenes=[scene])
+        binding=dict(planHash=digest(plan),scene=0,event=1,title="",object=None,
+                     completion=56,actions=[1,1],joins=[])
+        self.assertIn("pickup",apply_pickup(plan,binding)["scenes"][0])
+        with self.assertRaisesRegex(ValueError,"reading time"):
+            apply_pickup(plan,dict(binding,completion=57))
+
     def test_repair_limit_from_persisted_heads_prevents_render(self):
         import asyncio
         from tempfile import TemporaryDirectory
