@@ -62,3 +62,62 @@ def attach(plan, direction):
             raise ValueError("direction references a different edit")
         scene["attention"] = row
     return plan
+
+
+STEADY = (
+    "可选 steady 数组，每项为[真实事件编号,建议固定镜头的理由]，例如保留读回或避免运镜遮挡。"
+    "无需改变时为空。不得替代实拍或单凭风格停止取材。"
+)
+
+
+def steady_rows(data, ctx):
+    rows = data.get("steady", [])
+    if not isinstance(rows, list):
+        raise ValueError("steady must be a list")
+    allowed = {e["id"] for e in ctx["events"]}
+    result = {}
+    for item in rows:
+        if not isinstance(item, list) or len(item) != 2:
+            raise ValueError("steady needs event and reason")
+        event, reason = item
+        if type(event) != int or event not in allowed or event in result:
+            raise ValueError("unknown or repeated steady event")
+        result[event] = fields({"why":reason}, "why")["why"]
+    return result
+
+
+def camera_offers(ctx, offers, replies):
+    choices = {}
+    def collect(author, data, key):
+        for event, reason in steady_rows(data,ctx).items():
+            choices[f"{key}.{event}"] = dict(event=event, author=author, reason=reason)
+    for role, offer in offers.items():
+        collect(role, offer, role)
+    for reply in replies:
+        if reply["response"]["decision"] != "reject":
+            collect(reply["receiver"], reply["response"], "reply-" + reply["sender"])
+    return choices
+
+
+def camera_vote(data, choices):
+    votes = data.get("cameraVotes", {})
+    if not isinstance(votes, dict) or votes.keys() != choices.keys():
+        raise ValueError("cameraVotes needs every proposed key and no others")
+    result = {}
+    for key, candidate in choices.items():
+        row = votes[key]
+        if not isinstance(row, list) or len(row) != 2 or type(row[0]) != bool:
+            raise ValueError("cameraVotes requires [boolean, reason]")
+        why = fields(dict(why=row[1]),"why")["why"]
+        result[key] = dict(candidate, accepted=row[0], decision=why)
+    return result
+
+
+def enforce_camera(tracks, decisions):
+    # Reject conflicting output inside the existing bounded retry loop.
+    for proposal in decisions.values():
+        if proposal["accepted"]:
+            key = str(proposal["event"])
+            if tracks.get(key, {}).get("camera") != "locked":
+                raise ValueError("导演已采纳稳镜，事件 " + key + " 须用两项轨迹")
+    return tracks

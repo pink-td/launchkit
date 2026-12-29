@@ -2,6 +2,7 @@
 from studio_room import ask, J, sha, Path
 from phrasing import performed
 import math
+import intent
 
 
 def resolve(rows, plan, director=False):
@@ -66,8 +67,12 @@ def register(t):
                 obs=coverage[e["id"]]
                 fields.append([e["id"],s["id"],e["op"],obs["evidence"]["control"],
                                e["begin"],round(e["time"]*30),e["stop"],[box for box,_ in plan.get("details",{}).get(str(e["id"]),[])]])
+        decisions = resolution["brief"].get("cameraDecisions", {}) if director else {}
+        instruction = ("已采纳的稳镜必须按两项轨迹执行。裁决：" + J(decisions)) if decisions else ""
+        def approved(rows):
+            return intent.enforce_camera(resolve(rows,plan,director),decisions)
         def check(d):
-            resolve(d["moves"],plan,director)
+            approved(d["moves"])
             if not isinstance(d["idea"],str) or not d["idea"].strip():
                 raise ValueError("idea")
             if not isinstance(d.get("treatments",{}),dict):
@@ -76,13 +81,13 @@ def register(t):
                 if k not in {str(s["id"]) for s in plan["scenes"]} or v not in ("native","ink","paper"):
                     raise ValueError("treatments必须用场号而非事件编号作键，值为字符串。无冲突请直接返回空对象{}")
         response=await ask(t,"motion",
-            (DIRECTOR if director else LEGACY) +
+            (DIRECTOR if director else LEGACY) + instruction +
             '若导演文字与提案色彩冲突，仅对需要调整的场号在treatments填入ink或native或paper。严禁用事件号作键，沿用导演色彩时直接返回空对象{}。'
             '动作数据为事件编号,场号,类型,控件,起帧,触发帧,结束帧,可拆分的真实区域[操作框,反馈框]或空数组。框为1536×864原片的左上xy宽高。宽条可交接后退出，避免连续上下排列。'+
             J(dict(events=fields,**({"direction":plan["direction"]} if "direction" in plan else {}),goals=[s["purpose"] for s in plan["scenes"]],decision=resolution["brief"]["decisions"],
                    treatments={str(s["id"]):shot["treatment"] for s,shot in zip(plan["scenes"],resolution["shots"])},sync=resolution["brief"]["hits"])),
             check,min(7000,1200+len(fields)*110))
-        return dict(idea=response["idea"],tracks=resolve(response["moves"],plan,director),
+        return dict(idea=response["idea"],tracks=approved(response["moves"]),
                     treatments=response.get("treatments",{}))
 
     t.register("blocking","motion",["concert","blockingPolicy"],choreograph)
