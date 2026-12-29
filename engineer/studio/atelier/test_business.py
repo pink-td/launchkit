@@ -72,6 +72,9 @@ class Recovery(unittest.TestCase):
                 def replay():
                     return restore(root, take, "original", "goal")
                 self.assertEqual(replay()["actions"], steps)
+                take["module"] = "unrelated"
+                self.assertIsNone(replay())
+                take["module"] = env["module"]
                 self.assertIsNone(restore(root, take, "other", "goal"))
                 self.assertIsNone(restore(root, take, "original", "other"))
                 for file in ("contract.md", "service.py"):
@@ -85,3 +88,9 @@ class Recovery(unittest.TestCase):
                     (root/file).write_bytes(b"first")
                 assertions[0]["id"] = 6
                 self.assertIsNone(replay())
+
+    def test_duplicate_identity_in_one_row_is_ambiguous(self):
+        from state_replay import detail
+        row = [["DIV","7",100,60,50,24],["DIV","7",300,60,50,24]]
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            detail(None,[dict(nodes=row)],dict(id=7))

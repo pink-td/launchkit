@@ -36,7 +36,8 @@ def restore(root, take, source, spec):
         return None
     recipe = load(folder / "recipe.json")
     if (recipe.get("briefHash") != spec or recipe.get("environment") != environment(root)
-            or recipe["environment"]["source"] != source):
+            or recipe["environment"]["source"] != source
+            or take.get("module",recipe["environment"]["module"]) != recipe["environment"]["module"]):
         return None
     expected = assertions(take["route"]["proof"])
     if not expected or not recipe.get("actions") or recipe.get("assertions") != expected:
@@ -50,8 +51,8 @@ def detail(folder, views, hit):
     from PIL import Image
     from io import BytesIO
     nodes = views[-1]["nodes"]
-    anchors = {y for _, text, x, y, w, h in nodes
-               if text == str(hit["id"]) and 0 < y < 864 and 0 < x < 1536}
+    anchors = [y for _, text, x, y, w, h in nodes
+               if text == str(hit["id"]) and 0 < y < 864 and 0 < x < 1536 and w > 0 and h > 0]
     if len(anchors) != 1:
         raise ValueError("result identity missing or ambiguous")
     y, = anchors
