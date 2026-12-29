@@ -170,3 +170,35 @@ assert.deepEqual(at(1,.3),mid);
         events[0]["id"]=0
         p["clips"][1][2]=1.6
         self.assertEqual(join_windows(p,{"0":dict(turn=17)}),[])
+
+    def test_projection_crosses_only_matching_source_windows(self):
+        here=Path(__file__).parent
+        stage=(here/"stage.js").read_text("utf8")
+        math=stage[stage.index("const W="):stage.index("function blendInk")]
+        subprocess.run(["node","-"],input=math+(here/"follow.js").read_text("utf8")+r"""
+const assert=require("node:assert/strict");
+const result=[15,180,520,94];
+const events=[{id:7,splitBySpace:true},{id:11,splitBySpace:true}];
+const seam={cut:50,first:34,last:57,events:[7,11]};
+const plan={sourceJoins:[seam],scenes:[{events}],paths:{7:{turn:34},11:{turn:64}},
+            details:{7:[null,[result]],11:[null,[result.slice()]]}};
+function get(i){
+ const left=i<50,top=left?0:220;
+ const move={rx:left?940:1430,ry:left?560:500,zoom:left?1.2:5,roll:.12};
+ const view=joinResponse(result,events[left?0:1],{},top,i/30,move);
+ return [view.rx,view.ry+top,view.zoom,view.roll,view.entrance];
+}
+assert.deepEqual(get(49).slice(0,4),get(50).slice(0,4));
+assert.equal(get(50)[4],0);
+assert.equal(get(57)[4],1);
+const saved=Array.from({length:40},(_,j)=>get(j+30));
+for(let i=69;i>=30;i--)assert.deepEqual(saved[i-30],get(i));
+plan.details[11][1][0][0]+=1;
+assert.equal(get(49)[2],1.2);
+plan.details[11][1][0][0]-=1;
+seam.last=50;
+assert.equal(get(50)[2],5);
+seam.last=57;
+events[0].splitBySpace=false;
+assert.equal(get(50)[2],5);
+""",text=True,check=True)

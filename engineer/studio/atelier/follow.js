@@ -80,8 +80,9 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
    // Keep motion visible during contact. Both regions come from the same decoded instant.
    const shot=responseShot(input,result,e,clock,room);
    const {x,y,k,alpha}=shot;
-   const {rx,ry,zoom,roll}=trackResponse(result,e,clock,room,t,shot);
-   draw('input',input,x,top+y,k,alpha,realPress&&t-e.time<.29);
+   const move=trackResponse(result,e,clock,room,t,shot);
+   const {rx,ry,zoom,roll,entrance}=joinResponse(result,e,clock,top,t,move);
+   draw('input',input,x,top+y,k,alpha*entrance,realPress&&t-e.time<.29);
    // The changed pixels cast light onto the stage. No independent decorative loop.
    if(e.liveSpan?.every(span=>span[2]) && pose.treatment==='native' && luminance(pose.base)<.29){
      C.save();
@@ -237,4 +238,34 @@ function trackResponse(result,e,clock,room,t,shot){
  const rx=W*.5+(.5-mix(center,anchor,weight))*zoom*w;
  const ry=mix(shot.ry,room*.51,weight);
  return {rx,ry,zoom,roll}
+}
+
+
+// Share a projection only across a verified time overlap and the same source window.
+// No pixels are held over the edit. Each side reads the current decoded source frame.
+function joinResponse(result,e,clock,top,t,move){
+ const i=Math.round(t*30);
+ for(const seam of plan.sourceJoins||[]){
+   const [left,right]=seam.events;
+   const arriving=e.id===right && i>=seam.cut;
+   if(!arriving && (e.id!==left || i>=seam.cut))continue;
+   const other=arriving?left:right;
+   const peer=plan.details?.[other]?.[1]?.[0];
+   if(!peer || !plan.paths?.[other] || !result.every((v,n)=>v===peer[n]))continue;
+   const peerEvent=plan.scenes.flatMap(s=>s.events).find(row=>row.id===other);
+   const nextTurn=plan.paths?.[right]?.turn;
+   if(!peerEvent?.splitBySpace || !Number.isFinite(nextTurn) ||
+      seam.cut-1-seam.first<3 || nextTurn-seam.cut<3 || seam.last<=seam.cut)continue;
+   const a=arriving?seam.cut:Math.max(seam.first,seam.cut-13);
+   const b=arriving?Math.min(seam.cut+17,Math.floor(nextTurn)):seam.cut-1;
+   if(b-a<3 || i<a || i>b)continue;
+   const weight=arriving?1-ramp(a,b,i):ramp(a,b,i);
+   const target=Math.min(W*.86/result[2],H*.28/result[3],7);
+   const zoom=Math.exp(mix(Math.log(move.zoom),Math.log(target),weight));
+   const offset=(move.rx-W/2)/move.zoom;
+   const entrance=arriving?ramp(a,Math.min(a+5,seam.last),i):1;
+   return {rx:W/2+offset*zoom*(1-weight),ry:mix(top+move.ry,H*.62,weight)-top,
+           roll:(move.roll||0)*(1-weight),zoom,entrance};
+ }
+ return {...move,entrance:1}
 }
