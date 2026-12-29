@@ -58,7 +58,7 @@ for(const name of ["translate","scale","rotate","transform","moveTo","lineTo","a
      for(const dy of [-m.actualBoundingBoxAscent-pad,m.actualBoundingBoxDescent+pad])
       points.push(matrix.transformPoint({x:x+dx*scale,y:y+dy}));
     const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
-    marks.push({title:String(text),alpha:C.globalAlpha,font:C.font,
+    marks.push({title:String(text),paint:name,alpha:C.globalAlpha,font:C.font,
      bounds:[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)]});
    }
   }
@@ -85,9 +85,9 @@ function glow(x,y,r,c){
 function displayFont(text,size,weight){
  const latin=/^[\x20-\x7e]+$/.test(text);
  const bold=Number(weight)>=600||weight==="bold";
- C.font=(bold?700:400)+' '+size+'px "Liberation Sans","WenQuanYi Zen Hei",sans-serif';
+ C.font=(bold && (Number(weight)>=900 || size<52)?700:400)+' '+size+'px "Liberation Sans","WenQuanYi Zen Hei",sans-serif';
  C.fontKerning='normal';
- C.letterSpacing=(latin && size>=82 ? -Math.min(.028,(size-82)/4000)*size : 0)+'px';
+ C.letterSpacing=(latin && size>=82 ? -Math.min(.033,.012+(size-82)/4000)*size : 0)+'px';
  return C.measureText(String(text)).width;
 }
 function type(s,x,y,size,ink='#12131b',weight=800,align='center',width=1820){
@@ -96,7 +96,17 @@ function type(s,x,y,size,ink='#12131b',weight=800,align='center',width=1820){
    const tw=displayFont(s,size,weight);
    const fit=Math.min(1,width/Math.max(1,tw));
    C.textAlign=align;C.textBaseline='middle';color(ink);
-   C.translate(x,y);C.scale(fit,fit);C.fillText(String(s),0,0);
+   C.translate(x,y);C.scale(fit,fit);
+   const strength=Number(weight)|| (weight==='bold'?700:400);
+   if(strength>=600 && size>=52 && C.strokeText){
+     const cjk=/[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u.test(s);
+     if(cjk || strength<900){
+       C.strokeStyle=C.fillStyle;C.lineJoin='round';
+       C.lineWidth=size*(cjk ? .023 : .018)*Math.min(1.15,strength/800);
+       C.strokeText(String(s),0,0);
+     }
+   }
+   C.fillText(String(s),0,0);
    glyphs.push([s,x,y,size*fit])
  }finally{C.restore()}
 }

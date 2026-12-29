@@ -219,7 +219,7 @@ assert.deepEqual(titleRuns("Cafe\u0301 中文 V2.0"),["Cafe\u0301"," ","中","�
 assert.equal(titleRuns("👩‍💻").length,1);
 assert.equal(titleWidth("",140,700),0);
 assert.ok(titleWidth("确认。",140,700)<300);
-assert.equal(titleLayout("API中文",100,700).runs[0].em,93);
+assert.equal(titleLayout("API中文",100,700).runs[0].em,106);
 assert.equal(titleLayout("API",100,700).runs[0].em,100);
 type("A".repeat(50),0,0,200,"white",700,"center",1500);
 assert.deepEqual(scale,[.3,.3]);

@@ -62,8 +62,11 @@ function titleRuns(str){
 function titleLayout(str,size,weight){
  const mixed=/\p{Script=Han}/u.test(str);
  let width=0;
- const runs=titleRuns(str).map(text=>{
-   const em=mixed && latinToken.test(text)?size*.93:size;
+ const runs=titleRuns(str).map((text,index,all)=>{
+   const prev=all[index-1]||'';
+   if((latinToken.test(prev) && /\p{Script=Han}/u.test(text)) ||
+      (latinToken.test(text) && /\p{Script=Han}/u.test(prev)))width+=size*.19;
+   const em=mixed && latinToken.test(text)?size*1.06:size;
    const advance=displayFont(text,em,weight);
    const trim=/^[，。、；：！？]$/.test(text)?advance*.32:0;
    const x=width+advance/2-(/^[。、]$/.test(text)?0:trim*.35);

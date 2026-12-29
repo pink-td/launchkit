@@ -22,6 +22,8 @@ def review(written, clean, width):
             x,y,r,d=mark["bounds"]
             if x<0 or y<0 or r>width or d>height:
                 outside.append([a["i"],mark["title"]])
+            if mark.get("paint")=="strokeText":
+                continue
             if mark["alpha"]>=.8 and r>x and d>y:
                 visible[mark["title"]].append(a["i"])
                 if 0<=x<r<=width and 0<=y<d<=height:
