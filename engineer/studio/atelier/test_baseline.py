@@ -106,3 +106,24 @@ class FrozenJob(unittest.IsolatedAsyncioTestCase):
             await self.run_job()
         with patch("baseline.worker_image",return_value="sha256:"+"b"*64), self.assertRaises(ValueError):
             Crew(self.repo)
+
+    async def test_offline_reopen_preserves_paid_configuration(self):
+        from baseline import freeze
+        folder = build.area(self.repo)
+        with patch("baseline.worker_image",return_value="sha256:"+"c"*64) as image:
+            archive, original = freeze(folder,self.repo,build.pinned,"","deepseek-fixture")
+            archive2, restored = freeze(folder,self.repo,build.pinned,"","offline")
+            image.assert_called_with(required=True)
+            self.assertEqual((archive,original),(archive2,restored))
+            with self.assertRaises(ValueError):
+                freeze(folder,self.repo,build.pinned,"","changed-model")
+
+    async def test_comparison_ignores_only_download_log(self):
+        from compare_edit import same_input
+        before = load(self.root / "info.json")
+        current = {k:v for k,v in before.items() if k != "errors"}
+        self.assertTrue(same_input(current,before))
+        for key in current:
+            self.assertFalse(same_input(dict(current,**{key:None}),before))
+        self.assertFalse(same_input({},{}))
+        self.assertFalse(same_input(dict(current,unknown="different"),before))

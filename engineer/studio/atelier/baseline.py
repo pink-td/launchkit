@@ -46,8 +46,8 @@ def runtime():
     return {p.relative_to(root).as_posix(): sha(p) for p in sorted(files)}
 
 
-def worker_image():
-    if os.getenv("LK_OFFLINE") == "1":
+def worker_image(required=False):
+    if not required and os.getenv("LK_OFFLINE") == "1":
         return None
     result = machine.cmd("image","inspect","--format","{{.Id}}",machine.IMAGE)
     value = result.stdout.decode("ascii").strip()
@@ -58,9 +58,14 @@ def worker_image():
 
 def freeze(folder, repo, resolve, prompt, model):
     safe(repo)
-    image_id = worker_image()
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "baseline"
+    recorded = load(target / "manifest.json")
+    # Offline diagnostic export may read a production snapshot. It must still
+    # verify its image and engine, without loading API credentials or rebilling.
+    if recorded and model == "offline" and os.getenv("LK_OFFLINE") == "1":
+        model = recorded["model"]
+    image_id = worker_image(required=bool(recorded.get("imageId")))
     ledger = folder / "ledger.db"
     prior = None
     if ledger.exists():

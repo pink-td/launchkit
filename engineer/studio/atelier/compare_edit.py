@@ -6,6 +6,16 @@ from premiere import Crew, register, valid_take, output, shots, plan_for
 from hub import digest
 
 
+def same_input(current, archived):
+    # The historical download log is not source identity. Ignore that field only.
+    required = {"repo", "ref", "bytes", "hash"}
+    if not all(isinstance(row, dict) and required.issubset(row) for row in (current,archived)):
+        return False
+    def identity(row):
+        return {k:v for k,v in row.items() if k != "errors"}
+    return identity(current) == identity(archived)
+
+
 def start_trial(t, source):
     # No executable project code is loaded on the host. Reuse immutable records and sandbox programs.
     keys = [
@@ -35,7 +45,7 @@ def start_trial(t, source):
     }
     base.close()
     if (
-        t.snapshot("repository") != items["repository"][1]
+        not same_input(t.snapshot("repository"),items["repository"][1])
         or t.brief != items["request"][1]
     ):
         raise ValueError("different source or user brief")
