@@ -531,6 +531,16 @@ def recorded_motion_ok(folder, measure):
         return False
     drags=sum(row.get("input",{}).get("op")=="drag" for row in timing.get("events",[]))
     health=measure.get("health",{})
+    if drags and not health.get("blocked") and any(
+            "displayedMaxGap" not in g for g in health.get("gestures",[])):
+        # Recheck older captures in memory without rewriting evidence or reshooting.
+        from record import inspect_source
+        try:
+            health=inspect_source(folder,timing)
+        except (OSError,KeyError,ValueError):
+            return False
+    if drags and any(g.get("displayedMaxGap",1)>.100001 for g in health.get("gestures",[])):
+        return False
     return not health.get("blocked") and len(health.get("gestures",[]))==drags
 
 

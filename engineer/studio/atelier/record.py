@@ -82,11 +82,18 @@ def capture_health(timing, times, signatures):
         pts=[a,*moving,b]
         gap=max(y-x for x,y in zip(pts,pts[1:]))
         spans.append(dict(start=a,end=b,changes=len(moving),maxGap=round(gap,6)))
-        displayed=output[max(0,round(a*30)):round(b*30)]
+        first,last=round(a*30),round(b*30)
+        displayed=output[first:last]
+        # Intermediate source updates can disappear when sampled at delivery FPS.
+        updates=[i/30 for i in range(max(1,first),last)
+                 if a<i/30<b and output[i]!=output[i-1]]
+        boundaries=[a,*updates,b]
+        delivery_gap=max(y-x for x,y in zip(boundaries,boundaries[1:]))
+        spans[-1]["displayedMaxGap"]=round(delivery_gap,6)
         spans[-1]["displayedStates"]=len(set(displayed))
-        if len(moving)<3 or gap>.100001 or len(set(displayed))<3:
+        if len(moving)<3 or max(gap,delivery_gap)>.100001 or len(set(displayed))<3:
             blocked.append("missing drag feedback at %.3f"%a)
-    return dict(blocked=blocked,holds=intervals,gestures=spans,encodedFrames=count,
+    return dict(blocked=blocked,holds=intervals,sourceFrames=len(times),gestures=spans,encodedFrames=count,
                 repeatedSource=len(times)-len(changed),
                 repeatedOutput=sum(a==b for a,b in zip(output,output[1:])))
 

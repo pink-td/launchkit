@@ -46,3 +46,16 @@ class CaptureHealth(TestCase):
         self.assertGreater(len(samples),4)
         self.assertTrue(all(0<=lag<.1 and x/600<=frames[i][0] for i,x,y,lag in samples))
         self.assertEqual(samples[-1][1],170)
+
+    def test_intermediate_changes_lost_at_delivery_rate(self):
+        timing = dict(start=0,end=1,events=[dict(input=dict(op="drag"))],
+                      gestures=[dict(start=.1,end=.9)])
+        times = [i/60 for i in range(60)]
+        values = [0 if 16<=i<=42 and i%2==0 else i for i in range(60)]
+        report = capture_health(timing,times,values)
+        span = report["gestures"][0]
+        self.assertGreater(span["displayedStates"],3)
+        self.assertLess(span["maxGap"],.1)
+        self.assertGreater(span["displayedMaxGap"],.35)
+        self.assertTrue(report["blocked"])
+        self.assertEqual(report["sourceFrames"],60)
