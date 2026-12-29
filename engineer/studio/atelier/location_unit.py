@@ -105,6 +105,7 @@ def film_b(t, name, recipe):
         stateEvidence=dict(verifiedSource=matched,gaps=gaps),
         folder=name,
         mode="stateful",
+        module=load(t.path/"build.json")["sub"],
         sourceHash=env["source"],
         briefHash=recipe.get("briefHash"),
         detail=detail(f, views, expected[-1]) if recipe.get("resultDetail") else None,
@@ -122,14 +123,14 @@ def film_b(t, name, recipe):
     )
 
 
-async def stateful(crew, brief, source, spec, goal):
+async def stateful(crew, brief, source, spec, goal, module=None):
     prior = crew.snapshot("take") or {}
     if prior.get("mode") == "stateful" and (not goal or goal.strip() == "追加结果特写"):
         try:
             recipe = await asyncio.to_thread(restore, crew.path, prior, source, spec)
         except (ValueError, KeyError, OSError):
             recipe = None
-        if recipe:
+        if recipe and (module is None or load(crew.path/"build.json").get("sub")==module):
             order = dict(recipe, resultDetail=bool(goal))
             try:
                 return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14], order)
@@ -142,7 +143,7 @@ async def stateful(crew, brief, source, spec, goal):
                                        + J([x["op"] for x in recipe["actions"]]))
                 return await asyncio.to_thread(film_b, crew, "raw-" + digest(time.time_ns())[:14],
                                                dict(order, **patch))
-    info = await asyncio.to_thread(prepare, crew.repo)
+    info = await asyncio.to_thread(prepare, crew.repo, module)
     if info["source"]["hash"] != source:
         raise ValueError("source changed before B build")
     t = Project(crew.repo)
@@ -169,7 +170,7 @@ async def stateful(crew, brief, source, spec, goal):
             )
 
         async def web():
-            await asyncio.to_thread(build, crew.repo)
+            await asyncio.to_thread(build, crew.repo, module)
 
         for x in await asyncio.gather(web(), model_service(), return_exceptions=True):
             if isinstance(x, Exception):

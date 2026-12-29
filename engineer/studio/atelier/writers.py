@@ -520,16 +520,66 @@ def has_feedback(observed, measure):
         for e in observed["events"])
 
 
+def filming_spec(t):
+    return dict(requests=t.snapshot("story")["requests"],
+                layers=t.snapshot("design")["capture"],
+                routes=t.snapshot("scout")["routes"],
+                source=t.snapshot("understanding").get("sourceIndex", {}))
+
+
+async def select_frontend(t,spec,prior):
+    from build import web_modules
+    modules = [sub for _,sub,_,_ in await asyncio.to_thread(lambda:list(web_modules(t.src)))]
+    if len(modules)<2:
+        return modules[0] if modules else None
+    if prior.get("module") in modules:
+        return prior["module"]
+    choice = await t.decide("builder",
+        "只取工单要求的一个实际前端，module 必须从候选路径原样选择，reason 说明目标与停止条件。"
+        + J(dict(modules=modules,work=spec)), "module reason")
+    if choice["module"] not in modules:
+        raise ValueError("unverified frontend module")
+    t.note("builder","director","frontend",choice)
+    return choice["module"]
+
+
+def work_order(t,spec,source,requested,executed,result,goal,reason):
+    folder = t.path/result["folder"]
+    timing = load(folder/"time.json")
+    ops = [row["input"]["op"] for row in timing.get("events",[]) if "input" in row]
+    return dict(source=source, spec=digest([spec,getattr(t,"brief","")]),
+                requests=[dict(id=digest([i,r])[:16],target=r) for i,r in enumerate(spec["requests"])],
+                extra=goal,requested=requested,executed=executed,module=result.get("module"),
+                reason=reason, actions=ops, raw=result.get("raw"),
+                stop="已取得连续操作与画面反馈，结束采集，交独立审核核实目标",
+                conclusion=str(result.get("notes",""))[:360])
+
+
+def matches_order(t,take,spec,source):
+    order = take.get("workOrder") or {}
+    if order and take.get("mode")=="stateful":
+        recipe = load(t.path/take["folder"]/"recipe.json")
+        if (recipe.get("briefHash")!=order.get("spec")
+                or recipe.get("environment",{}).get("module")!=order.get("module")):
+            return False
+    return bool(order and order.get("spec")==digest([spec,getattr(t,"brief","")])
+                and source==order.get("source")==take.get("sourceHash")
+                and order.get("raw")==take.get("raw") and order.get("executed") in ("A","B","D")
+                and order.get("module")==take.get("module"))
+
+
 async def capture(t, goal):
     async with t.capture_lock:
         source = await asyncio.to_thread(sha, t.src)
-        story = t.snapshot("story")
-        spec = dict(
-            requests=story["requests"],
-            layers=t.snapshot("design")["capture"],
-            routes=t.snapshot("scout")["routes"],
-            source=t.snapshot("understanding").get("sourceIndex", {}),
-        )
+        spec = filming_spec(t)
+        prior = t.snapshot("take") or {}
+        if not spec["requests"]:
+            t.note("builder","director","stop",dict(reason="无拍摄目标，不探索无关页面"))
+            return dict(unavailable=[dict(gap="missing scene request")],limit="未提供拍摄工单")
+        matched = matches_order(t, prior, spec, source)
+        if matched and not goal and not prior["workOrder"].get("extra") and valid_take(t, prior):
+            t.note("builder","director","reuse",prior["workOrder"])
+            return prior
         desc = J(spec) + " 补充要求 " + goal
         records = []
         options = (
@@ -539,8 +589,8 @@ async def capture(t, goal):
                 + desc,
                 "order reason",
             )
-            if not t.snapshot("take") or t.snapshot("take").get("unavailable")
-            else {"order": [t.snapshot("take").get("route", {}).get("path")]}
+            if not matched else {"order":[prior["workOrder"]["executed"]],
+                                 "reason":"同一工单的后续取材"}
         )
         modes = {"D": "exploration", "B": "stateful", "A": "component"}
         order = [
@@ -549,6 +599,7 @@ async def capture(t, goal):
         t.note(
             "director", "builder", "brief", dict(spec=spec, extra=goal, options=options)
         )
+        options_reason = str(options.get("reason",""))[:460]
         options = {
             "A":dict(cost="最小模块、示例挂载和一次隔离重演",scope="仅证明选定模块或示例行为"),
             "B":dict(cost="前端构建、模拟服务和干净重演",scope="仅证明原前端配模拟数据，不证明真实后端"),
@@ -556,21 +607,32 @@ async def capture(t, goal):
         }
         history = []
         route = order[0] if order else "A"
+        requested = route
+        rationale = options_reason
+        def finish(result):
+            job = work_order(t, spec, source, requested, route, result, goal, rationale)
+            t.note("builder","director","captureStop",job)
+            return dict(result, workOrder=job, alternatives=history, requestedRoute=requested)
         while route in options:
             mode = modes[route]
             options.pop(route)
             try:
                 if mode == "stateful":
                     from location_unit import stateful
-                    result = await stateful(t, desc + J(records)[-850:], source, digest([spec, getattr(t, "brief", "")]), goal)
+                    module = await select_frontend(t, spec, prior if matched else {})
+                    result = await stateful(t, desc + J(records)[-850:], source,
+                                            digest([spec, getattr(t, "brief", "")]), goal, module)
+                    if module and result.get("module")!=module:
+                        raise ValueError("unexpected frontend module")
                     if not result.get("folder") or not valid_take(t, result):
                         raise ValueError("模拟服务未产生可核验的原前端录像")
                     from sequence import geometry
                     observed = await asyncio.to_thread(geometry, t.path / result["folder"])
                     if not has_feedback(observed, result["measure"]):
                         raise ValueError("模拟服务有响应，但无可核验的页面交互反馈")
-                    return dict(result, alternatives=history, requestedRoute=order[0] if order else "A")
-                name = "raw-" + digest([source, desc, mode, t.ledger.head("take") if goal else None])[:10]
+                    return finish(result)
+                name = "raw-" + digest([source,desc,mode,getattr(t,"brief",""),
+                                        t.ledger.head("take") if goal else None])[:16]
                 cam = Expedition(t, t.src, name)
                 cam.stage = mode
                 cache = load(cam.f / "recipe.json")
@@ -585,7 +647,7 @@ async def capture(t, goal):
                     await asyncio.to_thread(cam.rebuild)
                     data = dict(recorded=True, actions=len(cache["actions"]), conclusion=cache["conclusion"])
                 else:
-                    if goal:
+                    if goal and matched:
                         cam.pickup = await asyncio.to_thread(
                             pickup_recipe, t.path, t.snapshot('take') or {}, mode, source)
                     data = await cam.run(
@@ -625,7 +687,7 @@ async def capture(t, goal):
                             )[:3400],
                             "path boundary",
                         )
-                        return dict(result, alternatives=history, requestedRoute=order[0] if order else "A")
+                        return finish(result)
                 gap = "缺少可见交互反馈或有效源帧。" + str(data.get("conclusion",""))[:350]
             except Exception as exc:
                 if isinstance(exc, costs.Halt) or str(exc) == "DeepSeek HTTP 402":
@@ -647,7 +709,7 @@ async def capture(t, goal):
                     "director",
                     "实拍尚未证明工单目标。依据剩余额度、依赖代价和可证明范围决定。"
                     "next 只能选 options 的键或 stop，task 给出收窄后的具体任务，停止时列材料缺口。"
-                    + J(offer) + J(story["brief"])[:700] + goal[:400],
+                    + J(offer) + J(t.snapshot("story")["brief"])[:700] + goal[:400],
                     "next task", src="builder", valid=validate)
                 validate(decision)
             else:
@@ -655,6 +717,7 @@ async def capture(t, goal):
             history.append(dict(offer, decision=decision))
             t.note("director" if options else "runtime","builder","captureDecision",
                    dict(failed=route,decision=decision))
+            rationale = decision["task"][:460]
             route = decision["next"]
             if route == "stop":
                 break
@@ -664,13 +727,14 @@ async def capture(t, goal):
 
 def register_capture(t):
     register_story(t)
-    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),api=2))
+    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),api=3))
     t.register(
         "take",
         "builder",
-        ["design", "scout","capturePolicy"],
+        ["design", "scout","story","understanding","capturePolicy"],
         lambda g: capture(t, g),
-        lambda d: valid_take(t, d) if "folder" in d else bool(d.get("unavailable")),
+        lambda d: (matches_order(t,d,filming_spec(t),sha(t.src)) and valid_take(t,d))
+                  if "folder" in d else bool(d.get("unavailable")),
     )
 
 
@@ -742,10 +806,11 @@ def valid_take(t, d):
 
 
 def valid_media(f, d):
-    if d.get("mode") == "stateful":
+    if d.get("workOrder") or d.get("mode")=="stateful":
         for name, key in [("recipe.json", "recipeHash"), ("evidence.json", "viewHash")]:
             if not (f / name).is_file() or sha(f / name) != d.get(key):
                 return False
+    if d.get("mode")=="stateful":
         detail = d.get("detail")
         if detail and (not (f/"detail.png").is_file() or sha(f/"detail.png") != detail["sha"]):
             return False

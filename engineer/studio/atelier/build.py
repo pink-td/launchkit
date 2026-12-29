@@ -45,38 +45,40 @@ def pinned(repo):
     return p / "source.zip"
 
 
-def clients(repo):
+def web_modules(z):
+    with zipfile.ZipFile(z) as a:
+        for k in a.namelist():
+            if (
+                not k.endswith("/package.json")
+                or k.count("/") > 4
+                or not re.fullmatch(r"[\w@./-]+", k)
+                or ".." in k
+            ):
+                continue
+            try:
+                p = json.loads(a.read(k))
+            except Exception:
+                continue
+            if (not isinstance(p,dict) or not isinstance(p.get("scripts"),dict)
+                    or not any(k in p["scripts"] for k in ("build", "build:prod"))):
+                continue
+            sub = (
+                k.partition("/")[2].removesuffix("package.json").rstrip("/") or "."
+            )
+            deps = {key for name in ("devDependencies","dependencies")
+                    if isinstance(p.get(name),dict) for key in p[name]}
+            score = (
+                int(sub == ".")
+                + int("vue" in deps or "react" in deps)
+            )
+            yield score, sub, load(z.parent / "info.json")["repo"], p
+
+
+def clients(repo, module=None):
     z = pinned(repo)
     owner = repo.split("/")[0]
 
-    def scan(z):
-        with zipfile.ZipFile(z) as a:
-            for k in a.namelist():
-                if (
-                    not k.endswith("/package.json")
-                    or k.count("/") > 4
-                    or not re.fullmatch(r"[\w@./-]+", k)
-                    or ".." in k
-                ):
-                    continue
-                try:
-                    p = json.loads(a.read(k))
-                except Exception:
-                    continue
-                if not any(k in p.get("scripts", {}) for k in ("build", "build:prod")):
-                    continue
-                sub = (
-                    k.partition("/")[2].removesuffix("package.json").rstrip("/") or "."
-                )
-                deps = {**p.get("devDependencies", {}), **p.get("dependencies", {})}
-                score = (
-                    5 * int("admin" in sub.lower())
-                    + int(sub == ".")
-                    + int("vue" in deps or "react" in deps)
-                )
-                yield score, sub, load(z.parent / "info.json")["repo"], p
-
-    choices = list(scan(z))
+    choices = list(web_modules(z))
     if not choices:
         with zipfile.ZipFile(z) as a:
             raw = next(
@@ -100,13 +102,17 @@ def clients(repo):
             ):
                 continue
             try:
-                choices = list(scan(pinned(candidate)))
+                choices = list(web_modules(pinned(candidate)))
             except Exception:
                 continue
             if choices:
                 break
     if not choices:
         raise ValueError("No web package found")
+    if module is not None:
+        choices = [item for item in choices if item[1] == module]
+        if len(choices)!=1:
+            raise ValueError("requested frontend is missing or ambiguous")
     return max(choices, key=lambda x: x[0])
 
 
@@ -221,10 +227,10 @@ def command(v, cmd, seconds, log):
         raise RuntimeError(log.name + " " + result["output"][-500:])
 
 
-def prepare(repo):
+def prepare(repo, module=None):
     f = area(repo)
     f.mkdir(parents=True, exist_ok=True)
-    _, sub, web, p = clients(repo)
+    _, sub, web, p = clients(repo, module)
     info = dict(
         repo=repo,
         web=web,
@@ -237,10 +243,10 @@ def prepare(repo):
     return info
 
 
-def build(repo):
+def build(repo, module=None):
     f = area(repo)
     f.mkdir(parents=True, exist_ok=True)
-    _, sub, web, p = clients(repo)
+    _, sub, web, p = clients(repo, module)
     z = pinned(web)
     info = dict(
         repo=repo,

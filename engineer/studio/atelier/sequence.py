@@ -247,6 +247,7 @@ def attach(t):
                 stateEvidence=proof.get("stateEvidence"),
                 observed="以下为成功重演的新录像实际记录，前期侦察失败不适用于重演",
                 mode=proof["mode"],
+                workOrder=proof.get("workOrder"),
                 route=proof.get("route"),
                 inputs=verified_mount(t,proof,a),
                 launch=[x.get("command","")[:500] for x in a.get("commands",[])[:5]],

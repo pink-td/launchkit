@@ -10,7 +10,7 @@ def environment(root):
     if build["digest"] != sha(root / "app.tgz") or build["lock"] != sha(root / "lock.json"):
         raise ValueError("stale build or dependency lock")
     projection = root / "projection.json"
-    return dict(app=build["digest"], lock=build["lock"], build=sha(root / "build.json"),
+    return dict(module=build["sub"],app=build["digest"], lock=build["lock"], build=sha(root / "build.json"),
                 source=source["source"]["hash"], client=source["client"]["hash"],
                 seed=sha(root / "service.py"), contract=sha(root / "contract.md"),
                 projection=sha(projection) if projection.exists() else None,

@@ -94,3 +94,45 @@ class Routes(IsolatedAsyncioTestCase):
         self.assertEqual(result["route"]["boundary"],"simulated")
         self.assertEqual(result["alternatives"][0]["decision"]["task"],"show edit")
         run.assert_awaited_once()
+
+    async def test_scope_selects_one_frontend(self):
+        import json
+        from writers import select_frontend, filming_spec
+        from build import clients
+        with ZipFile(self.t.src,"a") as z:
+            for module in ("console","catalog","billing"):
+                z.writestr("app/"+module+"/package.json",json.dumps(dict(scripts=dict(build="vite build"))))
+        (self.t.path/"info.json").write_text('{"repo":"test/app"}')
+        self.t.decide.return_value = dict(module="catalog",reason="one requested behavior")
+        module = await select_frontend(self.t,filming_spec(self.t),{})
+        self.assertEqual(module,"catalog")
+        with patch("build.pinned",return_value=self.t.src):
+            self.assertEqual(clients("test/app",module)[1],"catalog")
+            with self.assertRaises(ValueError):
+                clients("test/app","unknown")
+        self.t.decide.return_value = dict(module="missing",reason="unknown")
+        with self.assertRaises(ValueError):
+            await select_frontend(self.t,filming_spec(self.t),{})
+
+    async def test_no_requests_stops_before_exploration(self):
+        self.t.snapshot("story")["requests"]=[]
+        self.assertTrue((await capture(self.t,""))["unavailable"])
+        self.t.decide.assert_not_called()
+
+    async def test_scope_bound_to_actual_frontend_and_brief(self):
+        from writers import matches_order, work_order, filming_spec, digest, save
+        spec = filming_spec(self.t)
+        folder = self.t.path/"raw-task"
+        folder.mkdir()
+        save(folder/"time.json",dict(events=[dict(input=dict(op="click",text="private"))]))
+        save(folder/"recipe.json",dict(briefHash=digest([spec,""]),environment=dict(module="editor")))
+        take = dict(folder=folder.name,raw="video",mode="stateful",module="editor",sourceHash="source")
+        take["workOrder"] = work_order(self.t,spec,"source","D","B",take,"","run editor")
+        self.assertEqual(take["workOrder"]["actions"],["click"])
+        self.assertNotIn("private",str(take["workOrder"]))
+        self.assertTrue(matches_order(self.t,take,spec,"source"))
+        self.assertFalse(matches_order(self.t,take,dict(spec,layers=["other"]),"source"))
+        self.assertFalse(matches_order(self.t,take,spec,"new"))
+        self.assertFalse(matches_order(self.t,dict(take,module="other"),spec,"source"))
+        self.t.brief = "new request"
+        self.assertFalse(matches_order(self.t,take,spec,"source"))
