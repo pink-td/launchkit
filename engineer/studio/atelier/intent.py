@@ -8,6 +8,15 @@ PITCH = (
     "增加 intent 对象，audience 写受众，subject 写视觉主角和价值，arc 写情绪发展，"
     "image 写构图与文字原则，sound 写音乐与操作声主次，avoid 写不采用的表现手法和理由。"
     "各项为具体短句，依据产品事实和勘察选择，避免按技术栈指定风格。"
+    "brief 说明开场、因果和收束。requests 每项为对象，文字各用短语，"
+    "value 写本场新增信息，subject 写对象，before 写原状态，action 写关键动作，"
+    "after 写结果，proof 写必见证据，fallback 写拍不到时的替代或删减。"
+    "priority 取 must、replaceable 或 optional，readFrames 写读懂所需正整数帧(30fps)。"
+    "有来源索引时每场写 sourceId（主证据整数编号）。同一实例的前后才可连拍，"
+    "不要将不同配置、路由或示例的能力合成一次操作。非默认行为单独取景，切换前重建原状态。"
+    "候选镜头如只有准备动作或装饰运动而无产品价值证据，需重设或舍弃并在 avoid 中解释。"
+    "若无可拍事实，requests 为空数组并在 brief 说明。"
+
 )
 EDIT = (
     "按真实证据裁决原意图。补充 ruling 对象，decision 说明实际采用或更换的表达及理由，"
@@ -55,8 +64,64 @@ def sound_plan(data):
     data["soundPlan"]=fields(data.get("soundPlan"),"role arc fixed elastic rest contrast")
 
 
-def pitch(data):
+def pitch_sources(report):
+    index = report.get("sourceIndex")
+    if not isinstance(index,dict):
+        return report
+    claims = [dict(id=i, status=c["status"], claim=c["claim"], example=c["example"],
+                   pending=c["pending"], against=[r["quote"] for r in c["evidence"]
+                                                   if r["kind"]=="against"])
+              for i,c in enumerate(index["claims"])]
+    return dict(audience=report.get("audience"), limits=report.get("limits"),
+                sourceIndex=dict(repository=index["repository"],claims=claims))
+
+
+def pitch(data, index=None):
     data["intent"] = fields(data.get("intent"), "audience subject arc image sound avoid")
+    requests = data.get("requests")
+    if not isinstance(requests,list):
+        raise ValueError("requests 应为逐场拍摄单")
+    orders = []
+    for item in requests:
+        order = fields(item,"value subject before action after proof fallback")
+        if order["before"] == order["after"]:
+            raise ValueError("前后状态相同，需说明可见变化或删减")
+        if item.get("priority") not in ("must","replaceable","optional"):
+            raise ValueError("区分必须、可替代、可舍弃")
+        frames = item.get("readFrames")
+        if type(frames) is not int or frames <= 0:
+            raise ValueError("须说明最少阅读帧数")
+        if isinstance(index,dict):
+            source = item.get("sourceId")
+            claims = index["claims"]
+            if (type(source) is not int or not 0 <= source < len(claims)
+                    or claims[source]["status"] != "source_only"):
+                raise ValueError("每个镜头需要无争议的 sourceId")
+            order.update(sourceId=source,sourceClaim=claims[source]["claim"])
+        orders.append(dict(order,priority=item["priority"],readFrames=frames))
+    data["requests"] = orders
+
+
+FRAMING = (
+    "concept 写视觉主角、创意构图与跨场景变化。capture 仅决定取景，禁止改写导演动作。"
+    "按 requests 顺序逐项返回数组元素，每项只含 shot(从0开始整数)、"
+    "view(wide/detail/both)、focus(subject/before/action/after/proof)、"
+    "camera(steady/follow)。不要默认运镜，以可读为先。无实拍请求则空数组。"
+)
+
+
+def framing(data, orders):
+    rows = data["capture"]
+    if not isinstance(rows,list) or len(rows) != len(orders):
+        raise ValueError("取景须与拍摄目标逐项对应")
+    choices = dict(view=("wide","detail","both"),
+                   focus=("subject","before","action","after","proof"),
+                   camera=("steady","follow"))
+    for i,row in enumerate(rows):
+        if (not isinstance(row,dict) or set(row) != set(choices) | {"shot"}
+                or type(row["shot"]) is not int or row["shot"] != i
+                or any(row[k] not in allowed for k,allowed in choices.items())):
+            raise ValueError("只提交原拍摄单的序号、视野、焦点字段与镜头选择")
 
 
 def decision(data, plan, story):

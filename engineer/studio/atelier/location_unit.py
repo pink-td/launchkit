@@ -1,4 +1,5 @@
 """Stateful B route. Rehearse against the original frontend, then shoot on a new guest."""
+import capture_scope
 
 from record import *
 from build import prepare, build, module_id
@@ -13,7 +14,7 @@ async def tour(t, v, brief):
         report = J(trimlog(traffic(v))[-9:])[-1700:]
         task = (
             """执行导演的场景需求，不要固定为单字段编辑。只能操作隔离机中当前真实前端与演示服务。先根据可见状态验证入口、必要时演示账号登录，排练核心任务。操作必须有明确结果。涉及列表修改时，先让目标与一条对照记录同屏，打开并修改后取消，核对未变，再对同一记录重做相同步骤并提交，等待列表结果可辨，再 reload 核对同一身份及对照。禁止执行脚本或改DOM。返回JSON {"note":"看到的变化","actions":[{"op":"click","x":整数,"y":整数}]}。支持click/fill(加text)/key(text)/button(text)/scroll/drag(增加x2,y2)/reload/goto(route本地相对路径)。视图1536x864。页面变化等下一轮观察。结束给 {"done":true,"result":"可见结果和限制"}，服务缺陷给 {"repair":"具体证据"}。"""
-            + brief[:3400]
+            + capture_scope.assignment(brief,3400)
             + " 服务摘要 "
             + t.text("service.py")[:2100]
             + "历史"
@@ -171,7 +172,7 @@ async def stateful(crew, brief, source, spec, goal, module=None, revision=None):
             await mock(
                 t,
                 "根据实际场景生成数据和接口，关键状态必须可以通过页面读回。"
-                + brief[:2100],
+                + capture_scope.assignment(brief,2100),
             )
 
         async def web():

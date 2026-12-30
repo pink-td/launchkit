@@ -15,7 +15,9 @@ class IntentTest(IsolatedAsyncioTestCase):
         self.scout = dict(routes=[], proposal="inspect the output",
                           feasibility=dict(visible="file delta",limit="no UI",
                                            alternative="show the diff",stop="after readback"))
-        self.story = dict(brief="compare", requests=["show output"],motion="hold", music="rest",
+        self.story = dict(brief="compare", requests=[dict(
+            value="see edit",subject="file",before="old",action="write",after="new",proof="diff",
+            fallback="read back",priority="must",readFrames=24)],motion="hold", music="rest",
                           intent=dict(audience="editors",subject="the changed line",arc="relief",
                                       image="keep input in view",sound="let the click lead",
                                       avoid="a push obscures the cause"))
@@ -102,3 +104,47 @@ class IntentTest(IsolatedAsyncioTestCase):
             data["scenes"][0]["readFrames"]=frames
             with self.assertRaises(ValueError):
                 intent.decision(data,sequence.compile_cut(data,dict(events=[])),self.story)
+
+
+    def test_full_shooting_order_reaches_short_route_prompts(self):
+        import capture_scope
+        story = deepcopy(self.story)
+        intent.pitch(story)
+        order = story["requests"][0]
+        for bad in (dict(priority="maybe"),dict(before=order["after"]),
+                    dict(readFrames=False),dict(proof="")):
+            with self.assertRaises(ValueError):
+                intent.pitch(dict(story,requests=[dict(order,**bad)]))
+        orders = [dict(order,value=str(i)+" goal") for i in range(10)]
+        orders[-1]["fallback"]="retain final proof"
+        text=capture_scope.brief(dict(requests=orders,layers=["retain condition"]))
+        prompt=capture_scope.assignment(text+"\n完整工单 "+"extra"*900,1400)
+        self.assertIn("retain final proof",prompt)
+        self.assertIn("retain condition",prompt)
+        self.assertNotIn("extra",prompt)
+
+
+    def test_source_bound_order_preserves_conflict_without_assuming_one_configuration(self):
+        claim=dict(status="source_only",claim="edit",example="local",pending="read back",evidence=[])
+        index=dict(repository="v",claims=[claim,dict(claim,status="contested",
+                   evidence=[dict(kind="against",quote="only if online")])])
+        short=intent.pitch_sources(dict(sourceIndex=index))
+        self.assertEqual(short["sourceIndex"]["claims"][1]["against"],["only if online"])
+        order=self.story["requests"][0]
+        for i in (1,-1,True,None):
+            with self.assertRaises(ValueError):
+                intent.pitch(dict(self.story,requests=[dict(order,sourceId=i)]),index)
+        order.update(sourceId=0,sourceExample="unverified")
+        intent.pitch(self.story,index)
+        self.assertNotIn("sourceExample",self.story["requests"][0])
+        self.assertEqual(self.story["requests"][0]["sourceClaim"],"edit")
+
+
+    def test_framing_cannot_add_an_action_or_reassign_a_shot(self):
+        orders=self.story["requests"]
+        row=dict(shot=0,view="wide",focus="proof",camera="steady")
+        intent.framing(dict(capture=[row]),orders)
+        for change in (dict(action="substitute"),dict(shot=1),dict(shot=False),
+                       dict(focus="unrelated"),dict(camera="spin")):
+            with self.assertRaises(ValueError):
+                intent.framing(dict(capture=[dict(row,**change)]),orders)

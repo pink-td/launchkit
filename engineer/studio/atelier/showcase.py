@@ -1,4 +1,5 @@
 """Launch repository examples in the existing guest. Only asset wiring may change."""
+import capture_scope
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from urllib.parse import urlsplit, quote, unquote
@@ -121,7 +122,7 @@ async def try_sample(cam,goal):
     pages,bundles=await asyncio.to_thread(candidates,t)
     if not pages:return None
     entry=await t.decide("builder",
-        "拍摄目标 "+goal[:1450]+
+        "拍摄目标 "+capture_scope.assignment(goal,1450)+
         " 从真实仓库选择能直接操作的示例。pages每项是路径、交互控件数、缺失外部脚本数、外部脚本数、是否module。"
         "返回page整数下标或-1。优先能完成目标且无缺失依赖。bundle一般为-1。"
         "仅当经典脚本缺失且仓库自带等价独立浏览器包能替代该页整组外链时填bundle整数下标，保留原页面与初始化逻辑。"
@@ -150,7 +151,7 @@ async def try_sample(cam,goal):
     performed=0
     for attempt in range(4):
         d=await t.decide("builder",
-            "已在隔离浏览器打开原仓库示例。只操作可见原生控件。当前拍摄工单："+goal[:1400]+
+            "已在隔离浏览器打开原仓库示例。只操作可见原生控件。当前拍摄工单："+capture_scope.assignment(goal,1400)+
             " 返回actions数组，一组最多8步，给出op=click或fill使用可见中心x,y；fill另加text，key加text，drag加x2,y2；scroll 的 y 是垂直滚动量。拖动前从可见同组元素核对两端位置，同组元素为空时只滚动，不点击目录，不猜坐标。"
             "只执行当前目标所需动作，不为展示其他功能继续操作。目标已满足或页面异常时返回空数组。"
             "note说明状态依据与局限，不能凭点击断言成功。只使用可见控件，界面变化后先检查再继续。已完成步骤"+J(cam.steps[-8:])[:740]+

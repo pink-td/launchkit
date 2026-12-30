@@ -16,9 +16,19 @@ def brief(spec):
             key=[row["path"],row["line"]]
             if key not in refs:
                 refs.append(key)
-    return ("任务 "+J(spec["requests"])[:450]+" 取景 "+J(spec.get("layers",[]))[:200]
-            +" 源码位置 "+J(refs[:6])[:450]
+    return ("任务 "+J(spec["requests"])+" 取景 "+J(spec.get("layers",[]))
+            +" 源码位置 "+J(refs[:6])
             +" 只为目标操作，出现可核对的结果即停止，不为凑镜头浏览其他模块。")
+
+
+def assignment(text, limit):
+    """A route may omit the source appendix, never the tail of a shooting order."""
+    primary, marker, _ = text.partition("\n完整工单 ")
+    if not marker:
+        return text[:limit]
+    if len(text) <= limit:
+        return text
+    return primary
 
 
 def usage(db,task):

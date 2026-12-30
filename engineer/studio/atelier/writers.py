@@ -486,23 +486,26 @@ def register_story(t):
         return result
 
     async def pitch(goal):
+        report = t.snapshot("understanding")
         return await t.decide(
             "director",
             "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。requests 只列关键镜头的实际拍摄要求，每项不超过90字，勿要求摄影搭建不存在的功能或修改产品源代码。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
             + goal
-            + J([t.snapshot(k) for k in ["understanding", "position", "scout"]])
+            + J([intent.pitch_sources(report) if autonomous else report, t.snapshot("position"), t.snapshot("scout")])
             + t.brief + (intent.PITCH if autonomous else ""),
             "brief requests motion music",
-            valid=intent.pitch if autonomous else None,
+            valid=(lambda d: intent.pitch(d,report.get("sourceIndex"))) if autonomous else None,
         )
 
     async def design(goal):
+        story = t.snapshot("story")
+        orders = story["requests"]
+        scoped = autonomous and all(isinstance(r,dict) and "proof" in r for r in orders)
+        prompt = (intent.FRAMING if scoped else
+                  "给出 concept 创意构图与跨场景对象如何变化。capture 只写给摄影实际需要的关键动作、状态、局部与替代拍法，最多400字。")
         return await t.decide(
-            "motion",
-            "给出 concept 创意构图与跨场景对象如何变化。capture 只写给摄影实际需要的关键动作、状态、局部与替代拍法，最多400字。"
-            + goal
-            + J(t.snapshot("story")),
-            "concept capture",
+            "motion", prompt + goal + J(story), "concept capture",
+            valid=(lambda d: intent.framing(d,orders)) if scoped else None,
         )
 
     async def sound(goal):
@@ -793,7 +796,7 @@ async def capture(t, goal):
             from repair_guard import allowance
             detail=capture_scope.issue(kind,gap)
             offer = dict(failed=route, **detail, options=options.copy(),
-                         requested=J(spec["requests"])[:640],
+                         requested=J(spec["requests"]),
                          remaining=allowance(t.scene_db), fallback="仅作有源码依据的概念预览")
             records.append(dict(route=route, **detail))
             t.note("builder","director","alternative",offer)
