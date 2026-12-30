@@ -167,9 +167,12 @@ def drag_input(a):
     try:
         for i in range(1,18):
             px,py=x+(tx-x)*i/17,y+(ty-y)*i/17
+            # A synchronous browser round trip is already part of this sample.
+            # Do not add another full frame or burst to catch up after a late ack.
+            due=instant()+1/60
             mark("move",px,py)
             mouse("mouseMoved",px,py,down=1)
-            time.sleep(.016)
+            time.sleep(max(0,due-instant()))
         if a.get("cancel") is True:
             mark("escape",tx,ty)
             action(dict(op="key",text="Escape"))
