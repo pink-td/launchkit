@@ -70,10 +70,12 @@ class EditReview(unittest.IsolatedAsyncioTestCase):
         p["direction"]["selection"]=dict(proposed=[0,1],kept=[0],selected=[0],
             removed=[dict(event=1,reason="same-input-and-states",retained=0)])
         team=SimpleNamespace(snapshot=lambda k:dict(profile={},returnTo="none"),
-                             ledger=Mock(head=str),decide=AsyncMock(return_value=dict(releaseBlockers=[])))
+                             ledger=Mock(head=str),decide=AsyncMock(return_value=dict(releaseBlockers=[],editVerdict=dict(approved=False,reason="repeat"))))
         with patch.object(premiere,"plan_for",return_value=p):
             close=await premiere.approve(team,"")
         self.assertIn("same-input-and-states",team.decide.await_args.args[1])
+        self.assertEqual(close["decision"]["releaseBlockers"][0]["kind"],"edit")
+        self.assertIn("continuousViews",team.decide.await_args.args[1])
         del data["scenes"][0]["landingDetail"]
         wide=compile_example(data,assets)
         wide.update(score="A")

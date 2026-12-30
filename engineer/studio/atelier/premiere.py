@@ -201,17 +201,35 @@ async def approve(t, goal):
     story["timeline"] = dict(version=clock["version"], frames=clock["frames"],
                              intervals=[[r["start"],r["end"]] for r in clock["parts"]],
                              holds=clock["holds"])
+    selection = story.get("direction", {}).get("selection", {})
+    review_edit = selection and (selection["removed"] or any(
+        row.get("landingDetail") for row in story["direction"]["attention"]))
+    if review_edit:
+        selected = selection["selected"]
+        story["editReview"] = dict(
+            proposedCount=len(selection["proposed"]), selectedCount=len(selected),
+            omitted=[i for i in selection["kept"] if i not in selected],
+            continuousViews=[dict(event=row["events"], detail=row["landingDetail"])
+                             for row in story["direction"]["attention"] if row.get("landingDetail")])
+        goal += "另给 editVerdict 对象，仅判本版剪辑逻辑，含 approved 布尔值和 reason 说明删减前后信息差异及连续视角是否重复操作。独立判断整片发布阻断，剪辑决定不能解除其他阻断。"
     s = t.snapshot("critique")
     data = await t.decide(
         "director",
         "请逐条核对实拍、文案、音画信号和审片决定。不得声称自己看过音视频。没有事件的场景允许纯图形和动态字，missing数组为空则没有漏用已选事件。记录summary及releaseBlockers数组。候选仅供人工诊断，存在阻断项不能标成可发布。"
         + J([s, story, t.snapshot("assembly")["profile"]])
         + goal,
-        "summary releaseBlockers",
+        "summary releaseBlockers" + (" editVerdict" if review_edit else ""),
         src="review",
     )
     if not isinstance(data.get("releaseBlockers"), list):
         raise ValueError("invalid release blockers")
+    if review_edit:
+        verdict = data["editVerdict"]
+        if (not isinstance(verdict, dict) or type(verdict.get("approved")) is not bool
+                or not isinstance(verdict.get("reason"), str) or not verdict["reason"].strip()):
+            raise ValueError("missing editorial decision")
+        if not verdict["approved"]:
+            data["releaseBlockers"].append(dict(kind="edit", unresolved=verdict["reason"]))
     if s["returnTo"] != "none":
         data["releaseBlockers"].append(dict(scene=s["scene"], unresolved=s["task"]))
     # An empty director verdict cannot dismiss an outstanding capture request.
