@@ -350,7 +350,7 @@ async def inspect_entries(t, ws, task):
     return proofs
 
 
-async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
+async def work(t, who, task, src="runtime", chain=(), turns=4, code=False, research=None):
     if who in chain or who not in roles or len(chain) > 2:
         return "咨询环路，请采用已有事实"
     if chain and t.lock[who].locked():
@@ -386,6 +386,8 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
                 system+=" 你已选择并取得这些源码片段，确认包含行为依据，若证据不足继续查找实际调用和输出。"+J(paths)
             else:
                 system+=" 首次必须用 read 或 search_code 查看实现，缺源码时只报告证据缺口。"
+        if research:
+            research.prepare(ws)
         repeated = Counter()
         shell_only=0
         for turn in range(turns):
@@ -424,6 +426,8 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
             )
             m = await t.llm(who, msg, menu, 12500 if code else 3500)
             calls = m.get("tool_calls")
+            if calls and research and not menu:
+                raise ValueError("研究轮次耗尽，未交付证据")
             if not calls:
                 text = m.get("content") or ""
                 if "DSML" in text:
@@ -438,6 +442,16 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
                         raise ValueError("缺少源码证据")
                     system += " 你尚未调用源码工具，请先查阅关键实现、调用或测试，不能只根据 README 声称已核实。"
                     continue
+                if research:
+                    try:
+                        report = json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+                        if "askRole" not in report:
+                            research(report)
+                    except (ValueError,TypeError,KeyError,AttributeError,IndexError) as ex:
+                        if not menu:
+                            raise ValueError("研究证据不足，未交付 "+str(ex)[:220]) from ex
+                        system += " 上版未通过，按需继续查证并完整重交。"+str(ex)[:220]
+                        continue
                 t.emit(who, src, "answer", text)
                 return text
             for call in calls:

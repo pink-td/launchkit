@@ -1,4 +1,4 @@
-import costs, working_set
+import costs, working_set, research_report
 
 """Revisioned assignments. A conversation can propose work, only artifact delivery closes it."""
 
@@ -29,7 +29,7 @@ class Crew(Team):
         self.brief = brief[:1500]
         self.ledger.put("repository", load(self.src.parent / "info.json"))
         self.ledger.put("request", self.brief)
-        self.ledger.put("contextPolicy", dict(version=3))
+        self.ledger.put("contextPolicy", dict(version=4))
         self.scene_db = self.ledger.db
         with self.scene_db as db:
             db.execute("update jobs set until=0 where state='running'")
@@ -338,7 +338,9 @@ class Crew(Team):
             if not error:
                 task += ' 不要向自己提问。回答和委派二选一。如需其他成员先交付专业判断，允许仅返回 {"askRole":"research/marketing/director/builder/motion/music/review 之一","question":"具体待决问题"}。不要为讨论而讨论。'
             if turns > 1:
-                raw = await self.ask(who, "可以先使用只读工具核实资料。最终答复只给 JSON。"+task, src, turns=turns)
+                options = {"research":valid} if isinstance(valid,research_report.Research) else {}
+                raw = await self.ask(who, "可以先使用只读工具核实资料。最终答复只给 JSON。"+task,
+                                     src, turns=turns, **options)
             else:
                 msg = await self.llm(
                     who,
@@ -439,11 +441,12 @@ def register_story(t):
     async def facts(goal):
         return await t.decide(
             "research",
-            "先提出可证伪判断，再查主入口、示例和测试。冲突时继续查，足够回答就结束。给出 coverage 已查与未查范围、counterevidence 反例、sourceIndex 对应关键路径及符号。任务 "
+            research_report.PROMPT + "任务 "
             + goal
             + "。输出 audience,promise,problems,journeys(数组，每项含使用前→用户目的→关键动作→可见结果及源码路径),limits,assets。理解用户为什么会试，勿列菜单。资料 "
             + info,
-            "audience promise problems journeys limits coverage counterevidence sourceIndex",
+            "audience promise problems journeys limits coverage stopReason",
+            valid=research_report.Research(),
             src="runtime",
             turns=12,
         )
@@ -451,7 +454,7 @@ def register_story(t):
     async def market(goal):
         return await t.decide(
             "marketing",
-            "输出 options 数组，给出不同传播切入点和可拍结果、受众价值、反对意见，以及选择 recommendation。不要预设功能数目。"
+            "contested 只作待核实问题，source_only 仅为源码推断。输出 options 数组，给出不同传播切入点和可拍结果、受众价值、反对意见，以及选择 recommendation。不要预设功能数目。"
             + goal
             + J(t.snapshot("understanding")),
             "options recommendation",
