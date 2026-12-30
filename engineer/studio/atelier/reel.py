@@ -94,9 +94,31 @@ def log_event(a):
 def sample():
     data = js(observe)
     # visible semantic labels, including non-button controls in component frameworks
+    data["scrollY"] = js("Math.max(0,Math.floor(scrollY))")
+    data["nextViewport"] = js("Math.max(0,Math.min(Math.floor(innerHeight*.75),document.scrollingElement.scrollHeight-scrollY-innerHeight))")
     data["nodes"] = js(
         """Array.from(document.querySelectorAll('input,textarea,button,[role=menuitem],.el-menu-item,td .cell, .el-dropdown-menu__item,.el-select-dropdown__item, .el-submenu__title, [role=tab],.el-message__content')).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,(e.placeholder||e.innerText||e.title||'').trim().slice(0,50),Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),Math.round(r.width),Math.round(r.height)]}).filter(x=>x[4]>0&&x[5]>0&&x[3]>0&&x[3]<900).slice(0,140)"""
     )
+    # Repeated siblings often implement drag targets without native controls.
+    # Preserve DOM order and visible centres without assigning semantic identity.
+    data["groups"] = js("""(()=>{
+      const groups=[];
+      for(const parent of Array.from(document.querySelectorAll('body *')).slice(0,800)){
+        if(groups.length>=10)break;
+        if(parent.childElementCount<2 || parent.closest('nav,header,footer,[role=navigation]'))continue;
+        const items=[];
+        for(const el of Array.from(parent.children).slice(0,100)){
+          const r=el.getBoundingClientRect(),x=Math.round(r.left+r.width/2),y=Math.round(r.top+r.height/2);
+          if(x<0||x>=innerWidth||y<0||y>=innerHeight||r.height<8||r.height>innerHeight/2||r.width<8)continue;
+          const label=(el.getAttribute('aria-label')||el.innerText||'').trim();
+          if(!label||label.length>80||!el.contains(document.elementFromPoint(x,y)))continue;
+          items.push([label.slice(0,40),x,y,el.tagName]);
+          if(items.length===12)break;
+        }
+        if(items.length>=2&&items.every(i=>i[3]===items[0][3]))groups.push(items.map(i=>i.slice(0,3)));
+      }
+      return groups;
+    })()""")
     data["commands"] = js(
         """Array.from(document.querySelectorAll('button,[role=button]')).filter(e=>e.offsetHeight>0&&!e.disabled).map(e=>e.innerText.trim()).filter(Boolean).slice(-22)"""
     )

@@ -19,7 +19,11 @@ class Dependencies(HTMLParser):
         if tag=="script":
             if data.get("type")=="module":self.module=True
             if data.get("src"):self.scripts.append(data["src"])
-        if tag in ("button","input","select","canvas","textarea","svg","form") or "contenteditable" in data:
+        if ("disabled" in data or "hidden" in data or (data.get("type") or "").lower()=="hidden"):
+            return
+        if (tag in ("button","input","select","canvas","textarea")
+                or ("contenteditable" in data and data["contenteditable"]!="false")
+                or any(k in data for k in ("onclick","oninput","ondrop","onchange"))):
             self.controls+=1
 
 
@@ -85,6 +89,33 @@ def browser_bundle(bundles):
     if len(names)==1:return next(iter(names.values()))
 
 
+def await_sample(vm,mount):
+    """Probe the generated loopback entry inside the guest before navigation."""
+    if not mount:
+        return
+    _,url=launch(mount["page"],mount.get("bundle"))
+    path=urlsplit(url).path
+    code="""import http.client,time,sys
+deadline=time.monotonic()+5
+while True:
+    conn=http.client.HTTPConnection('127.0.0.1',8076,timeout=.5)
+    try:
+        conn.request('HEAD',sys.argv[1])
+        status=conn.getresponse().status
+        print(status)
+        sys.exit(0 if status==200 else 2)
+    except (OSError,http.client.HTTPException):
+        if time.monotonic()>=deadline:sys.exit(3)
+        time.sleep(.1)
+    finally:conn.close()
+"""
+    result=vm.shell("python3 -IS -c "+shlex.quote(code)+" "+shlex.quote(path),8)
+    if result.get("status")==2:
+        raise RuntimeError("sample entry not served: "+str(result.get("output",""))[:80])
+    if result.get("status")!=0:
+        raise TimeoutError("sample server not ready on guest loopback")
+
+
 async def try_sample(cam,goal):
     t=cam.t
     pages,bundles=await asyncio.to_thread(candidates,t)
@@ -109,7 +140,10 @@ async def try_sample(cam,goal):
     t.note("builder","director","sampleMount",cam.mount)
     status=await asyncio.to_thread(cam.execute,"shell",dict(command=command,seconds=3,background=True))
     if not isinstance(status,dict) or status.get("status")!="running":return None
+    await asyncio.to_thread(await_sample,cam.v,cam.mount)
     state=await asyncio.to_thread(cam.execute,"browser",dict(steps=[dict(op="open",url=url)]))
+    if "chrome-error://chromewebdata/" in state:
+        raise RuntimeError("sample navigation failed after readiness check")
     if re.search(r"(Uncaught|ReferenceError|SyntaxError|TypeError|404 Not Found|Error response)",state[-420:]):
         t.note("builder","director","mountFailure",dict(error=state[-340:]))
         return None
@@ -117,13 +151,29 @@ async def try_sample(cam,goal):
     for attempt in range(4):
         d=await t.decide("builder",
             "已在隔离浏览器打开原仓库示例。只操作可见原生控件。当前拍摄工单："+goal[:1400]+
-            " 返回actions数组，一组最多8步，给出op=click或fill使用可见中心x,y；fill另加text，key加text，drag加x2,y2。"
-            "连续拍摄能展示产品主线的不同变化。不要重复操作。目标已满足或页面异常时返回空数组。"
+            " 返回actions数组，一组最多8步，给出op=click或fill使用可见中心x,y；fill另加text，key加text，drag加x2,y2；scroll 的 y 是垂直滚动量。拖动前从可见同组元素核对两端位置，同组元素为空时只滚动，不点击目录，不猜坐标。"
+            "只执行当前目标所需动作，不为展示其他功能继续操作。目标已满足或页面异常时返回空数组。"
             "note说明状态依据与局限，不能凭点击断言成功。只使用可见控件，界面变化后先检查再继续。已完成步骤"+J(cam.steps[-8:])[:740]+
             " 本次观察 "+state[:4200],"actions note")
         actions=d["actions"]
-        if not isinstance(actions,list) or not actions:
-            return str(d["note"])[:600] if performed else None
+        if not isinstance(actions,list):
+            raise ValueError("expected a list of browser actions")
+        observed=getattr(cam,"last_state",None) or {}
+        if (len(actions)==1 and isinstance(actions[0],dict) and actions[0].get("op")=="scroll"
+                and observed.get("scrollY")==0 and type(actions[0].get("y")) in (int,float)
+                and actions[0]["y"]<=0):
+            actions=[]
+        if not actions:
+            # At most one observation below the fold, within the selected page.
+            # A scroll is never a successful operation.
+            dy=observed.get("nextViewport",0)
+            if (attempt==0 and not observed.get("groups") and not observed.get("commands")
+                    and not observed.get("inputs") and type(dy) in (float,int) and 0<dy<=864):
+                await asyncio.to_thread(cam.execute,"browser",dict(steps=[dict(op="scroll",y=dy)]))
+                state=await asyncio.to_thread(cam.execute,"browser",dict(steps=[]))
+                continue
+            note=str(d["note"])[:600]
+            return note or "所选示例没有可验证操作"
         batch=[]
         for a in actions[:8]:
             if not isinstance(a,dict) or a.get("op") not in ("click","fill","drag","key","type","scroll","hover"):

@@ -40,8 +40,63 @@ class Routes(IsolatedAsyncioTestCase):
             result=await capture(self.t,"")
         self.assertEqual(run.await_count,1)
         self.assertIn("build timeout",str(result["unavailable"]))
+        self.assertEqual(result["unavailable"][0]["kind"],"timeout")
+        self.assertIn("入口",result["alternatives"][0]["remedy"])
         self.assertEqual(result["alternatives"][0]["decision"]["task"],"missing service")
         self.assertEqual(self.t.decide.await_args.args[0],"director")
+
+    def test_service_readiness_only_inside_guest(self):
+        from showcase import await_sample
+        guest=Mock()
+        mount=dict(page="demo/test file.html")
+        for status,error in ((3,TimeoutError),(2,RuntimeError)):
+            guest.shell.return_value=dict(status=status)
+            with self.assertRaises(error):
+                await_sample(guest,mount)
+        guest.shell.return_value=dict(status=0)
+        await_sample(guest,mount)
+        self.assertIn("127.0.0.1",guest.shell.call_args.args[0])
+        self.assertIn("test%20file.html",guest.shell.call_args.args[0])
+
+    async def test_below_fold_observation_is_bounded(self):
+        from showcase import try_sample
+        with ZipFile(self.t.src,"a") as z:
+            z.writestr("root/interactive.html","<button>Go</button>")
+        self.t.z=ZipFile(self.t.src)
+        self.addCleanup(self.t.z.close)
+        self.t.files=readable(self.t.z.infolist())
+        self.t.decide.side_effect=[dict(page=0,bundle=-1,reason="entry"),
+            dict(actions=[],note="no controls"),dict(actions=[],note="still no usable control")]
+        cam=SimpleNamespace(t=self.t,steps=[],v=Mock(),last_state=dict(nextViewport=540),
+                            execute=Mock(side_effect=[dict(status="running"),"page","moving","page"]))
+        cam.v.shell.return_value=dict(status=0)
+        self.assertEqual(await try_sample(cam,"one action"),"still no usable control")
+        self.assertEqual(cam.execute.call_args_list[2].args[1]["steps"],[dict(op="scroll",y=540)])
+        self.assertEqual(cam.execute.call_count,4)
+
+    def test_source_review_preserves_counterevidence(self):
+        from capture_scope import review_sources
+        src=dict(repository="pinned",claims=[dict(status="contested",claim="result",pending="test",
+                  evidence=[dict(kind="against",path="nested/lib.py",line=25)])])
+        self.assertEqual(review_sources(src)["claims"][0]["sites"],[["against","nested/lib.py",25]])
+
+    async def test_passive_decorations_and_disabled_fields(self):
+        from showcase import Dependencies
+        parser=Dependencies()
+        parser.feed('<form><input type="hidden"><button disabled>Save</button></form>'
+                    '<svg><path/></svg><article contenteditable="false">Docs</article>')
+        self.assertEqual(parser.controls,0)
+        parser.feed('<svg onclick="tap()"></svg><textarea></textarea>')
+        self.assertEqual(parser.controls,2)
+
+    async def test_no_visible_feedback_is_an_evidence_gap(self):
+        self.t.decide.side_effect=[dict(order=["A"],reason="one field"),
+                                   dict(next="stop",task="supply an interactive entry")]
+        with patch("writers.Expedition.run",new=AsyncMock(return_value=dict(recorded=False,conclusion="static"))) as run:
+            result=await capture(self.t,"")
+        self.assertEqual(result["unavailable"][0]["kind"],"evidence")
+        self.assertIn("一个动作足够",run.await_args.args[0])
+        self.assertNotIn("多个有意义",run.await_args.args[0])
 
     async def test_static_files_never_become_product(self):
         self.assertEqual(candidates(self.t)[0],[])
@@ -131,6 +186,10 @@ class Routes(IsolatedAsyncioTestCase):
         self.assertEqual(take["workOrder"]["actions"],["click"])
         self.assertNotIn("private",str(take["workOrder"]))
         self.assertTrue(matches_order(self.t,take,spec,"source"))
+        self.assertFalse(matches_order(self.t,dict(take,events="changed"),spec,"source"))
+        self.assertFalse(matches_order(self.t,dict(take,mode="exploration"),spec,"source"))
+        altered=dict(take["workOrder"],requests=[])
+        self.assertFalse(matches_order(self.t,dict(take,workOrder=altered),spec,"source"))
         self.assertFalse(matches_order(self.t,take,dict(spec,layers=["other"]),"source"))
         self.assertFalse(matches_order(self.t,take,spec,"new"))
         self.assertFalse(matches_order(self.t,dict(take,module="other"),spec,"source"))

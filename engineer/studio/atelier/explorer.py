@@ -200,6 +200,9 @@ class Expedition:
         ):
             return
         i = next(i for i, x in enumerate(attempts) if x["op"] == "open")
+        if recipe.get("mount"):
+            from showcase import await_sample
+            await_sample(v,recipe["mount"])
         before = op(v, "step", actions=[attempts[i]])
         trace = self.stage == "component" or bool(recipe.get("mount"))
         if trace:
@@ -214,7 +217,10 @@ class Expedition:
                 r = op(v, "step", actions=[a])
                 views.append(r["state"])
         finally:
-            op(v, "stopCamera")
+            stopped=op(v, "stopCamera")
+        if not stopped.get("frames"):
+            from capture_scope import MissingEvidence
+            raise MissingEvidence("隔离浏览器未输出源帧，检查页面加载和录制状态")
         if trace:
             active = op(v,"scriptActivity",start=False)
             recipe["activity"] = dict(idle=idle,active=active)
@@ -275,7 +281,7 @@ class Expedition:
                     except (ValueError,KeyError,TypeError) as exc:
                         t.note("builder","director","mountFailure",dict(error=str(exc)[:200]))
                     goal = (
-                        "【重点】上轮整库依赖构建未提供可靠的交互证据。切换到真实组件挂载或仓库自带示例。不要安装整个项目，不要重复等待。先定位所需独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
+                        "本单按真实组件挂载或仓库自带示例取材。不要安装整个项目，不要重复等待。先定位所需独立原始模块，接着直接写一个最小挂载器（可用标准库http.server + 原生 ES module，或Node.js v22.24 的 --experimental-strip-types，或隔离 /tmp 下仅安装esbuild等必需小依赖），直接加载真实仓库文件！若核心是计算函数可以用简洁输入输出测试夹具连真实函数，明确标注为测试夹具，不可自写业务算法或仿制原UI。最后务必调用browser工具在127.0.0.1实操一次，例如填入参数并观察真实返回。工具未返回真实状态必须报告失败。禁止编造。\\n项目资料："
                         + goal
                     )
                 result = sample or await t.ask(

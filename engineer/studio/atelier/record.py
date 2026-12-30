@@ -46,7 +46,11 @@ def summary(r):
         + J(s.get("commands"))
         + str(s["url"])[:120]
         + " "
+        + ("页面当前位置 scrollY="+str(s["scrollY"])+"，向下查看下一屏用 scroll 的正数 y="
+           +str(s.get("nextViewport",0))+"，顶部禁止负数滚动。\n" if "scrollY" in s else "")
         + s["text"][:900]
+        + "\n可见同组元素(按页面顺序，文字、中心X、中心Y，不保证可拖):"
+        + J(s.get("groups",[]))[:1750]
         + "\n可见控件id:\n"
         + s["controls"][-2400:]
         + "\n可见元素(标签/文本/中心X/Y/宽高)："

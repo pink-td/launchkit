@@ -262,6 +262,10 @@ def boot_worker(memory):
             web.send(json.dumps(dict(id=1000000+seq,method='Page.handleJavaScriptDialog',params=dict(accept=False))))
         if x.get('id')==seq:""",
             )
+            # Fail unavailable remote asset lookups immediately inside the isolated
+            # browser. Preserve loopback for the original app and local API mock.
+            .replace("--disable-background-networking",
+                     "--disable-background-networking --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1\"")
             .replace("def dispatch(x):", extra + "\n    "),
             encoding="utf8",
             newline="\n",

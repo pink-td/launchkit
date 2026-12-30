@@ -1,4 +1,4 @@
-import costs, working_set, research_report
+import costs, working_set, research_report, capture_scope
 
 """Revisioned assignments. A conversation can propose work, only artifact delivery closes it."""
 
@@ -462,7 +462,7 @@ def register_story(t):
         )
 
     async def scout(goal):
-        return await t.decide(
+        result=await t.decide(
             "builder",
             "勘察可运行路径，工具查证。只做一次轻量勘察，输出不超过400字。routes 按成功率排序，每项给执行入口、依赖、隔离环境启动方式和局限；proposal 给导演拍摄建议。A原组件或官方示例 B原前端+有状态模拟 C示意 D完整应用。"
             + goal
@@ -471,6 +471,11 @@ def register_story(t):
             turns=4,
             valid=intent.scout if autonomous else None,
         )
+
+        if hasattr(t,"scene_db"):
+            result["survey"]=dict(toolTurns=4,acquisition=False,
+                                  spending=capture_scope.usage(t.scene_db,"scout"))
+        return result
 
     async def pitch(goal):
         return await t.decide(
@@ -588,6 +593,8 @@ def work_order(t,spec,source,requested,executed,result,goal,reason):
     timing = load(folder/"time.json")
     ops = [row["input"]["op"] for row in timing.get("events",[]) if "input" in row]
     return dict(source=source, spec=digest([spec,getattr(t,"brief","")]),
+                scopeVersion=1, evidence={k:result.get(k) for k in ("recipeHash","viewHash","events")},
+                spending=capture_scope.usage(t.scene_db,"take") if hasattr(t,"scene_db") else None,
                 requests=[dict(id=digest([i,r])[:16],target=r) for i,r in enumerate(spec["requests"])],
                 extra=goal,requested=requested,executed=executed,module=result.get("module"),
                 reason=reason, actions=ops, raw=result.get("raw"),
@@ -597,6 +604,12 @@ def work_order(t,spec,source,requested,executed,result,goal,reason):
 
 def matches_order(t,take,spec,source):
     order = take.get("workOrder") or {}
+    if order.get("scopeVersion")==1:
+        expected=[dict(id=digest([i,r])[:16],target=r) for i,r in enumerate(spec["requests"])]
+        if (expected!=order.get("requests")
+                or {"component":"A","stateful":"B","exploration":"D"}.get(take.get("mode"))!=order.get("executed")
+                or order.get("evidence")!={k:take.get(k) for k in ("recipeHash","viewHash","events")}):
+            return False
     if order and take.get("mode")=="component" and not take.get("actionSources"):
         return False
     if order and take.get("mode")=="stateful":
@@ -621,12 +634,12 @@ async def capture(t, goal):
         prior = t.snapshot("take") or {}
         if not spec["requests"]:
             t.note("builder","director","stop",dict(reason="无拍摄目标，不探索无关页面"))
-            return dict(unavailable=[dict(gap="missing scene request")],limit="未提供拍摄工单")
+            return dict(unavailable=[capture_scope.issue("content","missing scene request")],limit="未提供拍摄工单")
         matched = await asyncio.to_thread(matches_order,t, prior, spec, source)
         if matched and not goal and not prior["workOrder"].get("extra") and valid_take(t, prior):
-            t.note("builder","director","reuse",prior["workOrder"])
+            t.note("builder","director","reuse",dict(prior["workOrder"],incrementalCalls=0))
             return prior
-        desc = J(spec) + " 补充要求 " + goal
+        desc = capture_scope.brief(spec) + " 补充要求 " + goal + "\n完整工单 "+J(spec)
         records = []
         from scope_plan import compare, choose
         replay = matched and (goal.strip()=="追加结果特写" or
@@ -684,14 +697,17 @@ async def capture(t, goal):
                     if module and result.get("module")!=module:
                         raise ValueError("unexpected frontend module")
                     if not result.get("folder") or not valid_take(t, result):
-                        raise ValueError("模拟服务未产生可核验的原前端录像")
+                        raise capture_scope.MissingEvidence("模拟服务未产生可核验的原前端录像")
                     from sequence import geometry
                     observed = await asyncio.to_thread(geometry, t.path / result["folder"])
                     if not has_feedback(observed, result["measure"]):
-                        raise ValueError("模拟服务有响应，但无可核验的页面交互反馈")
+                        raise capture_scope.MissingEvidence("模拟服务有响应，但无可核验的页面交互反馈")
                     return finish(result)
                 name = "raw-" + digest([source,desc,mode,getattr(t,"brief",""),
                                         t.ledger.head("take") if goal else None])[:16]
+                if name==prior.get("folder") and (not matched or not valid_take(t,prior)):
+                    # A rejected handoff must not be silently reopened as a new raw cache.
+                    name="raw-"+digest([name,prior.get("workOrder"),"replacement"])[:16]
                 cam = Expedition(t, t.src, name)
                 cam.stage = mode
                 cache = load(cam.f / "recipe.json")
@@ -713,7 +729,7 @@ async def capture(t, goal):
                     data = await cam.run(
                         "只完成本单，优先提交一组连续动作，达到目标立即结束。未满足则返回具体缺口与替代。真实拍摄要求："
                         + desc
-                        + "\n在同一个页面完成多个有意义的连续动作，每次有可见反馈后进行下一步。不要刷新丢失进度。页面没有控件时查源码坐标。不要录空页面。先找到真实入口，不要把安装文档当演示。"
+                        + capture_scope.instructions(spec["requests"])+"不要刷新丢失进度。页面没有控件时查源码坐标。不要录空页面。先找到真实入口，不要把安装文档当演示。"
                         + J(records)[-800:]
                     )
                 if data["recorded"]:
@@ -734,17 +750,21 @@ async def capture(t, goal):
                             notes=str(data["conclusion"])[:770],
                             mount=load(cam.f / "recipe.json").get("mount"),
                         )
+                        permutations=[dict(event=e["id"],**e["permutation"]) for e in rr["events"] if e.get("permutation")]
+                        if permutations:
+                            result["permutations"]=permutations
+                            result["notes"]="以相同页面的松手前后顺序和原帧变化为准 "+J(permutations)[:680]
                         if mode=="component":
                             from showcase import original_sample
                             result["actionSources"] = original_sample(t,load(cam.f/"recipe.json"),result["raw"])
                             if not result["actionSources"]:
-                                raise ValueError("无法同时核实原页面、启动命令及区别于空闲状态的同仓脚本调用，不能证明最小挂载")
+                                raise capture_scope.MissingEvidence("无法同时核实原页面、启动命令及区别于空闲状态的同仓脚本调用，不能证明最小挂载")
                         result["route"] = await t.decide(
                             "builder",
                             "根据真实执行记录归类 path 为 A/B/C/D 或 unknown，A 原组件或示例，B 原前端模拟，C 示意，D 完整原应用。写出 boundary 限制及是否使用挂载壳。"
                             + J(
                                 [
-                                    result.get("actionSources",[])[:4],
+                                    result.get("actionSources",[])[:4],permutations,
                                     load(cam.f / "recipe.json")["actions"][:24],
                                     load(cam.f / "time.json")["events"][-1].get("view"),
                                     m,
@@ -754,16 +774,19 @@ async def capture(t, goal):
                             "path boundary",
                         )
                         return finish(result)
+                kind="evidence"
                 gap = "缺少可见交互反馈或有效源帧。" + str(data.get("conclusion",""))[:350]
             except Exception as exc:
                 if isinstance(exc, costs.Halt) or str(exc) == "DeepSeek HTTP 402":
                     raise
+                kind=capture_scope.failure(exc)
                 gap = type(exc).__name__ + ": " + str(exc)[:330]
             from repair_guard import allowance
-            offer = dict(failed=route, gap=gap, options=options.copy(),
+            detail=capture_scope.issue(kind,gap)
+            offer = dict(failed=route, **detail, options=options.copy(),
                          requested=J(spec["requests"])[:640],
                          remaining=allowance(t.scene_db), fallback="仅作有源码依据的概念预览")
-            records.append(dict(route=route, gap=gap))
+            records.append(dict(route=route, **detail))
             t.note("builder","director","alternative",offer)
 
             def validate(d):
@@ -794,7 +817,7 @@ async def capture(t, goal):
 def register_capture(t):
     register_story(t)
     t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),scope=sha(HERE/"scope_plan.py"),
-                                      activity=sha(HERE/"guest_ext.py"),api=5))
+                                      activity=sha(HERE/"guest_ext.py"),boundaries=sha(HERE/"capture_scope.py"),api=6))
     t.register(
         "take",
         "builder",

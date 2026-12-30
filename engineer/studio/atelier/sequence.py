@@ -63,6 +63,8 @@ def geometry(take):
                 .resize((128, 72))
             )
 
+        import reorder
+        views=load(take/"evidence.json") if any(e["op"]=="drag" for e in events) else None
         for e in events:
             e.setdefault("until", min(duration, e["at"] + 1.2))
             pre = raster(e["at"] - 0.04)
@@ -84,6 +86,21 @@ def geometry(take):
             bounds = delta.point(lambda x: 255 if x > 12 else 0).getbbox()
             e["changed"] = [int(a * 12) for a in bounds] if bounds else []
             e["motion"] = round(ImageStat.Stat(delta).mean[0], 2)
+            if e["op"]=="drag" and isinstance(views,list) and len(views)==len(events)+1:
+                i=e["id"]
+                if not isinstance(views[i],dict) or not isinstance(views[i+1],dict):
+                    continue
+                match=reorder.identify(e,views[i],views[i+1])
+                if match:
+                    def native(stamp):
+                        with Image.open(BytesIO(rd.data(rd.index(stamp)))) as im:
+                            return im.convert("RGB")
+                    proof=reorder.confirm(match,native(e["at"]-.04),native(e["until"]))
+                    if proof:
+                        e["permutation"]=proof
+                        e["transitionKey"]=digest([e["transitionKey"],proof])
+                        if not e["changed"]:
+                            e["changed"]=proof["changed"]
     finally:
         rd.file.close()
     return dict(duration=duration, events=events)
@@ -261,8 +278,8 @@ def attach(t):
                 actionSources=proof.get("actionSources",[])[:6],
                 caution="仅证实操作期间发生同仓脚本调用。核对实际业务逻辑和可见结果，排除无关脚本与仿制页面。",
                 launch=[x.get("command","")[:500] for x in a.get("commands",[])[:5]],
-                sources=(t.snapshot("understanding") or {}).get("sourceIndex", [])[:8]
-                    if isinstance((t.snapshot("understanding") or {}).get("sourceIndex"),list) else [],
+                sources=capture_scope.review_sources((t.snapshot("understanding") or {}).get("sourceIndex")),
+                acquisitionGaps=[dict(kind=r.get("kind"),remedy=r.get("remedy")) for r in proof.get("alternatives",[])],
                 revisions=[r["decision"] for r in proof.get("alternatives",[])],
             )
         return await t.decide(
@@ -307,6 +324,10 @@ def attach(t):
         assets = t.snapshot("assets")
         result["options"] = layer_options(req, result, t.snapshot("take"), assets["events"],
                                           editorial_ids(assets,t.snapshot("inspection")["usable"]))
+        for option in result["options"]:
+            if option["level"]!="independent":
+                kind="framing" if option["level"]=="recorded" else "evidence"
+                option["fallback"]=capture_scope.issue(kind,option.get("reason") or option["limit"])
         allowed = {r["object"] for r in result["options"] if r["level"]=="independent"}
         result["objects"] = [obj for obj in result["objects"] if obj["id"] in allowed]
         t.note(
@@ -419,7 +440,7 @@ def attach(t):
         return plan
 
     t.register("assets", "builder", ["take"], media)
-    t.ledger.put("evidencePolicy", dict(version=3))
+    t.ledger.put("evidencePolicy", dict(version=4))
     t.register("inspection", "review", ["assets", "take", "evidencePolicy"], verify)
     t.register(
         "layerRequest", "motion", ["inspection", "design", "assets"], layer_request
