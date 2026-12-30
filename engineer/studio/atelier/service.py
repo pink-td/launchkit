@@ -42,7 +42,7 @@ def find(pid):
     return dict(row)
 
 
-def create(url, prompt="", nonce=""):
+def create(url, prompt="", nonce="", *, with_result=False):
     if not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+/?", url, re.ASCII):
         raise HTTPException(422, "请填写公开 GitHub 仓库地址")
     try:
@@ -74,7 +74,7 @@ def create(url, prompt="", nonce=""):
         if i == row["id"]:
             from baseline import policy
             d.execute("insert into project_direction values(?,?)", (i,policy()))
-    return row["id"]
+    return (row["id"],i==row["id"]) if with_result else row["id"]
 
 
 def execute(i):
@@ -218,7 +218,7 @@ def events(i, after=0):
         return []
     with closing(sqlite3.connect(f.as_uri() + "?mode=ro", uri=True)) as d:
         return [
-            dict(id=j, message=json.loads(a)["message"])
+            dict(id=j, message=progress_text(json.loads(a).get("message","")))
             for j, a in d.execute(
                 "select id,body from events where dst='client' and kind!='end' and id>? order by id",
                 (after,),
@@ -239,6 +239,45 @@ def latest_message(folder):
     return json.loads(row[0]).get("message", "") if row else ""
 
 
+def progress_text(message):
+    # Only translate known work identifiers. Never expose tool output or exception text.
+    actor,_,task=str(message).partition(" · ")
+    stage = {
+        "take":"正在录制产品操作和结果",
+        "inspection":"正在核对录制结果与产品证据",
+        "plates":"正在检查哪些界面对象可以独立编辑",
+        "concert":"导演正在协调画面和音乐的节奏",
+        "blocking":"正在安排镜头和结果停留时间",
+        "assembly":"正在合成画面",
+        "candidate":"正在复核画面与声音版本",
+        "soundLock":"正在比较两版配乐",
+    }.get(task)
+    return stage or {
+        "research":"正在核对源码和功能入口",
+        "marketing":"正在整理产品价值与受众",
+        "director":"正在安排故事和镜头",
+        "builder":"正在准备产品演示",
+        "motion":"正在制作画面与动效",
+        "music":"正在制作配乐和操作声",
+        "review":"正在检查成片与素材",
+    }.get(actor,"正在制作，进度会自动保存")
+
+
+def project_message(p,billing):
+    state=p["state"]
+    if billing:
+        return "DeepSeek 余额不足，进度已保存。补充余额后可手动继续。"
+    if state=="running":
+        return progress_text(latest_message(p["path"]))
+    return {
+        "queued":"已加入制作队列，等待工作机空闲",
+        "stopping":"正在停止任务并保存已完成的工作",
+        "cancelled":"已暂停。继续时会复用已完成的工作，未完成的步骤可能重试并计费。",
+        "incomplete":"制作未完成。已保存进度，继续时可能重试未完成的步骤并计费。",
+        "review":"已完成制作，正在核对审片版本",
+    }.get(state,"正在读取项目状态")
+
+
 def status(i):
     p = find(i)
     folder = Path(p["path"]).parent
@@ -254,12 +293,7 @@ def status(i):
         repo=p["repo"],
         state=p["state"],
         billing=billing,
-        message=(
-            load(folder / "state.json").get("failure")
-            if p["state"] == "incomplete" and not billing
-            else None
-        )
-        or latest_message(p["path"]),
+        message=project_message(p,billing),
         cuts=cuts(i) if p["state"] == "review" else [],
     )
 
@@ -419,8 +453,9 @@ def listing():
 
 @app.post("/projects")
 def submit(b: Input):
-    i = create(b.url.strip(), b.prompt, b.nonce)
-    start(i)
+    i,created = create(b.url.strip(), b.prompt, b.nonce, with_result=True)
+    if created:
+        start(i)
     return status(i)
 
 

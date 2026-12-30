@@ -80,6 +80,16 @@ class Faults(unittest.TestCase):
                 raise RuntimeError()
         self.assertIsNone(l.dispatch("builder"))
 
+    def test_progress_hides_worker_output(self):
+        import service
+        from unittest.mock import patch
+        p=dict(state="running",path=str(self.f))
+        for message in ("private exception details","motion · private file location"):
+            with patch.object(service,"latest_message",return_value=message):
+                self.assertNotIn("private",service.project_message(p,False))
+        with patch.object(service,"latest_message",return_value="builder · take"):
+            self.assertIn("录制",service.project_message(p,False))
+
     def test_application(self):
         from fastapi.testclient import TestClient
         from unittest.mock import patch
@@ -88,7 +98,7 @@ class Faults(unittest.TestCase):
         with (
             patch.object(s, "REG", self.f / "test.db"),
             patch.object(s, "ROOT", self.f),
-            patch.object(s, "start"),
+            patch.object(s, "start") as launch,
             TestClient(s.app) as c,
         ):
             payload = dict(url="https://github.com/test/fixture", prompt="", nonce="A")
@@ -102,6 +112,8 @@ class Faults(unittest.TestCase):
                 ).status_code,
                 409,
             )
+            launch.assert_called_once_with(i)
+            self.assertEqual(s.find(i)["brief"],"")
             self.assertEqual(c.post(path + "/cancel").json()["state"], "cancelled")
             self.assertEqual(c.post(path + "/resume").json()["state"], "queued")
             self.assertEqual(c.get(path + "/media/service.py").status_code, 404)

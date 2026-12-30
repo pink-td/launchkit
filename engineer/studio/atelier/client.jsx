@@ -43,13 +43,27 @@ function FeedbackPanel({id,version,player,refresh,tell}){
  })}</div>
 }
 function App(){
- const [jobs,list]=useState([]),[id,pick]=useState(''),[job,show]=useState(null),[url,input]=useState(''),[prompt,brief]=useState(''),[note,write]=useState(''),[msg,tell]=useState(''),[busy,wait]=useState(false),[raw,switchRaw]=useState(false)
+ const [jobs,list]=useState([]),[id,pick]=useState(()=>sessionStorage.getItem('launchkit.selected')||''),[job,show]=useState(null),[url,input]=useState(''),[prompt,brief]=useState(''),[note,write]=useState(''),[msg,tell]=useState(''),[busy,wait]=useState(false),[raw,switchRaw]=useState(false)
  const player=useRef(null), draft=useRef(null)
  useEffect(()=>{write('');draft.current=null},[id,job?.cuts?.[0]?.version])
  const [refresh,reload]=useState(0)
- useEffect(()=>{let live=true;switchRaw(false);async function poll(){try{let a=await request('');if(!live)return;list(a);if(!id&&a.length)pick(a[0].id);else if(id){const q=await request('/'+id);if(live)show(q)}}catch(e){tell(e.message)}}poll();const timer=setInterval(poll,4500);return()=>{live=false;clearInterval(timer)}},[id])
+ useEffect(()=>{let live=true;switchRaw(false);if(id)sessionStorage.setItem('launchkit.selected',id);async function poll(){try{let a=await request('');if(!live)return;list(a);if(!id&&a.length)pick(a[0].id);else if(id){try{const q=await request('/'+id);if(live)show(q)}catch(e){if(live&&a.length&&!a.some(p=>p.id===id))pick(a[0].id);else throw e}}}catch(e){tell(e.message)}}poll();const timer=setInterval(poll,4500);return()=>{live=false;clearInterval(timer)}},[id])
  const wrap=fn=>async e=>{e.preventDefault();wait(true);tell('');try{await fn()}catch(e){tell(e.message)}finally{wait(false)}}
- const submit=wrap(async()=>{const p=await request('',{url,prompt,nonce:crypto.randomUUID()});pick(p.id);show(p);input('');brief('')})
+ const pending=useRef(false)
+ const submit=wrap(async()=>{
+  if(pending.current)return
+  pending.current=true
+  try{
+   const body={url:url.trim(),prompt}
+   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)))
+   const key='launchkit.submit.'+Array.from(new Uint8Array(bytes)).join('.')
+   const nonce=sessionStorage.getItem(key)||crypto.randomUUID()
+   sessionStorage.setItem(key,nonce)
+   const p=await request('',{...body,nonce})
+   sessionStorage.removeItem(key)
+   pick(p.id);show(p);input('');brief('')
+  }finally{pending.current=false}
+ })
  const send=wrap(async()=>{
   const version=job.cuts[0].version
   if(draft.current?.id!==id||draft.current.version!==version)throw Error("版本已更新，请重新定位反馈时间点。")
@@ -63,6 +77,6 @@ function App(){
  {cuts.length?<><video key={viewed.version+viewed.file} ref={player} controls playsInline src={viewed.src+'?v='+encodeURIComponent(viewed.version)} onPlay={e=>{const el=e.currentTarget;document.querySelectorAll('video,audio').forEach(v=>{if(v!==el)v.pause()})}}/><div className="row"><small>{cuts[0].disclosure}</small>{recording&&<button onClick={()=>switchRaw(!raw)}>{raw?'播放成片':'查看连续录像'}</button>}<a href={viewed.src} download>下载 ↓</a></div>{!raw&&<form onSubmit={send}><input required maxLength={1200} placeholder="对当前时间点的反馈" value={note} onFocus={()=>player.current.pause()} onChange={e=>{
   if(!note)draft.current={id,version:cuts[0].version,at:player.current.currentTime}
   write(e.target.value)
- }}/><button disabled={busy}>保存反馈</button></form>}{!raw&&<FeedbackPanel key={id+cuts[0].version} id={id} version={cuts[0].version} player={player} refresh={refresh} tell={tell}/>}<hr/><small>两版配乐试听</small><div className="row">{cuts.filter(c=>c.file.endsWith(".wav")).map(x=><audio controls key={x.src} src={x.src}/>)}</div></>:<div className="well"><p>{job.billing?'DeepSeek 返回 HTTP 402。进度已保留，请核对账户余额后继续。':job.state==='incomplete'?'本次制作未完成，已保留进度。':job.state==='running'?'正在制作，进度会自动保存。':job.message}</p>{['queued','running'].includes(job.state)&&<button onClick={act('cancel')}>暂停</button>}{['cancelled','incomplete'].includes(job.state)&&<button onClick={act('resume')}>继续制作</button>}</div>}</>:<small>提交公开仓库后，制作记录会保存在这里。</small>}</article></section></main>
+ }}/><button disabled={busy}>保存反馈</button></form>}{!raw&&<FeedbackPanel key={id+cuts[0].version} id={id} version={cuts[0].version} player={player} refresh={refresh} tell={tell}/>}<hr/><small>两版配乐试听</small><div className="row">{cuts.filter(c=>c.file.endsWith(".wav")).map(x=><audio controls key={x.src} src={x.src}/>)}</div></>:<div className="well"><p role="status">{job.message}</p>{['queued','running'].includes(job.state)&&<button onClick={act('cancel')}>暂停</button>}{['cancelled','incomplete'].includes(job.state)&&<button onClick={act('resume')}>继续制作</button>}</div>}</>:<small>提交公开仓库后，制作记录会保存在这里。</small>}</article></section></main>
 }
 createRoot(document.getElementById('app')).render(<App/>)
