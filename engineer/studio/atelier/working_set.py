@@ -219,7 +219,8 @@ class Workspace:
         ref = hashlib.sha256(body.encode()).hexdigest()[:16]
         self.refs[ref] = body
         if op == "shell" and len(body)>1800:
-            self.excerpts[ref] = diagnostic_excerpt(body)
+            header, result = notes.split(body)
+            self.excerpts[ref] = ((J(header)+"\n") if header else "") + diagnostic_excerpt(result)
         if self.scope:
             with self.db:
                 self.db.execute(
@@ -251,7 +252,15 @@ class Workspace:
                 continue
             body = self.excerpts.get(ref, self.refs[ref])
             if not chosen and len(body) > limit:
-                chosen.append([ref, body[:limit], dict(next=limit)])
+                if header:
+                    # An offset in a diagnostic excerpt is not an offset in the original exchange.
+                    line, _ = self.refs[ref].split("\n", 1)
+                    if len(line) + 64 < limit and ref not in self.excerpts:
+                        chosen.append([ref, self.refs[ref][:limit], dict(next=limit, partial=True)])
+                    else:
+                        chosen.append([ref, notes.pointer(header), dict(next=0, partial=True)])
+                else:
+                    chosen.append([ref, body[:limit], dict(next=limit)])
                 size = limit
                 visible.add(ref)
             elif size + len(body) <= limit:
@@ -261,7 +270,7 @@ class Workspace:
                 size += len(body)
                 visible.add(ref)
             else:
-                older.append([ref, body[:96]])
+                older.append([ref, notes.pointer(header) if header else body[:96]])
         self.current = {r: p for r, p in self.current.items() if r in complete}
         return J(
             dict(
@@ -281,6 +290,8 @@ class Workspace:
             ).fetchone()
             if row:
                 self.refs[ref] = row[0]
+        if ref not in self.refs:
+            raise KeyError(f"context reference unavailable in current scope: {ref}")
         body = self.refs[ref]
         if hashlib.sha256(body.encode()).hexdigest()[:16] != ref:
             raise ValueError("context reference integrity")

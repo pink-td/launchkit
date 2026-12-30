@@ -79,7 +79,8 @@ def decisions(ws):
         if current(ws,header):
             fresh.add(source)
             data["evidence"].append(dict(ref=ref,side=side,quote=quote,position=pos,
-                                         version=header["version"]))
+                                         version=header["version"],
+                                         units="position=原文片段内字符偏移(从0开始)，file=[路径,CRC32,字节数]，无行号"))
         else:
             stale[ref,claim] = source
     for (ref,claim), source in stale.items():
@@ -93,3 +94,8 @@ def decisions(ws):
         else:
             data["status"]="supported"
     return claims
+
+
+def pointer(header):
+    """Reference both sides of an exchange when the request alone would crowd out the reply."""
+    return J(dict(tool=str(header["tool"])[:32], pair="expand(ref,0)"))

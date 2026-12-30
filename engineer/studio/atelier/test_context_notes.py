@@ -55,6 +55,7 @@ class ContextNotes(IsolatedAsyncioTestCase):
         notes.cite(self.w,"screen",c,"for","saved")
         for i in range(20):
             self.w.remember("log",str(i)+"_"*8200)
+        self.assertIn("无行号",self.w.pack(1600))
         self.assertIn("disabled",self.w.pack(1600))
         with self.assertRaisesRegex(ValueError,"拆分"):
             self.w.pack(90)
@@ -106,3 +107,20 @@ class ContextNotes(IsolatedAsyncioTestCase):
         self.assertEqual(header["call"],"call-2")
         self.assertEqual(header["request"]["command"],"a"*500+" [redacted]")
         self.assertEqual(reply,"complete response")
+
+    def test_large_request_never_looks_like_a_complete_tool_result(self):
+        args = dict(command="x"*2600)
+        ref = notes.exchange(self.w,"shell",args,"error: missing input"+"."*3400,"job")
+        short = json.loads(self.w.pack(160))["recent"][0]
+        self.assertEqual(short,[ref,notes.pointer(dict(tool="shell")),dict(next=0,partial=True)])
+        header, result = notes.split(self.workspace().fetch(ref))
+        self.assertEqual(header["request"],args)
+        self.assertEqual(header["call"],"job")
+        self.assertIn("missing input",result)
+        full = json.loads(self.w.pack())["recent"][0][1]
+        self.assertIn("missing input",notes.split(full)[1])
+        self.assertEqual(notes.split(full)[0],header)
+        self.read("features.js")
+        self.assertIn("expand",json.loads(self.w.pack(300))["earlier"][0][1])
+        with self.assertRaisesRegex(KeyError,"unavailable"):
+            self.workspace("unrelated").fetch(ref)
