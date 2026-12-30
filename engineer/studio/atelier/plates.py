@@ -29,7 +29,7 @@ def region_errors(diff, alpha, out=None):
     return metrics
 
 
-def assess(before, base, subject, box, out=None):
+def assess(before, base, subject, box, out=None, foreground=None):
 
     if before.size != base.size or subject.size != base.size:
         raise ValueError("size mismatch")
@@ -47,6 +47,10 @@ def assess(before, base, subject, box, out=None):
     restored = Image.alpha_composite(
         base.convert("RGBA"), subject.convert("RGBA")
     ).convert("RGB")
+    if foreground is not None:
+        if foreground.size!=before.size or not foreground.getchannel("A").getbbox():
+            raise ValueError("missing occlusion layer")
+        restored=Image.alpha_composite(restored.convert("RGBA"),foreground).convert("RGB")
     diff = ImageChops.difference(restored, prior)
     regions = region_errors(diff, alpha, out)
     if out is not None:
@@ -103,13 +107,25 @@ def extract(v, root, point, slot, key, change=None, check_anchor=None):
         raise ValueError("uncertain silhouette at crop boundary")
     images[2] = isolated
     isolated.save(out/"subject.png")
-    rect, _, _, err = assess(*images, box, out)
+    foreground=None
+    if meta.get("front"):
+        pull(v,"front.bin",out/"front.png",12*1024**2)
+        with Image.open(out/"front.png") as image:
+            foreground=image.convert("RGBA")
+    rect, _, _, err = assess(*images, box, out,foreground)
+    clip=meta.get("semantic",{}).get("clip",[0,0,*meta["viewport"]])
+    bounds=[round(v*scale[i%2]) for i,v in enumerate(clip)]
+    movement=[bounds[0]-rect[0],bounds[1]-rect[1],bounds[2]-rect[2],bounds[3]-rect[3]]
+    if movement[0]>0 or movement[1]>0 or movement[2]<0 or movement[3]<0:
+        raise ValueError("shadow outside clipping region")
     images[2].crop(rect).save(out / "object.png")
     return dict(
         id=key,
         meta=meta,
         bounds=list(rect),
         imageSize=images[0].size,
+        moveRange=movement,
+        foreground=sha(out/"front.png") if foreground is not None else None,
         mae=err,
         regions=load(out/"errors.json"),
         reconstruction={p:sha(out/p) for p in ("restored.png", "comparison.png",
@@ -125,7 +141,7 @@ def layer_options(requests, result, take, events, usable):
     rows = {row["id"]:row for row in events if row["id"] in usable}
     source = take.get("raw")
     isolated = {(obj["event"],obj["id"]) for obj in result["objects"]
-                if source and result.get("source")==source}
+                if source and result.get("source")==source and not obj.get("foreground")}
     choices = []
     for request in requests:
         if not isinstance(request,dict):
@@ -155,13 +171,25 @@ def layer_options(requests, result, take, events, usable):
     return choices
 
 
+def require_identity(meta,recorded,replay):
+    for field in ("semantic","front"):
+        identity=meta.get(field)
+        if not identity:
+            continue
+        for state in (recorded,replay):
+            matches=[row for row in state.get("identities",[]) if row.get("identity")==identity["identity"]]
+            if matches!=[identity]:
+                raise ValueError("missing, ambiguous or changed "+field+" anchor")
+
+
 def align(folder, event, recorded, replay, obj):
     """Compare at the recorded event clock, never pick a lookalike from another event."""
     from projector import Reader
     from io import BytesIO
     import numpy as np
     from hub import digest
-    if not recorded.get("nodes") or event.get("nodes") != recorded["nodes"]:
+    require_identity(obj["meta"],recorded,replay)
+    if (not recorded.get("nodes") and not obj["meta"].get("semantic")) or event.get("nodes") != recorded.get("nodes"):
         raise ValueError("capture layout mismatch")
     state = {k: recorded.get(k) for k in ("url","text","nodes","inputs")}
     if state != {k: replay.get(k) for k in state}:
@@ -249,6 +277,9 @@ def recover_layers(t, take, assets, requested):
         op(v, "init")
         for cmd in recipe.get("commands",[]):
             cam.execute("shell", cmd)
+        if recipe.get("mount"):
+            from showcase import await_sample
+            await_sample(v,recipe["mount"])
         point = []
         for i, a in enumerate(actions):
             row = op(v, "step", actions=[a])["state"]
@@ -277,6 +308,13 @@ def recover_layers(t, take, assets, requested):
                         anchors[key] = align(folder, e, views[i], row, ref)
                     info = extract(v, out, point, slot, key, e.get("changed"),check_anchor)
                     if info:
+                        identity=info["meta"].get("semantic",{}).get("identity")
+                        info["identity"]=identity
+                        info["interval"]=[anchors[key]["time"],e["until"]]
+                        info["planeIds"]={role:hashlib.sha256(str([take["raw"],eid,identity,role]).encode()).hexdigest()
+                                          for role in ("base","subject","front") if role!="front" or info["foreground"]}
+                        if info["foreground"]:
+                            errors.append([eid,"occluded subject: retain native grouping"])
                         objects.append(dict(info, event=eid, purpose=purpose, alignment=anchors[key]))
                     else:
                         errors.append([eid, "no target"])
@@ -306,7 +344,7 @@ def tracks(plan, plates, direction, *, take=None):
     selected = direction.get("carry", [])
     if not isinstance(selected, list):
         return []
-    available = {a["id"]: a for a in plates.get("objects", [])}
+    available = {a["id"]: a for a in plates.get("objects", []) if not a.get("foreground")}
     out = []
     for item in selected:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):

@@ -119,6 +119,8 @@ def sample():
       }
       return groups;
     })()""")
+    if "SEMANTIC_MAP" in globals():
+        data["identities"]=js(SEMANTIC_MAP+"(null)")
     data["commands"] = js(
         """Array.from(document.querySelectorAll('button,[role=button]')).filter(e=>e.offsetHeight>0&&!e.disabled).map(e=>e.innerText.trim()).filter(Boolean).slice(-22)"""
     )
@@ -179,6 +181,8 @@ def drag_input(a):
 
 
 def perform(actions):
+    if globals().get("_replay_hover") is not None:
+        release_replay_hover()
     rows = []
     for a in actions[:25]:
         op = a["op"]
