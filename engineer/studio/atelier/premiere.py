@@ -544,7 +544,10 @@ async def worker(repo):
             failure = str(exc)
         traceback.print_exc()
     finally:
-        save(ROOT / "state.json", dict(state=state, failure=failure))
+        import os
+        lease=os.environ.get("LK_JOB_LEASE")
+        name="state-"+lease+".json" if lease and len(lease)==32 and lease.isalnum() else "state.json"
+        save(ROOT / name, dict(state=state, failure=failure))
     return state
 
 

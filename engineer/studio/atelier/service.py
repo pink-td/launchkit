@@ -77,6 +77,70 @@ def create(url, prompt="", nonce="", *, with_result=False):
     return (row["id"],i==row["id"]) if with_result else row["id"]
 
 
+def alive(pid):
+    if not pid:
+        return False
+    if os.name=="nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel=ctypes.WinDLL("kernel32",use_last_error=True)
+        kernel.OpenProcess.restype=wintypes.HANDLE
+        h=kernel.OpenProcess(0x1000,False,pid)
+        if not h:
+            return ctypes.get_last_error()!=87  # access denied is not proof of exit
+        try:
+            code=wintypes.DWORD()
+            return (not kernel.GetExitCodeProcess(wintypes.HANDLE(h),ctypes.byref(code))
+                    or code.value==259)
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(h))
+    try:
+        os.kill(pid,0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def finish(i,lease,folder,expected_pid=None):
+    # A crashed or superseded child must not publish into a newer attempt.
+    receipt=folder/("state-"+lease+".json")
+    outcome={}
+    if lease and re.fullmatch("[0-9a-f]{32}",lease):
+        try:
+            outcome=load(receipt)
+        except (OSError,ValueError):
+            pass
+    state=outcome.get("state") if isinstance(outcome,dict) else None
+    if state not in ("cancelled","review","incomplete"):
+        state="incomplete"
+    with connect() as db:
+        db.execute("begin immediate")
+        current=db.execute("select state,pid from projects where id=? and lease=? "
+                           "and state in ('running','stopping')",(i,lease)).fetchone()
+        if not current or (expected_pid is not None and current[1]!=expected_pid):
+            return False
+        if current[0]=="stopping":
+            state="cancelled"
+        save(folder/"state.json",dict(state=state,failure=outcome.get("failure") if isinstance(outcome,dict) else None))
+        db.execute("update projects set state=?,pid=0,lease='' where id=? and lease=?",(state,i,lease))
+    return True
+
+
+def recover(p):
+    if p["state"] not in ("running","stopping") or alive(p["pid"]):
+        return
+    # Check the pid again under the writer lock, since the child takes over from its launcher.
+    finish(p["id"],p["lease"],Path(p["path"]).parent,expected_pid=p["pid"])
+
+
+def claim_worker(i,lease,pid):
+    with connect() as db:
+        return bool(db.execute("update projects set pid=? where id=? and lease=? and state='running'",
+                               (pid,i,lease)).rowcount)
+
+
 def execute(i):
     with pool:
         p = find(i)
@@ -85,11 +149,11 @@ def execute(i):
         lease = uuid.uuid4().hex
         with connect() as db:
             if not db.execute(
-                "update projects set state='running',lease=?,ts=? where id=? and state='queued'",
-                (lease, time.time(), i),
+                "update projects set state='running',lease=?,ts=?,pid=? where id=? and state='queued'",
+                (lease, time.time(), os.getpid(), i),
             ).rowcount:
                 return
-        state = "incomplete"
+        child = None
         try:
             with connect() as db:
                 row = db.execute("select policy from project_direction where project=?", (i,)).fetchone()
@@ -104,24 +168,17 @@ def execute(i):
                         LK_FILMS=str(folder),
                         LK_BRIEF=p["brief"],
                         LK_DIRECTION=policy,
+                        LK_JOB_LEASE=lease, LK_JOB_ID=i, LK_JOB_REG=str(REG.resolve()),
                         PYTHONUNBUFFERED="1",
                     ),
                     stdout=log,
                     stderr=log,
                 )
-                with connect() as db:
-                    db.execute(
-                        "update projects set pid=? where id=? and lease=?",
-                        (child.pid, i, lease),
-                    )
                 child.wait()
-            state = load(folder / "state.json").get("state", "incomplete")
+                child = None
         finally:
-            with connect() as db:
-                db.execute(
-                    "update projects set state=case when state='stopping' then 'cancelled' else ? end, pid=0,lease='' where id=? and lease=?",
-                    (state, i, lease),
-                )
+            if child is None or child.poll() is not None:
+                finish(i,lease,folder)
 
 
 def start(i):
@@ -130,10 +187,15 @@ def start(i):
 
 def action(i, cmd):
     with lock, connect() as d:
-        a = find(i)
+        d.execute("begin immediate")
+        a=d.execute("select * from projects where id=?",(i,)).fetchone()
+        if not a:
+            raise HTTPException(404)
         folder = Path(a["path"]).parent
         folder.mkdir(parents=True, exist_ok=True)
-        if cmd == "cancel" and a["state"] in ("queued", "running"):
+        if cmd=="cancel" and a["state"] in ("stopping","cancelled"):
+            pass
+        elif cmd == "cancel" and a["state"] in ("queued", "running"):
             (folder / "cancel").touch()
             d.execute(
                 "update projects set state=case when state='running' then 'stopping' else 'cancelled' end where id=?",
@@ -280,11 +342,14 @@ def project_message(p,billing):
 
 def status(i):
     p = find(i)
+    if p["state"] in ("running","stopping"):
+        recover(p)
+        p=find(i)
     folder = Path(p["path"]).parent
     billing = False
     if p["state"] == "incomplete":
         billing = load(folder / "state.json").get("failure") == "billing"
-        if not billing and (folder / "worker.log").is_file():
+        if not (folder / "state.json").exists() and (folder / "worker.log").is_file():
             with (folder / "worker.log").open("rb") as stream:
                 stream.seek(max(0, stream.seek(0, 2) - 256))
                 billing = stream.read().strip().endswith(b"DeepSeek HTTP 402")
@@ -575,26 +640,10 @@ if __name__ == "__main__":
         import uvicorn
 
         with connect() as d:
-            for i, pid in d.execute(
-                "select id,pid from projects where state in ('running','stopping')"
-            ).fetchall():
-                try:
-                    if not pid:
-                        raise OSError()
-                    if os.name == "nt":
-                        import ctypes
-
-                        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-                        if not h:
-                            raise OSError()
-                        ctypes.windll.kernel32.CloseHandle(h)
-                    else:
-                        os.kill(pid, 0)
-                except OSError:
-                    d.execute(
-                        "update projects set state='incomplete',lease='',pid=0 where id=?",
-                        (i,),
-                    )
+            active=[dict(row) for row in d.execute("select * from projects where state in ('running','stopping')")]
+        for project in active:
+            recover(project)
+        with connect() as d:
             ready = [
                 r[0] for r in d.execute("select id from projects where state='queued'")
             ]

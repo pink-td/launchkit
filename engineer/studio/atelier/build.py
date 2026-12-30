@@ -198,7 +198,10 @@ def worker_slot():
 @contextlib.contextmanager
 def vm(memory=1800):
     with worker_slot(), contextlib.ExitStack() as stack:
+        cancel = ROOT / "cancel"
         for attempt in range(2):
+            if cancel.exists():
+                raise RuntimeError("cancelled")
             try:
                 guest = stack.enter_context(boot_worker(memory))
                 break
@@ -208,7 +211,23 @@ def vm(memory=1800):
                 ):
                     raise
                 time.sleep(2)
-        yield guest
+        if not os.environ.get("LK_JOB_LEASE"):
+            yield guest
+            return
+        import threading
+        done = threading.Event()
+        def watch_cancel():
+            while not done.wait(.25):
+                if cancel.exists():
+                    guest.close()
+                    return
+        watcher = threading.Thread(target=watch_cancel, daemon=True)
+        watcher.start()
+        try:
+            yield guest
+        finally:
+            done.set()
+            watcher.join()
 
 
 @contextlib.contextmanager
