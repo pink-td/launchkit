@@ -498,7 +498,7 @@ def register_story(t):
         )
 
     async def design(goal):
-        story = t.snapshot("story")
+        story = intent.shooting_story(t.snapshot("story"))
         orders = story["requests"]
         scoped = autonomous and all(isinstance(r,dict) and "proof" in r for r in orders)
         prompt = (intent.FRAMING if scoped else
@@ -513,7 +513,7 @@ def register_story(t):
             "music",
             "设计两种明显不同的原创声音思路 options，给出事件锚点 anchors，与动效师协商节奏密度。"
             + goal
-            + J(t.snapshot("story")) + (intent.SOUND_PLAN if autonomous else ""),
+            + J(intent.shooting_story(t.snapshot("story"))) + (intent.SOUND_PLAN if autonomous else ""),
             "options soundPlan" if autonomous else "options",
             valid=intent.sound_plan if autonomous else None,
         )
@@ -699,7 +699,8 @@ async def capture(t, goal):
                     from location_unit import stateful
                     assignment = dict(spec,extra=goal)
                     if history:
-                        assignment["reassigned"] = history[-1]["decision"]["task"]
+                        assignment["reassigned"] = (dict(requiredShots=capture_scope.required_shots(spec))
+                                                    if capture_scope.required_shots(spec) else history[-1]["decision"]["task"])
                     approved = {} if history else (prior if replay else choice)
                     module = await select_frontend(t, assignment, approved, inventory)
                     revision = next((row.get("client") for row in inventory["frontends"]
@@ -796,25 +797,12 @@ async def capture(t, goal):
             from repair_guard import allowance
             detail=capture_scope.issue(kind,gap)
             offer = dict(failed=route, **detail, options=options.copy(),
-                         requested=J(spec["requests"]),
+                         requested=J(spec["requests"]), requiredShots=capture_scope.required_shots(spec),
                          remaining=allowance(t.scene_db), fallback="仅作有源码依据的概念预览")
             records.append(dict(route=route, **detail))
             t.note("builder","director","alternative",offer)
 
-            def validate(d):
-                if d["next"] not in (*options, "stop") or not isinstance(d["task"],str) or not d["task"].strip():
-                    raise ValueError("必须选择未尝试的路线或 stop，并说明替代任务或缺口")
-
-            if options:
-                decision = await t.decide(
-                    "director",
-                    "实拍尚未证明工单目标。依据剩余额度、依赖代价和可证明范围决定。"
-                    "next 只能选 options 的键或 stop，task 给出收窄后的具体任务，停止时列材料缺口。"
-                    + J(offer) + J(t.snapshot("story")["brief"])[:700] + goal[:400],
-                    "next task", src="builder", valid=validate)
-                validate(decision)
-            else:
-                decision = dict(next="stop", task="全部路线已尝试，需补充可运行入口、依赖或有效交互材料")
+            decision = await capture_scope.reconsider(t,offer,goal)
             history.append(dict(offer, decision=decision))
             t.note("director" if options else "runtime","builder","captureDecision",
                    dict(failed=route,decision=decision))
@@ -822,7 +810,12 @@ async def capture(t, goal):
             route = decision["next"]
             if route == "stop":
                 break
-            desc = "导演改拍要求 " + decision["task"][:500] + "\n原工单 " + desc
+            if offer["requiredShots"]:
+                desc = ("改拍路线 " + route + "。必拍镜号 " + J(offer["requiredShots"])
+                        + "，只按原动作和证据要求取材。" + capture_scope.brief(spec)
+                        + " 补充要求 " + goal + "\n完整工单 " + J(spec))
+            else:
+                desc = "导演改拍要求 " + decision["task"][:500] + "\n原工单 " + desc
         return dict(unavailable=records, alternatives=history, requestedRoute=order[0] if order else "A", limit=history[-1]["decision"]["task"])
 
 

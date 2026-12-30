@@ -100,6 +100,24 @@ def pitch(data, index=None):
             order.update(sourceId=source,sourceClaim=claims[source]["claim"])
         orders.append(dict(order,priority=item["priority"],readFrames=frames))
     data["requests"] = orders
+    data["brief"] = shooting_brief(data)
+
+
+def shooting_brief(story):
+    """Use the same ordered causes and outcomes for planning, reassignment and editing."""
+    orders = story.get("requests")
+    if not orders or not all(isinstance(r,dict) and
+                             {"before","action","after","priority"} <= r.keys() for r in orders):
+        return story["brief"]
+    lines = []
+    for i,r in enumerate(orders):
+        source = f'来源{r["sourceId"]}' if "sourceId" in r else ""
+        lines.append(f'镜{i} {r["priority"]} {source}｜{r["before"]} → {r["action"]} → {r["after"]}')
+    return "\n".join(["每镜从各自前置状态开始，跨配置不可串作一次操作。", *lines])
+
+
+def shooting_story(story):
+    return dict(story, brief=shooting_brief(story))
 
 
 FRAMING = (

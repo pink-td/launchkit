@@ -148,3 +148,15 @@ class IntentTest(IsolatedAsyncioTestCase):
                        dict(focus="unrelated"),dict(camera="spin")):
             with self.assertRaises(ValueError):
                 intent.framing(dict(capture=[dict(row,**change)]),orders)
+
+
+    def test_brief_uses_own_precondition_even_with_same_source(self):
+        first = dict(self.story["requests"][0],sourceId=2)
+        second = dict(first,before="other configuration",action="discard",after="removed")
+        self.story.update(brief="discard first then write",requests=[first,second])
+        safe = intent.shooting_story(self.story)
+        self.assertNotIn("discard first",safe["brief"])
+        self.assertIn("other configuration → discard → removed",safe["brief"])
+        self.assertEqual(safe["brief"].count("来源2"),2)
+        self.assertEqual(self.story["brief"],"discard first then write")
+        self.assertEqual(intent.shooting_brief(dict(requests=[],brief="concept")),"concept")

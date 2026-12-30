@@ -219,3 +219,28 @@ class Routes(IsolatedAsyncioTestCase):
         self.assertEqual(result["workOrder"]["executed"],"B")
         self.assertEqual(result["workOrder"]["module"],"second")
         self.assertEqual(result["workOrder"]["runtime"],"frontend_with_simulated_api")
+
+
+    async def test_required_targets_survive_reassignment_and_stop(self):
+        import capture_scope
+        self.t.snapshot("story").update(requests=[
+            dict(priority="must",action="apply change",proof="saved state"),
+            dict(priority="optional",action="zoom out"),
+            dict(priority="must",action="read back",proof="new value")])
+        self.t.decide.side_effect=[
+            dict(order=["A"],reason="minimal"),dict(next="D",task="other example",outstanding=[0,2]),
+            dict(next="stop",task="missing state",outstanding=[0,2])]
+        with patch("writers.Expedition.run",new=AsyncMock(
+                side_effect=capture_scope.MissingEvidence("no saved state"))) as run:
+            result=await capture(self.t,"")
+        self.assertEqual(run.await_count,2)
+        called=run.await_args.args[0]
+        self.assertIn("new value",called)
+        self.assertNotIn("other example",called)
+        first,last=result["alternatives"]
+        self.assertIn("cost",first["options"]["D"])
+        self.assertEqual(last["decision"]["outstanding"],[0,2])
+        self.assertFalse(result.get("folder"))
+        for refs in ([0],[1,2],[False,2],[]):
+            with self.assertRaises(ValueError):
+                capture_scope.redirect(first,dict(next="D",task="retry",outstanding=refs))

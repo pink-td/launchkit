@@ -77,3 +77,38 @@ def review_sources(index):
         rows.append(dict(status=claim["status"],claim=str(claim["claim"])[:200],
                          pending=str(claim["pending"])[:160],sites=sites))
     return dict(repository=index.get("repository"),claims=rows)
+
+
+def required_shots(spec):
+    return [i for i,r in enumerate(spec["requests"])
+            if isinstance(r,dict) and r.get("priority")=="must"]
+
+
+def redirect(offer, decision):
+    """A retry may narrow the route, never silently replace the required result."""
+    if decision["next"] not in (*offer["options"], "stop") or not isinstance(
+            decision["task"],str) or not decision["task"].strip():
+        raise ValueError("必须选择未尝试的路线或 stop，并说明替代任务或缺口")
+    required = offer.get("requiredShots",[])
+    if required:
+        refs = decision.get("outstanding")
+        if refs != required or any(type(i) is not int for i in refs):
+            raise ValueError("未获独立实拍证明，outstanding 必须完整保留必拍镜号")
+
+
+async def reconsider(t, offer, goal):
+    required = offer.get("requiredShots",[])
+    if not offer["options"]:
+        return dict(next="stop",task="全部路线已尝试，需补充可运行入口、依赖或有效交互材料",
+                    outstanding=required)
+    instruction = ("outstanding 原样列出尚未证明的 requiredShots。换路线仍须证明原操作和结果，"
+                   "不允许用其他实例或无关录像替代。无法取得证据就 stop。" if required else "")
+    decision = await t.decide(
+        "director",
+        "实拍尚未证明工单目标。依据剩余额度、依赖代价和可证明范围决定。"
+        "next 只能选 options 的键或 stop，task 给出改拍理由和具体任务，停止时列材料缺口。"
+        + instruction + J(offer) + goal,
+        "next task outstanding" if required else "next task", src="builder",
+        valid=lambda d:redirect(offer,d))
+    redirect(offer,decision)
+    return decision

@@ -352,7 +352,7 @@ def attach(t):
         seen = [e for e in summary_events(a) if e["id"] in evidence["usable"]]
         context = [
             t.snapshot("understanding"),
-            t.snapshot("story")["brief"],
+            intent.shooting_brief(t.snapshot("story")),
             evidence,
             seen,
         ]
