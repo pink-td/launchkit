@@ -25,6 +25,20 @@ class Restart(TestCase):
             db.execute("update projects set state='running',pid=?,lease=? where id=?",
                        (os.getpid(),self.token,self.i))
 
+    def test_wrong_worker_and_inventory_are_rejected(self):
+        self.running()
+        self.assertFalse(service.claim_worker(self.i,self.token,54,"other/app",self.path))
+        self.assertFalse(service.claim_worker(self.i,self.token,54,"example/app",self.folder))
+        self.assertEqual(service.find(self.i)["pid"],os.getpid())
+        self.assertEqual(len(service.inventory(self.i)["missing"]),3)
+        save(self.folder/"worker-entry.json",dict(job="old",repo="example/app",folder=str(self.path)))
+        with self.assertRaisesRegex(ValueError,"another job"):
+            service.inventory(self.i)
+        with service.connect() as db:
+            db.execute("update projects set path=? where id=?",(str(self.folder),self.i))
+        with self.assertRaisesRegex(ValueError,"registry"):
+            service.inventory(self.i)
+
     def test_two_cancel_calls_then_restart(self):
         self.running()
         with ThreadPoolExecutor(2) as pool:
@@ -33,7 +47,7 @@ class Restart(TestCase):
         with patch("service.alive",return_value=False):
             self.assertEqual(service.status(self.i)["state"],"cancelled")
         self.start.assert_not_called()
-        self.assertFalse(service.claim_worker(self.i,self.token,55))
+        self.assertFalse(service.claim_worker(self.i,self.token,55,"example/app",self.path))
         self.assertEqual(service.action(self.i,"resume")["state"],"queued")
         self.start.assert_called_once_with(self.i)
         self.assertFalse((self.folder/"cancel").exists())
@@ -41,7 +55,7 @@ class Restart(TestCase):
     def test_stale_owner_and_pid_handoff(self):
         self.running()
         old=service.find(self.i)
-        self.assertTrue(service.claim_worker(self.i,self.token,888))
+        self.assertTrue(service.claim_worker(self.i,self.token,888,"example/app",self.path))
         with patch("service.alive",return_value=False):
             service.recover(old)
         self.assertEqual(service.find(self.i)["pid"],888)

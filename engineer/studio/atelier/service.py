@@ -135,10 +135,10 @@ def recover(p):
     finish(p["id"],p["lease"],Path(p["path"]).parent,expected_pid=p["pid"])
 
 
-def claim_worker(i,lease,pid):
+def claim_worker(i,lease,pid,repo,folder):
     with connect() as db:
-        return bool(db.execute("update projects set pid=? where id=? and lease=? and state='running'",
-                               (pid,i,lease)).rowcount)
+        return bool(db.execute("update projects set pid=? where id=? and lease=? and state='running' and repo=? and path=?",
+                               (pid,i,lease,repo,str(folder))).rowcount)
 
 
 def execute(i):
@@ -290,6 +290,61 @@ def catalog(i):
         result.append((path,dict(file=key,src=f"/projects/{i}/media/{key}",version=version,
                                 stage=stage,kinds=kinds,disclosure=f"{stage} · {kinds} · {boundary}")))
     return result
+
+
+def inventory(i):
+    """Local CLI only. Never put filesystem paths or configuration in the web response."""
+    if not isinstance(i,str) or not re.fullmatch(r"[a-f0-9]{18}|[a-f0-9]{32}",i):
+        raise ValueError("invalid project id")
+    project=find(i)
+    folder=Path(project["path"])
+    repo=safe(project["repo"])
+    legacy=historical(folder)
+    expected=(folder.parent if legacy else ROOT/"_jobs"/i)/repo.replace("/","--")
+    if folder!=expected or folder.resolve()!=expected.absolute() or legacy!=(len(i)==18):
+        raise ValueError("job directory does not match registry")
+    audit=local_asset(folder,"audit.json")
+    audit_hash=sha(audit) if audit else None
+    if audit and load(audit).get("repo")!=repo:
+        raise ValueError("audit belongs to another repository")
+    files=catalog(i)
+    version=files[0][1]["version"] if files else None
+    def fingerprint(path):
+        return dict(path=str(path),bytes=path.stat().st_size,sha256=sha(path))
+    media=[dict(entry,**fingerprint(path)) for path,entry in files]
+    evidence=[]
+    if files:
+        base=files[0][0].parent
+        if files[0][1]["file"].startswith("review-print/"):
+            evidence.append(local_asset(base,"review.json"))
+            base=base.parent
+        evidence.append(local_asset(base,"report.json" if base!=folder else "audit.json"))
+        for path,entry in files:
+            if entry["file"].endswith("/operation.mp4"):
+                evidence.append(local_asset(path.parent,"evidence.json"))
+    receipt=None if legacy else local_asset(folder.parent,"worker-entry.json")
+    if receipt:
+        stamp=load(receipt)
+        if (stamp.get("job")!=i or stamp.get("repo")!=repo or stamp.get("folder")!=str(folder)):
+            raise ValueError("worker entry belongs to another job")
+    snapshot=[fingerprint(path) for path in evidence if path]
+    latest=find(i)
+    if (latest["path"]!=project["path"] or latest["state"]!=project["state"]
+            or latest["lease"]!=project["lease"] or (audit and sha(audit)!=audit_hash)
+            or (files and catalog(i)!=files)):
+        raise ValueError("delivery changed during inspection")
+    missing=[]
+    if not files:
+        missing.append("无通过版本核对的影片")
+    if not any(m["file"].endswith("/operation.mp4") for m in media):
+        missing.append("无可核对的原始录屏")
+    if not evidence or not all(evidence):
+        missing.append("证据不完整")
+    return dict(id=i,repo=repo,state=project["state"],legacy=legacy,version=version,
+                folder=str(folder),registry=str(REG),media=media,missing=missing,
+                evidence=snapshot,workerReceipt=fingerprint(receipt) if receipt else None,
+                entry=[str(HERE/name) for name in ("Trial.cmd","service.py","production.py","premiere.py")],
+                guide=str(HERE/"PRODUCTION.md"))
 
 
 def cuts(i:str):
@@ -686,11 +741,17 @@ def demo_index():
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument(
-        "cmd", choices=["run", "serve", "status", "cancel", "resume", "list"]
+        "cmd", choices=["run", "serve", "status", "cancel", "resume", "list", "inspect"]
     )
     p.add_argument("value", nargs="?")
     p.add_argument("--prompt", default="")
     args = p.parse_args()
+    if args.cmd=="inspect":
+        try:
+            print(json.dumps(inventory(args.value),ensure_ascii=False,indent=2))
+        except (HTTPException,ValueError,OSError) as exc:
+            p.error(str(exc))
+        sys.exit(0)
     demo_index()
     if args.cmd == "serve":
         import uvicorn

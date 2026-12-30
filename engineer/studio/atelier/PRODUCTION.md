@@ -7,9 +7,29 @@
 .\Trial.cmd run https://github.com/owner/project
 .\Trial.cmd list
 .\Trial.cmd status PROJECT_ID
+.\Trial.cmd inspect PROJECT_ID
 .\Trial.cmd cancel PROJECT_ID
 .\Trial.cmd resume PROJECT_ID
 ~~~
+
+## 从干净会话核对交付
+
+在 Windows PowerShell 中从仓库根目录运行以下命令，替换网页显示的任务 ID。inspect 仅读取本机登记的交付，不启动模型或工作进程。
+
+~~~powershell
+$id = '网页上的任务ID'
+$job = .\engineer\studio\atelier\Trial.cmd inspect $id | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $job.id -ne $id) { throw '任务不匹配' }
+$job | Select-Object id, repo, version, state, legacy, folder, missing
+@($job.media) + @($job.evidence) | ForEach-Object {
+    if ((Get-FileHash -LiteralPath $_.path -Algorithm SHA256).Hash -ne $_.sha256) { throw $_.path }
+    $_.path
+}
+~~~
+
+- Git 保存启动脚本、服务、制作程序和本说明。工作区上级的 Python、Node、.runtime、node_modules、隔离工作镜像与 .env 需单独准备。模型配置使用 DEPLOY_API_KEY、DEPLOY_MODEL、DEPLOY_BASE_URL，或对应 PRODUCT_ 前缀的三项。Trial.cmd 指定 LK_CONFIG、LK_DATA、LK_FILMS。不要把密钥、账本、原片或本地路径清单提交到 Git。
+- 仅本机存在的 registry.db 按任务 ID 定位项目。media 列出可访问影片、operation.mp4 原片和可用混音。evidence 列出对应审片记录与录屏证据。workerReceipt 是新进程写入的入口回执，旧版可能为空。entry 列出当前入口文件，与历史生成时的代码版本可能不同。
+- legacy 为真表示旧目录。state 为 review 表示内部审片。逐条检查 disclosure 和 missing，缺项不能用同仓旧片补齐。清单哈希用于确认本次读取的文件内容，不能替代人工审片或证明历史文件最初来源。
 
 ## 自主导演与回退
 
