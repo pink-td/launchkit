@@ -280,6 +280,8 @@ def shots(t):
                 "follow.js",
                 "framing.py",
                 "picture.py",
+                "reading.py",
+                "projector.py",
                 "plates.py",
                 "handover.js",
                 "choreography.py",

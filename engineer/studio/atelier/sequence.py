@@ -168,7 +168,7 @@ def compile_cut(d, assets):
                 raise ValueError("navigation/wait is not a product moment")
             lo = max(0, e["at"] - 0.23)
             hi = min(assets["duration"], e["until"] + 0.09)
-            if "landingDetail" in raw:
+            if "landingDetail" in raw or "readFrames" in raw:
                 # Never let the next input intrude on the detail or its reading interval.
                 hi = min(hi, e["until"])
             if hi <= lo:
@@ -381,6 +381,8 @@ def attach(t):
             d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
             compiled = compile_cut(d, a)
             if autonomous:
+                from phrasing import check_story_time
+                check_story_time(d)
                 intent.decision(d, compiled, t.snapshot("story"))
             if a["events"]:
                 lead = next(i for i, r in enumerate(d["scenes"]) if r["use"])
@@ -399,7 +401,7 @@ def attach(t):
                     if any(i not in evidence["usable"] for i in s["use"]):
                         raise ValueError("only use ids " + J(evidence["usable"]))
 
-        prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。若证据少，主动要求补拍或缩小承诺。"
+        prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。说明结果观察、情绪停顿和乐句边界。图形场注明新增信息，禁止靠复制画面凑够最低片长。若证据少，主动要求补拍或缩小承诺。"
         context.append(t.snapshot("soundBrief"))
         context.append(t.snapshot("plates"))
         context.append(dict(verifiedMount=verified_mount(t,t.snapshot("take"),load(t.path/t.snapshot("take")["folder"]/"recipe.json")) if t.snapshot("take").get("folder") else None))

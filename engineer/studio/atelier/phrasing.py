@@ -3,6 +3,24 @@ from copy import deepcopy
 import math
 
 
+def check_story_time(draft):
+    reason = draft.get("durationReason")
+    if not isinstance(reason,str) or not reason.strip():
+        raise ValueError("需要说明信息、阅读和乐句为何需要这段时长")
+    graphics = set()
+    for row in draft["scenes"]:
+        if row.get("use"):
+            continue
+        purpose = row.get("purpose")
+        if not isinstance(purpose,str) or not purpose.strip():
+            raise ValueError("图形停留须交代新增信息或情绪作用")
+        key = tuple("".join(str(row.get(k,"")).split()).casefold()
+                    for k in ("purpose","visual","words","focus"))
+        if key in graphics:
+            raise ValueError("重复图形无新增信息，请重剪或补充证据，不可填充最低片长")
+        graphics.add(key)
+
+
 def result_window(scene, frames):
     """Upper bound only. A click is not proof that the result was visible."""
     if not scene["events"]:

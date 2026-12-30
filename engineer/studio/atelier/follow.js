@@ -66,9 +66,13 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
    const w=b[2]*k,h=b[3]*k;
    const raw=frame;
    C.save();C.globalAlpha=clamp(alpha*(1-close));
+   const markStart=marks.length;
    frame=paint.sheet;
    try {panel(s,t,b,[cx-w/2,cy-h/2,w,h],0,hand)}
    finally{frame=raw;C.restore()}
+   if(pose.treatment==="ink"&&luminance(fg)>.5){
+     for(let j=markStart;j<marks.length;j++)if(marks[j].projection===e.id)marks[j].lightInk=true;
+   }
    marks.push({event:e.id,layer,rect:[cx-w/2,cy-h/2,w,h],weight:alpha});
  };
  const tool=Number.isFinite(e.x)&&Number.isFinite(e.y);
@@ -79,7 +83,15 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
    const focusBox=(box,detail)=>detail&&detail[2]>=28&&detail[3]>=8?detail:box;
    const trigger=tool?input:focusBox(input,ink);
    if(tool&&!contains(trigger,e.x,e.y))return false;
-   const feedback=e.splitBySpace?result:focusBox(result,line);
+   let feedback=e.splitBySpace?result:focusBox(result,line);
+   if(e.resultBox){
+     const [x,y,right,bottom]=e.resultBox;
+     if(!contains(feedback,x,y)||!contains(feedback,right,bottom)){
+       const left=Math.min(feedback[0],x),top=Math.min(feedback[1],y);
+       feedback=[left,top,Math.max(right,feedback[0]+feedback[2])-left,
+                 Math.max(bottom,feedback[1]+feedback[3])-top];
+     }
+   }
    const fixed=(layer,b,y,share,hand)=>{
      const k=Math.min(8.5,focal(b,W*.86,room*share))*(hand||layer==="input"?1:pushFactor(e,t));
      const x=clamp(pose.x,.28,.72)*(W-b[2]*k-128)+64+b[2]*k/2;

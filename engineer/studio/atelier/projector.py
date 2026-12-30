@@ -99,6 +99,8 @@ def setup(v, f, plan, js):
 
 
 def samples(v, reader, plan, indices, width):
+    from reading import ResultProbe
+    probe = ResultProbe(plan,reader,at)
     last = -1
     for i in indices:
         src = at(plan, i)
@@ -117,10 +119,12 @@ def samples(v, reader, plan, indices, width):
                 raise
             raise ValueError(f"SCENE={scene} frame {i} {type(exc).__name__} {str(exc)[:400]}") from exc
         last = j
+        measured = probe.measure(scene,i,raw,r[2])
         yield (
             raw,
             dict(
-                i=i, time=src, media=j, used=r[1], marks=r[2], text=r[3], objects=r[4]
+                i=i, time=src, media=j, used=r[1], marks=r[2], text=r[3], objects=r[4],
+                **({"resultMatch":measured} if measured is not None else {})
             ),
         )
 
@@ -182,7 +186,7 @@ def scene_key(plan, scene, program, raw, width=1920):
     idx=scene["id"]
     engines={file:sha(HERE/file) for file in ("stage.js","motionkit.js","typeset.js",
              "handover.js","surface.js","follow.js","framing.py","picture.py","composition.py",
-             "choreography.py","projector.py")}
+             "choreography.py","projector.py","reading.py")}
     shared={k:plan.get(k) for k in ("brand","bpm","frames","cues","titleReview","seed","fonts")}
     return digest([program,raw,width,30,engines,scene,shared,clips,actors,joins,projections,
                    plan.get("typeMap",{}).get(str(idx)),treatments[max(0,idx-1):idx+1]])

@@ -93,14 +93,15 @@ def measure_responses(folder, plan):
         for event in scene["events"]:
             event.pop("liveSpan",None)
             event.pop("responsePath",None)
-            if event.get("splitBySpace"):
+            event.pop("resultBox",None)
+            if event.get("splitBySpace") or (scene.get("attention") and len(event.get("bands",[]))==2):
                 events.append(event)
     if not events:
         return
     reader = Reader(folder)
     try:
         opener = plan["scenes"][0]
-        if (not opener["events"] and plan.get("clips") and list(plan["clips"][0][:2])==[0,opener["end"]]
+        if (events[0].get("splitBySpace") and not opener["events"] and plan.get("clips") and list(plan["clips"][0][:2])==[0,opener["end"]]
                 and plan["clips"][0][2]==plan["clips"][0][3]
                 and events[0]["begin"]==opener["end"]):
             frame = reader.index(at(plan,0))
@@ -111,11 +112,18 @@ def measure_responses(folder, plan):
                 opener["study"] = dict(frame=frame,boxes=boxes,event=events[0]["id"])
         for event in events:
             x,y,w,h = event["bands"][1]
-            spans = []
+            endpoints = []
             for i in (event["begin"],event["stop"]-1):
                 data = reader.data(reader.index(at(plan,i)))
                 with Image.open(io.BytesIO(data)) as image:
-                    spans.append(visible_span(np.asarray(image.convert("RGB").resize((1536,864)).crop((x,y,x+w,y+h)))))
+                    endpoints.append(np.asarray(image.convert("RGB").resize((1536,864))))
+            from reading import change_box
+            box = change_box(*endpoints,event["bands"][1])
+            if box:
+                event["resultBox"] = box
+            if not event.get("splitBySpace"):
+                continue
+            spans = [visible_span(frame[y:y+h,x:x+w]) for frame in endpoints]
             if all(spans):
                 event["liveSpan"] = spans
                 if (w>=5*h and event["stop"]-event["begin"]>=36
@@ -253,7 +261,7 @@ def rough(f, source, plan, code, version):
                 status = pipe.wait()
             if status:
                 raise ValueError("preview encoder")
-            stats = check_frames(plan, logs)
+            stats = check_frames(plan, logs, stride=3)
             save(f / ("trace-" + version + ".json"), logs)
             return dict(
                 file=out.name, hash=sha(out), scenes=stats, profile=profile(out)
@@ -262,7 +270,8 @@ def rough(f, source, plan, code, version):
             rd.file.close()
 
 
-def check_frames(plan, logs):
+def check_frames(plan, logs, stride=1):
+    from reading import interval
     out = []
     for s in plan["scenes"]:
         rows = [r for r in logs if s["start"] <= r["i"] < s["end"]]
@@ -276,11 +285,13 @@ def check_frames(plan, logs):
             if not any(r["used"] for r in group):
                 missing.append(e["id"])
         words = list(dict.fromkeys(str(g[0]) for r in rows for g in r["text"] if g))
+        result = interval(s,rows,stride)
         anchors = [m for r in rows for m in r["marks"] if isinstance(m, dict)]
         out.append(
             dict(
                 scene=s["id"],
                 **({"camera":camera} if camera else {}),
+                **({"resultWindow":result} if result else {}),
                 missing=missing,
                 used=sum(bool(r["used"]) for r in rows),
                 n=len(rows),

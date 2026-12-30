@@ -7,6 +7,7 @@ from integrity import approved_media, archive_print
 from repair_guard import attempt as attempt_repair
 import shutil
 import timeline_lock
+import reading
 
 
 def effective_story(t, p=None):
@@ -40,6 +41,13 @@ def classify_repair(order, scene, material, capture):
     target = order["returnTo"]
     if target == "none":
         return order
+    window = material.get("resultWindow")
+    if (window and window["review"]=="short" and order.get("kind")=="story"
+            and target in ("builder","motion","director")):
+        task = (f"核对动作 {window['event']} 的真实结果，需连续阅读 {window['required']} 帧。"
+                "先检查原片，再按实际结果重剪与调整乐句；缺失时补拍或撤掉主张。"
+                "不得绘制或冻结产品状态代替实拍。")
+        return dict(order,returnTo="director",task=task)
     if order.get("kind") == "audio":
         return dict(order, returnTo="music")
     if order.get("kind") in ("composition","camera"):
@@ -85,8 +93,15 @@ def classify_repair(order, scene, material, capture):
 async def critique(t, goal):
     ctx = text_summary(t)
     autonomous = "direction" in ctx["story"]
+    flagged = reading.questions(ctx["scenes"]) if autonomous else {}
+    review = ""
+    if flagged:
+        review = ("对以下场次提供 readingReview 对象，键为场号字符串，每项 decision=keep/revise/unresolved，"
+                  "reason 结合可见结果、阅读和乐句证据解释。区分有效停留、重复冻帧、延迟出现与裁切。原生状态未稳定应交导演核对或重剪，禁止动效代画结果。"
+                  "资料不足用 unresolved，不能单凭抽样数值否定静止镜头。"+J(flagged))
 
     def valid(d):
+        reading.verify_response(d,flagged)
         if d["returnTo"] not in (
             "director",
             "motion",
@@ -107,16 +122,19 @@ async def critique(t, goal):
         if type(d["scene"]) != int or not 0 <= d["scene"] < len(ctx["scenes"]):
             raise ValueError("scene number")
 
-    return await t.decide(
+    result = await t.decide(
         "review",
         "你审的是成片日志、信号统计和叙事，不得假称看过画面、听过音频。纯图形、动态文字、品牌场景本就不应使用实拍，used=0 在无实际事件的场景合法。missing 数组才标识有实拍计划却没有出现的动作。指出最严重的一项可执行缺陷，只有能证实且能通过实际重新制作改善才退回。静止占比quietFrames，视觉变化motion，音头accentRate只作参考。镜头漏用、焦点错失、声画错位、重复、文案跨越证据都需要核查。另给 kind 取 composition(遮挡裁切)、copy(文案)、source(原片缺结果)、story、audio 或 none。返回 verdict 结论，scene 场景号从0起，returnTo 写 motion(换该场动画)、music(重写音乐)、director(重剪)、builder(重拍)、research、marketing 或 none，task 具体修改要求和验收依据。仅推测或主观不确定留待用户审片。"
-        + ("相机轨迹中 stableTail 为末尾构图稳定帧数，不等于结果真实可见。zoomReversals 与 actorOverlap 列缩放反转和对象同动的待核帧。若移动确实遮挡操作或结果，可用 kind=camera 加 event 真实编号，指出冲突时刻和稳镜复验条件。"
+        + ("resultWindow 是末动作变化点在渲染帧中可辨的抽样跨度，short 核对延迟、遮挡或切走，unmeasured 需另看画面，不能据数值自动通过或否定。相机轨迹中 stableTail 为末尾构图稳定帧数，不等于结果真实可见。zoomReversals 与 actorOverlap 列缩放反转和对象同动的待核帧。若移动确实遮挡操作或结果，可用 kind=camera 加 event 真实编号，指出冲突时刻和稳镜复验条件。"
            "运动量不是审美评分，不得因静止或有变化单独退回。声音疲劳和主观适配未试听保留未评。" if autonomous else "")
-        + J(ctx)[:14000]
+        + review + J(ctx)[:14000]
         + goal,
-        "verdict scene returnTo task kind",
+        "verdict scene returnTo task kind" + (" readingReview" if flagged else ""),
         valid=valid,
     )
+    if not flagged:
+        result.pop("readingReview",None)
+    return result
 
 
 async def revise(t, order, author="review"):
@@ -223,6 +241,7 @@ async def approve(t, goal):
     )
     if not isinstance(data.get("releaseBlockers"), list):
         raise ValueError("invalid release blockers")
+    data["releaseBlockers"].extend(reading.unresolved(s))
     if review_edit:
         verdict = data["editVerdict"]
         if (not isinstance(verdict, dict) or type(verdict.get("approved")) is not bool
