@@ -37,10 +37,47 @@ def validate(root):
     return data
 
 
-def build(roots, out):
+def validate_camera(root):
+    from camera_review import compare
+    from hub import digest
+    versions = load(root/"check.json")
+    if set(versions)!={"locked","advance"}:
+        raise ValueError("need a fixed and a single-push print")
+    traces, sound, frames = {}, set(), set()
+    result = {}
+    for name,row in versions.items():
+        movie=root/(name+".mp4")
+        key=row["trace"]
+        if len(key)!=64 or any(c not in "0123456789abcdef" for c in key):
+            raise ValueError("bad render reference")
+        path=root/"cache"/(key+".json")
+        if not all(p.resolve().is_relative_to(root.resolve()) for p in (movie,path)):
+            raise ValueError("media outside project")
+        info=load(path)
+        logs=info["frames"]
+        if not logs or sha(movie)!=row["sha"] or digest(logs)!=info["logHash"]:
+            raise ValueError("camera print or trace changed")
+        traces[name]=logs
+        def fingerprint(path,stream):
+            return subprocess.check_output([FF,"-nostdin","-v","error","-xerror","-i",str(path),
+                         "-map",stream,"-c","rawvideo" if stream=="0:v:0" else "copy","-f","hash","-"])
+        sound.add(fingerprint(movie,"0:a:0"))
+        original = path.with_suffix(".mp4")
+        if sha(original)!=info["sha"] or fingerprint(movie,"0:v:0")!=fingerprint(original,"0:v:0"):
+            raise ValueError("video differs from measured frames")
+        frames.add((len(logs),info["width"]))
+        result[name]=dict(file=row["sha"],path=movie)
+    compare(traces["advance"],traces["locked"])
+    if len(sound)!=1 or len(frames)!=1 or result["locked"]["file"]==result["advance"]["file"]:
+        raise ValueError("different audio, dimensions, or identical versions")
+    return result
+
+
+def build(roots, out, *, camera=False):
     if not roots:
         raise ValueError("no listening pairs")
-    verified = [(r,validate(r)) for r in roots]
+    verify = validate_camera if camera else validate
+    verified = [(r,verify(r)) for r in roots]
     out.mkdir(parents=True,exist_ok=False)
     key = {}
     playlist = []
@@ -49,7 +86,7 @@ def build(roots, out):
         for name, row in data.items():
             token = secrets.token_hex(8)
             target = out / (token + ".mp4")
-            shutil.copyfile(root / name / "listen.mp4", target)
+            shutil.copyfile(row["path"] if camera else root / name / "listen.mp4", target)
             if sha(target) != row["file"]:
                 raise ValueError("copy mismatch")
             key[token] = dict(project=root.name,revision=name,sha=row["file"])
@@ -58,9 +95,14 @@ def build(roots, out):
         playlist.append(group)
     save(out.parent / (out.name+"-key.json"), key)
     template = Path(__file__).with_name("listening_review.html").read_text("utf8")
+    template = template.replace("__CAMERA__",json.dumps(camera))
     (out/"index.html").write_text(template.replace("__PAIRS__",json.dumps(playlist)), "utf8")
 
 
 if __name__ == "__main__":
     import sys
-    build([Path(p) for p in sys.argv[2:]],Path(sys.argv[1]))
+    args=sys.argv[1:]
+    camera=args[0]=="--camera"
+    if camera:
+        args=args[1:]
+    build([Path(p) for p in args[1:]],Path(args[0]),camera=camera)

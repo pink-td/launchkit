@@ -28,16 +28,51 @@ input{min-width:100px;flex:1;accent-color:#ccf4db}textarea{width:100%;margin:14p
 <footer><small id="round"></small><button id="export">下载匿名反馈</button></footer>
 <script>
 const pairs=__PAIRS__, $=id=>document.getElementById(id), videos=[...document.querySelectorAll("video")];
+const camera=__CAMERA__, scores=["布局","文字","交互","连续性","节奏","适配度","观看舒适度"];
+const ratings=[];
+if(camera){
+  document.title="LaunchKit · 镜头盲评"
+  document.querySelector("header small").textContent="LAUNCHKIT　/　同素材镜头盲评"
+  document.querySelector("h1").textContent="哪一版更容易看清操作结果？"
+  document.querySelector("h1 + small").textContent="同一段实拍，按原速播放。按 A 或 B 在同一时间切换。1 分最低，5 分最高。反馈仅下载到本机。"
+  $("notes").placeholder="你记住了什么变化？哪里晃、累或来不及看？请标明 A 或 B。"
+  $("mode").hidden=true
+  const table=document.createElement("div")
+  table.style.cssText="display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:10px;margin:12px 0"
+  $("notes").before(table)
+  for(const name of scores){
+    const box=document.createElement("div")
+    box.textContent=name
+    table.append(box)
+    for(const version of ["A","B"]){
+      const label=document.createElement("label"), sel=document.createElement("select")
+      sel.style.cssText="padding:4px;margin:3px 5px"
+      sel.setAttribute("aria-label",version+" "+name)
+      for(const v of ["未评",1,2,3,4,5])sel.add(new Option(String(v),String(v)))
+      label.style.display="block";label.append(version,sel);box.append(label)
+      ratings.push([version,name,sel])
+    }
+  }
+  document.addEventListener("keydown",e=>{
+    if(e.target.matches("input,textarea,select")||e.metaKey||e.ctrlKey||e.altKey)return
+    if(["a","b"].includes(e.key.toLowerCase()))switchTo(e.key.toLowerCase()==="b"?1:0)
+  })
+}
 const answers={}, order=pairs.map(pair=>crypto.getRandomValues(new Uint8Array(1))[0]%2?[...pair].reverse():pair);
 let group=0,index=0,visual=false,token=0;
 function current(){return videos[index]}
 function key(){return group+"-"+(visual?"picture":"sound")}
 function storeAnswer(){
-  answers[key()]={versions:order[group],preference:$("choice").value,notes:$("notes").value};
+  const answer=answers[key()]={versions:order[group],preference:$("choice").value,notes:$("notes").value};
+  if(camera){
+    answer.scores={A:{},B:{}}
+    for(const [v,name,sel] of ratings)answer.scores[v][name]=Number(sel.value)||null
+  }
 }
 function restore(){
   const answer=answers[key()];
   $("choice").value=answer?.preference||"未评";$("notes").value=answer?.notes||"";
+  for(const [v,name,sel] of ratings)sel.value=answer?.scores?.[v]?.[name]||"未评"
   $("round").textContent="第 "+(group+1)+" 组 · "+(visual?"声画合看":"独立听音");
 }
 function display(){
@@ -62,7 +97,7 @@ function switchTo(i){
 }
 function choose(g){
   if(videos[0].getAttribute("src"))storeAnswer();
-  group=g;index=0;visual=false;token++;$("status").textContent="";
+  group=g;index=0;visual=camera;token++;$("status").textContent="";
   videos.forEach((v,i)=>{v.pause();v.src=order[g][i]+".mp4";v.load()});
   [...$("groups").children].forEach((b,i)=>b.ariaPressed=String(g===i));
   restore();display();
@@ -78,7 +113,7 @@ $("export").onclick=()=>{
   storeAnswer();
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([JSON.stringify(answers,null,2)],{type:"application/json"}));
-  a.download="listening-feedback.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+  a.download=camera?"camera-feedback.json":"listening-feedback.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
 };
 choose(0);
 </script>
