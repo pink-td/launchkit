@@ -104,21 +104,25 @@ def paired(root, out):
 
 
 def measurement(folder):
-    db = sqlite3.connect((folder / "ledger.db").as_uri() + "?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    from costs import report
-
-    return dict(
-        run=folder.name,
-        requests=report(db),
-        total=db.execute("select sum(total) from requests").fetchone()[0],
-        status=[
-            dict(x)
-            for x in db.execute(
-                "select dst,state,count(*) n from jobs group by dst,state"
-            )
-        ],
-    )
+    from contextlib import ExitStack, closing
+    from costs import report, reconcile
+    with ExitStack() as stack:
+        def reader(name):
+            path=(folder/name).resolve()
+            conn=stack.enter_context(closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)))
+            conn.row_factory=sqlite3.Row
+            conn.execute("begin")
+            return conn
+        db=reader("ledger.db")
+        events=reader("events.db") if (folder/"events.db").is_file() else None
+        return dict(
+            run=folder.name,
+            requests=report(db),
+            accounting=reconcile(db,events),
+            total=db.execute("select sum(total) from requests").fetchone()[0],
+            status=[dict(x) for x in db.execute(
+                "select dst,state,count(*) n from jobs group by dst,state")],
+        )
 
 
 if __name__ == "__main__":

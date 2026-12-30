@@ -218,8 +218,10 @@ class Crew(Team):
                     raise RuntimeError("no lease " + key)
             prev = l.head(key)
             token = costs.task_scope.set(key)
-            self.notify(who + " · " + key)
+            phase = "revision" if fresh else "recovery" if job["attempt"] else "initial"
+            scope = costs.job_scope.set((task,job["attempt"]+1,phase))
             try:
+                self.notify(who + " · " + key)
                 result = await fn(goal)
                 if getattr(self, "billing_blocked", False):
                     raise RuntimeError("DeepSeek HTTP 402")
@@ -271,6 +273,7 @@ class Crew(Team):
                     l.event("fault", who, src, dict(key=key, error=str(e)[:400]))
                 raise
             finally:
+                costs.job_scope.reset(scope)
                 costs.task_scope.reset(token)
 
         self.claims[key] = asyncio.create_task(perform())

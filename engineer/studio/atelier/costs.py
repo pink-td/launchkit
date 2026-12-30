@@ -3,6 +3,7 @@
 import asyncio, contextvars, hashlib, json, os, time, uuid
 import httpx
 
+job_scope = contextvars.ContextVar("production_job", default=(None,None,None))
 task_scope = contextvars.ContextVar("production_task", default="unscoped")
 
 
@@ -16,6 +17,9 @@ def initialise(db, baseline=None):
       id TEXT PRIMARY KEY, task TEXT, role TEXT, model TEXT, ts REAL, signature TEXT,
       status TEXT, estimate INTEGER, response TEXT UNIQUE, prompt INTEGER, completion INTEGER,
       cached INTEGER, total INTEGER, finish TEXT, elapsed REAL);
+    CREATE TABLE IF NOT EXISTS request_attempts(
+      request_id TEXT PRIMARY KEY, invocation TEXT, attempt INTEGER, retry_reason TEXT,
+      job INTEGER, job_attempt INTEGER, phase TEXT, images INTEGER, duplicate_of TEXT);
     CREATE TABLE IF NOT EXISTS spending_pause(reason TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS cost_policy(id INTEGER PRIMARY KEY, max_calls INTEGER, max_tokens INTEGER);
     """)
@@ -29,15 +33,20 @@ def initialise(db, baseline=None):
         )
 
 
-def reserve(db, role, model, payload):
+def reserve(db, role, model, payload, *, invocation=None, attempt=0, retry_reason=None):
+    if type(payload.get("max_tokens")) is not int or payload["max_tokens"] <= 0:
+        raise Halt("无效的请求上限")
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode()
     key = hashlib.sha256(raw).hexdigest()
     # Upper allowance for plain text. Encoded images cost extra capacity until reconciled.
     estimate = len(raw) + payload["max_tokens"] + 128
+    images = 0
     for m in payload.get("messages", []):
         if isinstance(m.get("content"), list):
             for part in m["content"]:
                 url = part.get("image_url", {}).get("url", "")
+                if url:
+                    images += 1
                 if url.startswith("data:image/"):
                     # Contact sheets are not tokenized as literal base64 by the vision endpoint.
                     estimate += 8192 - len(url.encode())
@@ -63,39 +72,47 @@ def reserve(db, role, model, payload):
             "insert into requests(id,task,role,model,ts,signature,status,estimate) values(?,?,?,?,?,?,'pending',?)",
             (rid, task_scope.get(), role, model, time.time(), key, estimate),
         )
+        job, job_attempt, phase = job_scope.get()
+        db.execute("insert into request_attempts values(?,?,?,?,?,?,?,?,null)",
+                   (rid,invocation or rid,attempt+1,retry_reason,job,job_attempt,phase,images))
     return rid
 
 
 def settle(db, rid, status, data=None):
     data = data or {}
     usage = data.get("usage") or {}
+    if not isinstance(usage,dict):
+        usage = {}
     finish = (data.get("choices") or [{}])[0].get("finish_reason")
     response = data.get("id")
     with db:
+        db.execute("begin immediate")
+        if not db.execute("select 1 from requests where id=? and status='pending'",(rid,)).fetchone():
+            return False
         if status == "billing":
             db.execute("insert or ignore into spending_pause values('billing')")
-        if (
-            response
-            and db.execute(
-                "select 1 from requests where response=?", (response,)
-            ).fetchone()
-        ):
-            status = "duplicate"
-            response = None
-        total = (
-            0
-            if status in ("duplicate", "billing", "rate_limit", "rejected")
-            else usage.get("total_tokens")
-        )
+        prior = response and db.execute(
+            "select id from requests where response=?", (response,)).fetchone()
+        if prior:
+            db.execute("update request_attempts set duplicate_of=? where request_id=?",(prior[0],rid))
+            status,response,usage = "duplicate",None,{}
+        def tokens(name):
+            n = usage.get(name)
+            return n if type(n) is int and n>=0 else None
+        total = (0 if status in ("duplicate","billing","rate_limit","rejected")
+                 else tokens("total_tokens"))
+        if total is not None and status=="received" and total < sum(
+                tokens(k) or 0 for k in ("prompt_tokens","completion_tokens")):
+            total = None
         count = db.execute(
             """update requests set status=?,response=?,prompt=?,completion=?,cached=?,total=?,
          finish=?,elapsed=?-ts where id=? and status='pending'""",
             (
                 status,
                 response,
-                usage.get("prompt_tokens"),
-                usage.get("completion_tokens"),
-                usage.get("prompt_cache_hit_tokens"),
+                tokens("prompt_tokens"),
+                tokens("completion_tokens"),
+                tokens("prompt_cache_hit_tokens"),
                 total,
                 finish,
                 time.time(),
@@ -108,10 +125,42 @@ def settle(db, rid, status, data=None):
 def report(db):
     return [
         dict(r)
-        for r in db.execute("""select role,task,status,count(*) calls,sum(prompt) input_tokens,
-        sum(completion) output_tokens,sum(cached) cache_hits,sum(total) tokens,sum(total is null) unknown,
+        for r in db.execute("""select role,task,status,count(*) calls,sum(case when status!='duplicate' then prompt end) input_tokens,
+        sum(case when status!='duplicate' then completion end) output_tokens,
+        sum(case when status!='duplicate' then cached end) cache_hits,sum(total) tokens,sum(total is null) unknown,
         round(sum(elapsed),2) seconds from requests group by role,task,status order by role,task,status""")
     ]
+
+
+def reconcile(db, events=None):
+    """Compare an individual project's ledger with its separate usage events."""
+    metadata = db.execute("select 1 from sqlite_master where name='request_attempts'").fetchone()
+    detail = {}
+    if metadata:
+        cur = db.execute("select * from request_attempts")
+        detail = {r[0]:dict(zip([d[0] for d in cur.description],r)) for r in cur}
+    usage = {}
+    if events is not None:
+        for role,body in events.execute("select sender,body from events where kind='usage' and target='meter'"):
+            record = json.loads(body)
+            if isinstance(record,list) and len(record)==4 and isinstance(record[2],str):
+                usage.setdefault(record[2],[]).append((role,record[1],record[3]))
+    entries = []
+    cur = db.execute("select id,role,task,status,response,total,finish,estimate from requests order by ts,id")
+    for rid,role,task,status,response,total,finish,estimate in cur:
+        meta = detail.get(rid,{})
+        check = None
+        if status=="received" and events is not None:
+            found=usage.pop(response,[])
+            check = ("matched" if found==[(role,total,finish)] else
+                     "missing" if not found else "mismatch")
+        entries.append(dict(id=rid,task=task,role=role,status=status,response=response,
+                            event=check,tokens=total,reserved=estimate if total is None else None,
+                            **{key:meta.get(key) for key in ("invocation","attempt","retry_reason",
+                                                            "job","job_attempt","phase","images","duplicate_of")}))
+    return dict(requests=entries,unlinkedEvents=sorted(usage) if events is not None else None,
+                unknown=sum(x["tokens"] is None for x in entries),
+                unresolved=sum(x["event"] in ("missing","mismatch") for x in entries)+len(usage))
 
 
 async def invoke(team, who, messages, tools, cap, config):
@@ -119,6 +168,7 @@ async def invoke(team, who, messages, tools, cap, config):
     if os.getenv("LK_OFFLINE") == "1":
         raise Halt("离线模式，未发送模型请求")
     db = team.ledger.db
+    invocation, retry_reason = uuid.uuid4().hex, None
     for attempt in range(3):
         if team.billing_blocked:
             raise Halt("DeepSeek HTTP 402")
@@ -132,7 +182,7 @@ async def invoke(team, who, messages, tools, cap, config):
             temperature=0.36,
             **({"tools": tools} if tools else {}),
         )
-        rid = reserve(db, who, model, body)
+        rid = reserve(db, who, model, body, invocation=invocation, attempt=attempt, retry_reason=retry_reason)
         try:
             r = await team.client.post(
                 endpoint, headers={"Authorization": "Bearer " + key}, json=body
@@ -146,6 +196,7 @@ async def invoke(team, who, messages, tools, cap, config):
                 settle(db, rid, "rate_limit")
                 if attempt == 2:
                     raise Halt("DeepSeek HTTP 429")
+                retry_reason = "rate_limit"
                 await asyncio.sleep(2**attempt)
                 continue
             if r.status_code >= 400:
@@ -176,6 +227,7 @@ async def invoke(team, who, messages, tools, cap, config):
             if choice.get("finish_reason") == "length":
                 if attempt:
                     raise Halt("模型答复再次截断 " + who)
+                retry_reason = "length"
                 messages = [
                     dict(
                         messages[0],

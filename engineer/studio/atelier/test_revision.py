@@ -65,6 +65,9 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(costs.Halt, "429"):
                 await self.call()
         self.assertEqual(sleeper.await_count, 2)
+        attempts=sorted(costs.reconcile(self.db)["requests"],key=lambda r:r["attempt"])
+        self.assertEqual([a["retry_reason"] for a in attempts],[None,"rate_limit","rate_limit"])
+        self.assertEqual(len({a["invocation"] for a in attempts}),1)
         self.assertEqual(
             [a.kwargs["json"]["model"] for a in self.t.client.post.await_args_list],
             ["fixture"] * 3,
@@ -96,6 +99,7 @@ class Checks(unittest.IsolatedAsyncioTestCase):
             (2, 121),
         )
         self.assertEqual(self.t.client.post.await_count, 2)
+        self.assertEqual(self.db.execute("select retry_reason from request_attempts where attempt=2").fetchone()[0],"length")
         self.assertTrue(
             all(
                 x.kwargs["json"]["model"] == "fixture"
