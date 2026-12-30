@@ -452,6 +452,14 @@ def register_story(t):
         )
 
     async def market(goal):
+        report = t.snapshot("understanding")
+        if autonomous:
+            import positioning
+            return await t.decide(
+                "marketing", positioning.assignment(report,t.brief) + goal,
+                "fit response rejected options recommendation",
+                valid=lambda d: positioning.validate(d,report,t.brief))
+
         return await t.decide(
             "marketing",
             "contested 只作待核实问题，source_only 仅为源码推断。输出 options 数组，给出不同传播切入点和可拍结果、受众价值、反对意见，以及选择 recommendation。不要预设功能数目。"
