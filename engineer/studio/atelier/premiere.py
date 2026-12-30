@@ -284,7 +284,7 @@ async def review_cut(t):
     async def verify_copy(goal):
         return await evidence_titles(t, plan_for(t))
 
-    t.ledger.put("copyPolicy", sha(HERE / "screening.py"))
+    t.ledger.put("copyPolicy", digest([sha(HERE / "screening.py"), t.ledger.head("concert")]))
     t.register("sourceCopy", "marketing", ["take", "cut", "copyPolicy"], verify_copy)
     t.register(
         "critique",
@@ -292,7 +292,7 @@ async def review_cut(t):
         ["assembly", "inspection", "visualRead"],
         lambda goal: critique(t, goal),
     )
-    t.ledger.put("approvalPolicy", digest(["creative-heads-v1", sha(HERE / "timeline_lock.py")]))
+    t.ledger.put("approvalPolicy", digest(["creative-heads-v2-edit-verdict", sha(HERE / "timeline_lock.py")]))
     t.register(
         "candidate",
         "director",
