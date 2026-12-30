@@ -217,7 +217,7 @@ def bundle(root, take, plan, logs, shots, movie):
                         continue
                     # A multi-action scene has no per-result allocation.
                     minimum = 9
-                    if len(scene["events"]) == 1:
+                    if clip["id"] == scene["events"][-1]["id"]:
                         minimum = max(minimum,scene.get("attention",{}).get("readFrames",0))
                     frames = visible_frames(movie,reader,clip,logs,change,minimum)
                     detail["mutations"].append(dict(change,visible=frames,requiredFrames=minimum,

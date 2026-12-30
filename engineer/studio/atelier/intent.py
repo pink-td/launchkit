@@ -97,7 +97,7 @@ def steady_rows(data, ctx):
             raise ValueError("steady needs event and reason")
         event, reason = item
         if type(event) != int or event not in allowed or event in result:
-            raise ValueError("unknown or repeated steady event")
+            raise ValueError(f"unknown or repeated steady event {event!r}, choose once from {sorted(allowed)}")
         result[event] = fields({"why":reason}, "why")["why"]
     return result
 

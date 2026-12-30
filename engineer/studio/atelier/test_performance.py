@@ -31,6 +31,41 @@ def cut():
 
 
 class Clock(TestCase):
+    def test_last_action_requires_explicit_retiming(self):
+        raw=cut()
+        s=raw["scenes"][0]
+        s["attention"]=dict(readFrames=34)
+        first=s["events"][0]
+        first["stop"]=75
+        s["events"].append(dict(id=19,op="click",time=4,begin=75,stop=150))
+        raw["clips"][:1]=[[0,75,0,1.5],[75,150,1.5,3]]
+        bounds=constraints(raw)
+        lo=bounds[0][2]
+        self.assertGreater(lo,150)
+        with self.assertRaisesRegex(ValueError,"explicit choice"):
+            feasible_vote(dict(adopt=[]),bounds,{})
+        with self.assertRaisesRegex(ValueError,"evidence limits"):
+            conform(raw,dict(timing=dict(before=[150]*4,frames=[lo-1,150,150,150])))
+        choices=options(bounds,{"music":dict(edits=[[0,lo,"let result land"]])},[
+            dict(sender="motion",receiver="builder",response=dict(decision="reject",edits=[[0,lo+1,"no"]]))])
+        self.assertEqual(list(choices),["music.0"])
+        timing=feasible_vote(dict(adopt=["music.0"]),bounds,choices)
+        after=conform(raw,dict(timing=timing))
+        result=after["scenes"][0]["events"][-1]
+        self.assertGreaterEqual(result["stop"]-30*result["time"],34-0.001)
+        self.assertEqual(raw["scenes"][0]["end"],150)
+        s["attention"]["readFrames"]=80
+        with self.assertRaisesRegex(ValueError,"new cut"):
+            constraints(raw)
+
+    def test_sparse_identifiers(self):
+        from studio_room import identifiers
+        from intent import steady_rows
+        ctx=dict(events=[dict(id=1),dict(id=8)],scenes=[[0],[1],[2]])
+        self.assertIn("[1, 8]",identifiers(ctx))
+        with self.assertRaisesRegex(ValueError,"choose once"):
+            steady_rows(dict(steady=[[2,"wrong field"]]),ctx)
+
     def test_counter_moves_exposure_and_audio(self):
         raw=cut()
         b=constraints(raw)

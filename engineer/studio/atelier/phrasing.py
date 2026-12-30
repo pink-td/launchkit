@@ -3,6 +3,20 @@ from copy import deepcopy
 import math
 
 
+def result_window(scene, frames):
+    """Upper bound only. A click is not proof that the result was visible."""
+    if not scene["events"]:
+        return frames
+    last=scene["events"][-1]
+    start=scene["start"]
+    original=scene["end"]-start
+    a,b=last["begin"],last["stop"]
+    lo=round(frames*(a-start)/original)
+    hi=round(frames*(b-start)/original)
+    phase=(30*last["time"]-a)/(b-a)
+    return hi-math.ceil(lo+(hi-lo)*phase-1e-8)
+
+
 def constraints(plan):
     by_start = {c[0]: c for c in plan["clips"]}
     allowed = []
@@ -20,8 +34,15 @@ def constraints(plan):
         reading = scene.get("attention", {}).get("readFrames", 0)
         if reading > original:
             raise ValueError("scene too short for approved reading time")
-        minimum = max(minimum, reading)
-        allowed.append([scene["id"], original, min(minimum,original), max(maximum,original)])
+        minimum = max(min(minimum,original), reading)
+        maximum = max(maximum,original)
+        if reading and scene["events"]:
+            # Check the final action, including scenes containing multiple gestures.
+            while minimum<=maximum and result_window(scene,minimum)<reading:
+                minimum+=1
+            if minimum>maximum:
+                raise ValueError(f"scene {scene['id']} needs a new cut for result reading")
+        allowed.append([scene["id"], original, minimum, maximum])
     return allowed
 
 
@@ -52,6 +73,8 @@ def options(bounds, offers, replies):
     for role,offer in offers.items():
         collect(role,offer,role)
     for reply in replies:
+        if reply["response"].get("decision")=="reject":
+            continue
         collect(reply["receiver"],reply["response"],"reply-"+reply["sender"])
     return choices
 
@@ -71,6 +94,9 @@ def decide(vote, bounds, choices):
             raise ValueError("only one duration per scene")
         spans[scene]=entry["frames"]
         used.add(scene)
+    for i,n,lo,hi in bounds:
+        if not lo<=spans[i]<=hi:
+            raise ValueError(f"scene {i} requires an explicit choice in {lo}..{hi} frames")
     if not 450<=sum(spans)<=3600:
         raise ValueError(f"{sum(spans)} frames: total must be 450 to 3600")
     return dict(frames=spans, before=[b[1] for b in bounds], alternatives=choices, approved=votes)

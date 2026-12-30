@@ -13,7 +13,7 @@ from phrasing import constraints, proposals, options, decide, conform
 EDIT_BRIEF = (
     " 你有剪辑决定建议权。timing 行为[场号,原时长帧,最短帧,最长帧]，30fps。"
     "按证据决定哪些镜头过长或缺阅读时间。edits 为数组，每项仅三个值[整数场号,建议的新总帧数,简短依据]。"
-    "每场最多一项，帧数必须在允许范围内。无必要可为空数组。不要把场号与事件编号混淆。"
+    "每场最多一项，帧数必须在允许范围内。原时长低于最短帧的场景必须给出延长建议，保证最后一次操作后的结果阅读。无必要可为空数组。不要把场号与事件编号混淆。"
 )
 
 roles = ("motion", "music", "builder")
@@ -90,6 +90,14 @@ def facts(t):
     return hints
 
 
+def identifiers(ctx):
+    events=[e["id"] for e in ctx["events"]]
+    scenes=[s[0] for s in ctx["scenes"]]
+    return (" steady、hits 只能从真实事件号 "+J(events)
+            +" 选择，每个编号至多一次。edits、soundSpace 只能用场号 "+J(scenes)
+            +"。编号不连续，不能按顺序重排。")
+
+
 def compact(data):
     return {k: data[k] for k in ("brand", "purpose", "objects", "scenes")} | {
         **({"direction": {k:v for k,v in data["direction"].items() if k!="inputs"}}
@@ -114,7 +122,10 @@ def validate(offer, role, ctx):
     if "direction" in ctx:
         intent.steady_rows(offer,ctx)
         intent.space_rows(offer,ctx)
-    proposals(offer,ctx.get("timing",[]))
+    edits=proposals(offer,ctx.get("timing",[]))
+    for i,n,lo,hi in ctx.get("timing",[]):
+        if n<lo and not any(row[0]==i for row in edits):
+            raise ValueError(f"missing result reading edit for scene {i}: {lo}..{hi}")
     if not isinstance(offer.get("idea"), str) or not offer["idea"].strip():
         raise ValueError("missing idea")
     ask = offer.get("to")
@@ -157,6 +168,8 @@ def validate(offer, role, ctx):
             for n in offer["hits"]
         ):
             raise ValueError("unrecorded action")
+        if len(set(offer["hits"]))!=len(offer["hits"]):
+            raise ValueError("duplicate hit")
     elif role == "builder":
         if not isinstance(offer.get("limits"), list):
             raise ValueError("limits")
@@ -213,6 +226,7 @@ def feasible_vote(vote,bounds,choices):
     selected=vote.get("adopt")
     if not isinstance(selected,list):
         raise ValueError("adopt must be a list")
+    mandatory={i for i,n,lo,hi in bounds if not lo<=n<=hi}
     totals={sum(b[1] for b in bounds):()}
     seen=set()
     for priority,key in enumerate(selected):
@@ -221,7 +235,10 @@ def feasible_vote(vote,bounds,choices):
         if i in seen:raise ValueError("one choice per scene")
         seen.add(i)
         delta=choices[key]["frames"]-bounds[i][1]
-        for frames,ids in list(totals.items()):
+        previous=totals.copy()
+        if i in mandatory:
+            totals.clear()
+        for frames,ids in previous.items():
             revised=frames+delta
             keep=ids+(priority,)
             other=totals.get(revised)
@@ -236,7 +253,7 @@ def feasible_vote(vote,bounds,choices):
 
 
 def register(t):
-    t.ledger.put("roomPolicy", dict(api=5, engine=sha(Path(__file__).with_name("phrasing.py"))))
+    t.ledger.put("roomPolicy", dict(api=6, engine=sha(Path(__file__).with_name("phrasing.py"))))
 
     async def survey(goal):
         from types import SimpleNamespace
@@ -283,8 +300,16 @@ def register(t):
                 )
             if "direction" in ctx:
                 schema["steady"] = []
+            repair = [row[0] for row in ctx["timing"] if row[1]<row[2]]
+            review = ""
+            if repair:
+                review = ("场号 "+J(repair)+" 最后一次操作后原片阅读余量不足。须重新提议该场时长。"
+                          "满足帧数只代表可能读完，结果的实际可见时间需回查。")
+                if who=="motion":
+                    review += ("请评估拆层呈现操作和结果的可行性，需要时向 builder 询问具体对象，"
+                               "可基于证据选择整幅稳镜。")
             spec = (
-                RULES[who]
+                review + RULES[who]
                 + (intent.STEADY + intent.SOUND_SPACE if "direction" in ctx else "")
                 + (" 没有实拍事件。hits 只能为空数组，场号不能用作事件号；仅按图形节奏编曲。" if not ctx["events"] else "")
                 + " 严格按此顶层 JSON schema 输出，不得增加嵌套，字段名区分大小写。示意值自定，shots 若存在必须展开为"
@@ -297,7 +322,7 @@ def register(t):
                 who,
                 spec
                 + " 给出 idea 字符串、to 单一英文角色名（只能选 motion、builder、music、director、none 中一个，不得是自己）、question 字符串。事件依次为编号、类型、白色比例、分离区域数、时刻秒、实际控件和结果。只允许引用已确认控件，不能猜测点击身份。"
-                + " 事件最后一个字段为所属场号。" + EDIT_BRIEF + J(compact(ctx)),
+                + " 事件最后一个字段为所属场号。" + EDIT_BRIEF + J(compact(ctx)) + identifiers(ctx),
                 lambda d: validate(d, who, ctx),
                 3900 if who == "motion" else 1850,
             )
@@ -341,7 +366,7 @@ def register(t):
                     + "。选择 decision 为 accept、counter 或 reject，给 reason 和具体 alternative。须以真实事件为依据。"
                     + (intent.STEADY + intent.SOUND_SPACE + J({k:o.get(k,[]) for k in ("steady","soundSpace")}) if "direction" in ctx else "")
                     + " 对方提议的时长调整 " + J(o.get("edits",[]))
-                    + " 如有改案请用 edits，若拒绝则勿复述原提案。" + EDIT_BRIEF + J(compact(ctx)),
+                    + " 如有改案请用 edits，若拒绝则勿复述原提案。" + EDIT_BRIEF + J(compact(ctx)) + identifiers(ctx),
                     check,
                     1150,
                 )
@@ -396,7 +421,7 @@ def register(t):
             t,
             "director",
             "严格按单层格式提交，每个角色的处理意见是一个简短字符串，全部不超过400字。请裁决每个提案，说明采用或拒绝的具体理由。返回 decisions 对象(分别用 motion,music,builder 为键写明处理意见)，reason 为全片主线，native 为必须保留原生色彩的场景编号数组，hits 是音乐建议中保留的硬同步事件编号数组。勿为口号牺牲可读性。"
-            + " 另返回 adopt 字符串数组，填入同意执行的时长候选键，每场至多一个键，未选场保留原时长。"
+            + " 另返回 adopt 字符串数组，填入同意执行的时长候选键，每场至多一个键，未选场保留原时长。原时长低于最短帧的场景必须选有效提案。"
             "最终帧数须在450至3600。按优先级排序，若冲突将只保留尽量多的高优先级改动，其他场次恢复你的原剪点。结合操作耗时、阅读难度与乐句，重复展示相似操作时优先压缩。"
             "说明反提案如何改变实际镜头或拒绝原因。native 仅供颜色承载产品信息的场景，白色背景本身不要求保留。"
             + request

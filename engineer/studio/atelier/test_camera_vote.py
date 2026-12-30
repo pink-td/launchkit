@@ -52,6 +52,17 @@ class CameraMeeting(IsolatedAsyncioTestCase):
             versions["concert"] = await jobs["concert"]("")
             result = await jobs["blocking"]("")
         meeting=versions["concert"]
+        from check_concert import replay
+        from copy import deepcopy
+        self.assertEqual(replay(versions)["frames"],610)
+        altered=deepcopy(versions)
+        altered["concert"]["timing"]["frames"][2]=155
+        with self.assertRaisesRegex(ValueError,"untraceable edit"):
+            replay(altered)
+        altered=deepcopy(versions)
+        altered["concert"]["brief"]["verifiedActions"][0]["time"]+=1
+        with self.assertRaisesRegex(ValueError,"stale action clock"):
+            replay(altered)
         self.assertEqual(meeting["timing"]["frames"],[150,150,160,150])
         self.assertEqual(meeting["brief"]["cameraDecisions"][key]["author"],"motion")
         self.assertEqual(result["tracks"]["1"]["camera"],"locked")
