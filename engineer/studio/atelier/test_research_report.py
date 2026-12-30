@@ -87,6 +87,16 @@ class Conflict(IsolatedAsyncioTestCase):
             entry=self.t.files[row["path"]]
             self.assertEqual(row["version"],[entry.CRC,entry.file_size])
             self.assertTrue(self.t.z.read(entry).decode()[row["offset"]:].startswith(row["quote"]))
+        from check_research import verify
+        from hub import digest
+        meta={"repo":"sample"}
+        audit=dict(source,repository=digest(["repository",meta,{}]))
+        self.assertEqual(len(verify(audit,meta,self.t.z)),5)
+        with self.assertRaisesRegex(ValueError,"wrong repository"):
+            verify(audit,{},self.t.z)
+        claim["evidence"][0]["line"]+=1
+        with self.assertRaisesRegex(ValueError,"invalid citation"):
+            verify(audit,meta,self.t.z)
         ws=self.gate.ws
         notes.cite(ws,"five",self.refs["README.md"],"against","unlimited entries")
         item=report["journeys"][0]
@@ -99,6 +109,38 @@ class Conflict(IsolatedAsyncioTestCase):
             self.gate(report)
         self.t.files["src/store.js"]=self.t.files["README.md"]
         with self.assertRaisesRegex(ValueError,"当前版"):
+            self.gate(report)
+
+    async def test_advice_keeps_original_reads(self):
+        from unittest.mock import AsyncMock
+        self.t.consult=AsyncMock(return_value="look at tests")
+        requests=["research","builder"]
+        async def ask(role,msg,*args,**kwargs):
+            if args and requests:
+                return dict(content=json.dumps(dict(askRole=requests.pop(0),question="capacity?")))
+            return await self.llm(role,msg,*args,**kwargs)
+        self.t.llm=ask
+        report=json.loads(await work(self.t,"research","capacity",turns=6,research=self.gate))
+        self.t.consult.assert_awaited_once()
+        item=report["journeys"][0]
+        for kind in item["evidence"][:3]:
+            kind[1]="src/store.js@0"
+        self.gate(report)
+        self.assertEqual(report["sourceIndex"]["claims"][0]["evidence"][0]["ref"],self.refs["src/store.js"])
+        item["evidence"][0][1]="src/store.js"
+        self.gate(report)
+        numbers={quote:num for num,quote in self.gate.excerpts()["src/store.js"]}
+        num=next(num for quote,num in numbers.items() if "store(items)" in quote)
+        item["evidence"][0]=["input",num]
+        self.gate(report)
+        item["evidence"][0]=["input",999999]
+        with self.assertRaisesRegex(ValueError,"摘录编号无效"):
+            self.gate(report)
+        item["evidence"][0]=["input","src/store.js","items"]
+        with self.assertRaisesRegex(ValueError,"引文重复"):
+            self.gate(report)
+        item["evidence"][0][1]="src/store.js@1"
+        with self.assertRaisesRegex(ValueError,"无法定位"):
             self.gate(report)
 
     async def test_budget_exhaustion(self):

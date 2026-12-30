@@ -4,11 +4,11 @@ import re
 
 import evidence_notes as notes
 from working_set import implementation
-from source_map import TEST
+from source_map import TEST, EXAMPLE, module_map
 
 PROMPT = """先按受众问题形成候选判断，核对 README、输入、处理、输出及边界。冲突时扩查测试或另一实现，可按包分批追踪。
 journeys 每项含非空字符串 question,claim,example,pending(待实测),comparison(文档与实现是否一致及理由)，布尔值 conflict，以及 evidence 数组。
-每条证据为 [用途,原文ref,原文连续短引文]。用途 input/process/result 必须各有实现依据，可共用片段。另可用 doc(说明),limit(限制),against(反证),check(扩查)。
+证据优先用两元素数组 [用途,摘录编号]，编号用摘录表首列整数。若摘录不足可用 [用途,文件路径,原文连续短引文]，引文逐字复制，在已读片段中唯一。用途 input/process/result 必须各有实现依据，可共用片段。另可用 doc(说明),limit(限制),against(反证),check(扩查)。
 有 README 时引用其相关内容或范围，出现冲突必须附 against 和独立文件 check。不能漏掉 cite 中的反证。
 输出 coverage(已查和未查),stopReason(继续阅读是否改变定位及原因),limits(含未知)。只交源码假设，不能声称已运行。"""
 
@@ -39,14 +39,117 @@ def locate(ws, ref, quote, cache):
 class Research:
     def prepare(self,ws):
         self.ws=ws
-        self.docs=sorted((p for p in ws.t.files if re.search(r"(?:^|/)readme(?:\.[\w-]+)*\.(?:md|txt)$",p,re.I)
+        self.lines={}
+        self.identities={}
+        self.docs=sorted((p for p in ws.t.files if re.search(r"(?:^|/)readme(?:\.[\w-]+)*\.(?:md|txt|markdown|mdx|rst)$",p,re.I)
                           and 0<ws.t.files[p].file_size<=12_000_000),key=lambda p:(p.count("/"),len(p),p))
         if self.docs:
             name=self.docs[0]
             notes.exchange(ws,"read",dict(name=name,start=0),ws.read(name))
 
+    def sources(self):
+        for ref,body in self.ws.refs.items():
+            header,raw=notes.split(body)
+            if not header or header["tool"] not in ("read","read_lines") or not notes.current(self.ws,header):
+                continue
+            try:
+                part=json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(part,dict) and part.get("text"):
+                yield ref,part
+
+    def excerpts(self):
+        # Numbers remain stable even as the visible window changes. Resolve through
+        # the original exchange so stale revisions and invented ids still fail.
+        groups={}
+        for ref,part in self.sources():
+            path=part["path"]
+            text=part["text"]
+            group=groups.setdefault(path,[])
+            for match in re.finditer(r"[^\r\n]+",text):
+                quote=match[0].strip()
+                if (not 10<=len(quote)<=180 or text.count(quote)!=1
+                        or re.match(r"""^(?:import\s|from\s|['"]use strict|\[!|[-*] \[|//|\*\s|#include)""",quote)
+                        or "require(" in quote):
+                    continue
+                key=(path,part["start"]+match.start(),quote)
+                if key not in self.identities:
+                    number=len(self.lines)+1
+                    self.identities[key]=number
+                    self.lines[number]=(ref,quote)
+                number=self.identities[key]
+                if number not in group:
+                    group.append(number)
+        # Round-robin across files, leaving space for a README or a contrary test.
+        for path,ids in groups.items():
+            if not implementation(path):
+                continue
+            # Retain neighbouring statements around a change or return value.
+            focus=[i for i,n in enumerate(ids) if re.search(
+                r"\b(?:return|throw|yield|emit|dispatch|appendChild|setAttribute|addEventListener)\b|\.[\w$]+\s*=(?!=)",self.lines[n][1])]
+            groups[path]=list(dict.fromkeys([ids[j] for i in focus for j in range(max(0,i-2),min(len(ids),i+2))]+ids))
+        selected={}
+        size=0
+        for depth in range(12):
+            for path,ids in groups.items():
+                if len(ids)<=depth:
+                    continue
+                n=ids[depth]
+                quote=self.lines[n][1]
+                if size+len(quote)+10>2400:
+                    continue
+                selected.setdefault(path,[]).append([n,quote])
+                size+=len(quote)+10
+        return selected
+
+    def guide(self,turn,turns):
+        index={}
+        core=False
+        for ref,part in self.sources():
+            core |= bool(implementation(part["path"]) and not TEST.search(part["path"]) and not EXAMPLE.search(part["path"]))
+            key=(part["path"],part["start"])
+            if key not in index or len(part["text"])>index[key][1]:
+                index[key]=[part["path"],len(part["text"]),ref]
+        hint="证据索引 [原路径(不要加行号或偏移),长度,expand用ref]，已读片段无需重复读取。"
+        if not core:
+            options=[p for p in module_map(self.ws.t)["menu"] if not EXAMPLE.search(p) and not TEST.search(p)]
+            hint+="尚缺产品实现，请先用 read 读实现，候选 "+json.dumps(options[:8],ensure_ascii=False)
+        elif turn>=turns-3 or (turn>=3 and len(index)>=4):
+            hint+="已有资料请现在交付可查证的一条核心路径，明确其余未证部分，避免耗尽轮次。"
+        return (hint+json.dumps(list(index.values())[:32],ensure_ascii=False)
+                +"\n摘录表，按文件列出[编号,原文]，写证据时优先引用编号 "
+                +json.dumps(self.excerpts(),ensure_ascii=False)+"\n")
+
+    def resolve(self,locator,quote):
+        if not isinstance(locator,str) or not isinstance(quote,str):
+            raise ValueError("定位符和引文须为字符串")
+        if locator in self.ws.refs:
+            return locator
+        matches={}
+        if not quote.strip() or len(quote)>240:
+            raise ValueError("引文应为 1–240 字")
+        for ref,part in self.sources():
+            text=part["text"]
+            if locator==f"{part['path']}@{part['start']}" and quote in text:
+                return ref
+            if locator!=part["path"]:
+                continue
+            pos=text.find(quote)
+            if pos<0:
+                continue
+            matches.setdefault(part["start"]+pos,ref)
+            if text.find(quote,pos+1)>=0 or len(matches)>1:
+                raise ValueError("引文重复，请延长到唯一 "+quote[:50])
+        if matches:
+            return next(iter(matches.values()))
+        raise ValueError("无法定位，复制证据索引的定位符及对应原文短引文 "+locator[:100])
+
     def __call__(self,data):
         ws=self.ws
+        for required in ("audience","promise","problems"):
+            if required not in data:
+                raise ValueError("missing "+required)
         journeys=data.get("journeys")
         if not isinstance(journeys,list) or not journeys:
             raise ValueError("需要基于源码的 journeys")
@@ -73,13 +176,21 @@ class Research:
             checks=set()
             paths=set()
             evidence=[]
-            for kind,ref,quote in item["evidence"]:
+            for entry in item["evidence"]:
+                if len(entry)==2:
+                    kind,number=entry
+                    if type(number) is not int or number not in self.lines:
+                        raise ValueError("摘录编号无效")
+                    ref,quote=self.lines[number]
+                else:
+                    kind,ref,quote=entry
+                    ref=self.resolve(ref,quote)
                 row=locate(ws,ref,quote,cache)
                 path=row["path"]
                 code=implementation(path)
                 if kind in ("input","process","result"):
                     if not code or TEST.search(path):
-                        raise ValueError("输入、处理、输出须引用实现")
+                        raise ValueError(kind+" 不可用 "+path+"，输入、处理、输出须引用实现")
                     steps.add(kind)
                     paths.add(path)
                 elif kind=="against":
@@ -93,6 +204,8 @@ class Research:
                 evidence.append(dict(kind=kind,**row))
             if len(steps)!=3:
                 raise ValueError("实现缺少 "+str(sorted({"input","process","result"}-steps)))
+            if not any(not EXAMPLE.search(p) for p in paths):
+                raise ValueError("示例未证明核心处理，请追至产品实现")
             if item.get('conflict') is not bool(against):
                 raise ValueError('conflict 必须与 against 对应')
             if against:

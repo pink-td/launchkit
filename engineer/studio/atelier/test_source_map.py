@@ -44,6 +44,19 @@ class SourceMap(IsolatedAsyncioTestCase):
         self.assertEqual(browse(self.t,"calls","finish")["total"],1)
         self.assertEqual(browse(self.t,"definitions",offset=16)["next"],32)
 
+    def test_absent_bundle_is_only_a_hint(self):
+        z=self.t.z
+        for i in range(80):
+            z.writestr(f"r/examples/sample{i}.js","use()")
+        z.writestr("r/package.json",'{"main":"./dist/module-name.umd.min.js"}')
+        z.writestr("r/src/deep/Module-Name.ts","export function use() {}")
+        self.t.files=readable(z.infolist())
+        m=module_map(self.t)
+        target="src/deep/Module-Name.ts"
+        self.assertIn(target,m["menu"][:8])
+        self.assertIn(target,m["candidates"])
+        self.assertNotIn(("package.json",target),m["entries"])
+
     def test_coverage(self):
         info=overview(self.t)
         self.assertEqual(info["omitted"],1)

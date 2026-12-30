@@ -54,6 +54,7 @@ def module_map(team):
     names=sorted(team.files)
     packages=[p for p in names if posixpath.basename(p) in MANIFESTS]
     entries,issues=[],[]
+    unresolved=set()
     remaining=MAX_BYTES
     for path in packages:
         obj=team.files[path]
@@ -74,12 +75,20 @@ def module_map(team):
                     if file in team.files and implementation(file):
                         entries.append((path,file))
                         break
+                else:
+                    # Missing generated bundles suggest candidates, never resolved entries.
+                    stem=re.sub(r"(?:\.(?:min|bundle|umd|esm|cjs|prod))*\.[cm]?[jt]sx?$","",posixpath.basename(target),flags=re.I)
+                    if stem.casefold() not in ("main","index","app","lib",""):
+                        unresolved.add(stem.casefold())
         except (ValueError,TypeError,AttributeError,RecursionError):
             issues.append(path)
     code=[p for p in names if implementation(p)]
     examples=[p for p in code if EXAMPLE.search(p)]
     tests=[p for p in code if TEST.search(p)]
-    candidates=[p for p in code if ENTRY.search(p)]
+    inferred=[p for p in code if posixpath.splitext(posixpath.basename(p))[0].casefold() in unresolved
+              and not EXAMPLE.search(p) and not TEST.search(p)]
+    candidates=list(dict.fromkeys(inferred+[p for p in code if ENTRY.search(p)]))
+    primary=[p for p in candidates+code if not TEST.search(p) and not EXAMPLE.search(p)]
     # Interleave package roots so a single package's many exports cannot fill the menu.
     by_package=defaultdict(list)
     for path,target in entries:
@@ -90,7 +99,7 @@ def module_map(team):
         ordered.extend(row.pop() for row in queue)
         queue=[row for row in queue if row]
     # Reserve space for executable examples and tests even in large workspaces.
-    order=list(dict.fromkeys(ordered[:40]+examples[:6]+tests[:6]+candidates[:12]+ordered+candidates+examples+tests+code))
+    order=list(dict.fromkeys(ordered[:32]+primary[:16]+examples[:6]+tests[:6]+candidates[:4]+ordered+primary+examples+tests+code))
     interfaces=defaultdict(list)
     declarations,calls=defaultdict(list),defaultdict(list)
     omitted,large=[],[]
