@@ -5,6 +5,7 @@ import json, re, asyncio, hashlib
 from team import roles, tool, clean, J
 from costs import Halt
 import evidence_notes as notes
+from source_map import module_map, browse
 
 
 def readable(files):
@@ -13,7 +14,7 @@ def readable(files):
         for e in files
         if not e.is_dir()
         and re.search(
-            r"\.(md|tsx?|jsx?|mjs|cjs|vue|svelte|py|php|css|scss|html?|json|go|rs|kt|dart|ya?ml|txt|java|xml|less|sql|rb|swift|cs|c|cpp|h|scala|sh|toml|gradle|proto)$",
+            r"\.(mod|md|tsx?|jsx?|mjs|cjs|vue|svelte|py|php|css|scss|html?|json|go|rs|kt|dart|ya?ml|txt|java|xml|less|sql|rb|swift|cs|c|cpp|h|scala|sh|toml|gradle|proto)$",
             e.filename,
             re.I,
         )
@@ -27,18 +28,16 @@ def overview(t):
     folders = Counter(p.split("/")[0] for p in t.files if "/" in p)
     names = sorted(t.files, key=lambda x: (x.count("/"), len(x)))
     primary = [p for p in names if "/" not in p][:28]
-    entries = [
-        p
-        for p in names
-        if re.search(r"/(?:main|app|index|package|routes?|demo|readme)\.", p, re.I)
-    ][:32]
+    m = module_map(t)
+    entries = list(dict.fromkeys([p for _,p in m["entries"]] + m["candidates"]))[:32]
     return dict(
         indexed=len(names),
         omitted=len(t.z.infolist()) - len(names),
         root=primary,
         directories=folders.most_common(36),
         entry_candidates=entries,
-        limitations="仅已索引文本。超大文件需分段，目录可分页。",
+        sections={k:len(v) for k,v in m.items() if k!="menu"},
+        limitations="仅可读文本。静态索引限实现文件，每个 1MB，总共 24MB，最多约 6 万处。large、partial、unparsed 可分页，全文查找限 6MB，分段读限 12MB。",
     )
 
 
@@ -47,6 +46,9 @@ def wrap(op, text, **args):
 
 
 TOOLS = [
+    wrap("source_map","kind 选 packages/entries/examples/tests/candidates/interfaces/definitions/calls/large/partial/unparsed。q 可空，符号精确匹配，路径子串，offset 从 0 起。",
+         kind="string",q="string",offset="integer"),
+    wrap("read_lines","按 1 起始行号读原文，next 为 read 的字符偏移。",name="string",line="integer"),
     wrap(
         "find",
         "文件路径子串，| 分隔多个关键词。offset 从 0 起分页。",
@@ -159,6 +161,30 @@ class Workspace:
     def revision(self, name):
         entry = self.t.files.get(name)
         return (name, entry.CRC, entry.file_size) if entry else (name, None, None)
+
+    def lines(self, name, line):
+        self.last = None
+        entry = self.t.files.get(name)
+        if not entry or type(line) is not int or line < 1:
+            raise ValueError("路径或行号无效")
+        if entry.file_size > 12_000_000:
+            return "文件超过单文件解码上限，标记未覆盖"
+        text = self.t.z.read(entry).decode("utf8","replace")
+        start = 0
+        if line > 1:
+            for n,match in enumerate(re.finditer(r"\r\n?|\n",text),2):
+                if n == line:
+                    start = match.end()
+                    break
+            else:
+                raise ValueError("行号超出文件")
+        if start >= len(text):
+            raise ValueError("行号超出文件")
+        end = min(start+3500,len(text))
+        revision = self.revision(name)
+        self.last = (revision,start,end)
+        return J(dict(path=name,line=line,version=revision[1:],start=start,
+                      next=end if end<len(text) else None,text=clean(text[start:end])))
 
     def read(self, name, start=0):
         self.last = None
@@ -283,8 +309,7 @@ def implementation(path):
 
 async def inspect_entries(t, ws, task):
     # Select evidence separately. A premature final report must not consume all tool turns.
-    choices=sorted((p for p in t.files if implementation(p)),
-                   key=lambda p:(p.count("/"),len(p),p))
+    choices=module_map(t)["menu"]
     if not choices:
         return []
     shortlist=choices[:64]
@@ -351,7 +376,7 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
             + "。用 cite 绑定关键结论和相反证据，contested 或 recheck 不可声称已证实，current=false 为旧资料。可查证或委派核实。目标达成立即交付，不必耗尽轮次。"
         )
         if who == "research":
-            system += " 以用户改变为主线。search_code 返回路径、行、建议偏移与片段。先查证，保留反例和未查范围。"
+            system += " 以用户改变为主线。用 source_map 找入口和同名调用，read_lines 按行核对。静态候选不能证明执行。search_code 返回路径、行、建议偏移与片段。先查证，保留反例和未查范围。"
         require_source = who=="research" and not chain and turns>1
         observed_source = False
         if require_source:
@@ -423,6 +448,10 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
                     args = json.loads(spec["arguments"])
                     if op == "read":
                         out = ws.read(**args)
+                    elif op == "source_map":
+                        out = J(browse(t,**args))
+                    elif op == "read_lines":
+                        out = ws.lines(**args)
                     elif op == "find":
                         off = max(0, int(args.get("offset", 0)))
                         words = args["q"].lower().split("|")
@@ -464,7 +493,7 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False):
                     op,
                     json.loads(clean(J(args))) if isinstance(args, dict) else {},
                 )
-                if op in ("search_code", "read") and isinstance(out, str):
+                if op in ("search_code", "read", "read_lines") and isinstance(out, str):
                     try:
                         data = json.loads(out)
                         paths = (

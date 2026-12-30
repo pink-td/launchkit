@@ -10,7 +10,7 @@ def initialise(ws):
 
 
 def version(ws, op, args):
-    if op == "read" and isinstance(args.get("name"), str):
+    if op in ("read","read_lines") and isinstance(args.get("name"), str):
         return {"file":list(ws.revision(args["name"]))}
     if op == "browser" and getattr(ws.t,"ledger",None):
         return {"take":ws.t.ledger.head("take")}
@@ -45,11 +45,11 @@ def cite(ws, claim, ref, side, quote):
     if not all(isinstance(v,str) and v.strip() and len(v)<=240 for v in (claim,quote,ref)):
         raise ValueError("引用和主张各 1–240 字")
     header,body = split(ws.fetch(ref))
-    if not header or header["tool"] not in ("read","browser"):
-        raise ValueError("只可引用原始 read 或 browser 结果")
+    if not header or header["tool"] not in ("read","read_lines","browser"):
+        raise ValueError("只可引用原始 read、read_lines 或 browser 结果")
     if not current(ws,header):
         raise ValueError("stale source; inspect the new version")
-    if header["tool"]=="read":
+    if header["tool"] in ("read","read_lines"):
         file = json.loads(body)
         if file.get("path") != header["request"].get("name") or not file.get("text"):
             raise ValueError("missing original source")
@@ -75,7 +75,7 @@ def decisions(ws):
         if not header:
             raise ValueError("citation source unavailable")
         data = claims.setdefault(claim,dict(evidence=[],outdated=[]))
-        source = (claim, header["tool"], header["request"].get("name") if header["tool"]=="read" else None)
+        source = (claim, header["tool"], header["request"].get("name") if header["tool"] in ("read","read_lines") else None)
         if current(ws,header):
             fresh.add(source)
             data["evidence"].append(dict(ref=ref,side=side,quote=quote,position=pos,

@@ -29,7 +29,7 @@ class Crew(Team):
         self.brief = brief[:1500]
         self.ledger.put("repository", load(self.src.parent / "info.json"))
         self.ledger.put("request", self.brief)
-        self.ledger.put("contextPolicy", dict(version=2))
+        self.ledger.put("contextPolicy", dict(version=3))
         self.scene_db = self.ledger.db
         with self.scene_db as db:
             db.execute("update jobs set until=0 where state='running'")
