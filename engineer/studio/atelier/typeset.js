@@ -75,6 +75,17 @@ function lockedView(s,index,paths){
  return [clamp((left+right-width)/2,0,1536-width),
          clamp((top+bottom-height)/2,0,864-height),width,height];
 }
+// Both projections sample the current native frame. Only the wide view owns input.
+function landingPair(s,u,t,pose,copy,e){
+ const bg=stageColor(pose),fg=luminance(bg)>.45?'#121522':'#fff';
+ const sign=plan.typeMap?.[s.id]?.position==="bottom"?1:-1;
+ const top=(H-648)/2+(copy?-sign*72:0);
+ const x=clamp(e.x2-180,0,1536-360),y=clamp(e.y2-180,0,864-360);
+ fill(bg);
+ panel(s,t,[0,0,1536,864],[48,top,1152,648],0,true);
+ panel(s,t,[x,y,360,360],[1224,top,648,648],0,false);
+ liveLabel(s,u,t,copy,pose,fg,sign,0);
+}
 function lockedRun(s,u,t,pose,copy,index){
  const box=lockedView(s,index,plan.paths);
  const end=s.end===plan.frames&&!s.attention?.readFrames;
@@ -118,6 +129,10 @@ function composeLive(s,u,t,beat,D,draw) {
  if(a.slice(0,7).some(n=>n!==undefined&&!Number.isFinite(n))||a[2]<=0||a[3]<=0)throw Error("invalid shot geometry");
  const pose=plan.treatments?.[s.id];
  const index=locate(s,t);
+ if(s.attention?.landingDetail){
+   if(!pose)throw Error("missing drag treatment");
+   return landingPair(s,u,t,pose,copy,s.events[index]);
+ }
  if(pose&&showSurface(s,u,t,beat,pose,a,copy))return;
  if(plan.paths?.[s.events[index]?.id]?.camera==="locked"){
    if(!pose)throw Error("missing locked scene treatment");

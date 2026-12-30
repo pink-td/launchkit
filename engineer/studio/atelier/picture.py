@@ -146,6 +146,8 @@ def plan_for(t):
     p["actorTracks"] = tracks(
         p, t.snapshot("plates") or {}, t.snapshot("artDirection") or {}, take=take
     )
+    from intent import check_landings
+    check_landings(p)
     if p["actorTracks"]:
         p["layerFolder"] = take["folder"]
     concert = t.snapshot("concert")

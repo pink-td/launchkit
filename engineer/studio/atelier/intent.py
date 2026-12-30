@@ -13,6 +13,8 @@ EDIT = (
     "按真实证据裁决原意图。补充 ruling 对象，decision 说明实际采用或更换的表达及理由，"
     "alternative 写受限时的替代，motion 和 sound 各写一条对同事建议的裁决，均为短句。"
     "每场增加 focus（视线主角与必见结果）、camera（稳定或运动的目的）、"
+    "单独一次拖放如需同时看路径与落点，可选填 landingDetail 字符串解释落点新增的可见信息。"
+    "只列一次事件，使用同一时刻的原片，不能把再次裁切当作第二次操作。无增量时省略。"
     "readFrames（读懂所需最少帧数，正整数，每秒30帧）。可让交互本身承担变化。"
 )
 
@@ -51,6 +53,20 @@ def decision(data, plan, story):
             raise ValueError("readFrames 超出场景时长，重新取舍")
         attention.append(dict(focus, scene=scene["id"], readFrames=minimum,
                               events=[e["id"] for e in scene["events"]]))
+        if "landingDetail" in shot:
+            reason = fields(shot,"landingDetail")["landingDetail"]
+            events = scene["events"]
+            if len(events)!=1 or events[0]["op"]!="drag":
+                raise ValueError("landingDetail requires exactly one drag")
+            e = events[0]
+            if (e.get("cancel") or "cancelFrame" in e or not e.get("pointerPath")
+                    or not e.get("changed") or "releaseAt" not in e):
+                raise ValueError("missing drag result or cancelled drag")
+            for key,limit in (("x2",1536),("y2",864)):
+                if type(e.get(key)) not in (int,float) or not 0 <= e[key] < limit:
+                    raise ValueError("invalid landing point")
+            attention[-1]["landingDetail"] = reason
+    check_landings(plan,attention)
     return dict(version=1, intent=story["intent"], ruling=ruling, attention=attention)
 
 
@@ -121,3 +137,18 @@ def enforce_camera(tracks, decisions):
             if tracks.get(key, {}).get("camera") != "locked":
                 raise ValueError("导演已采纳稳镜，事件 " + key + " 须用两项轨迹")
     return tracks
+
+
+def check_landings(plan,attention=None):
+    from projector import at
+    for i,scene in enumerate(plan["scenes"]):
+        row = attention[i] if attention is not None else scene.get("attention",{})
+        if not row.get("landingDetail"):
+            continue
+        e, = scene["events"]
+        last = scene["end"] - row["readFrames"]
+        if last < scene["start"] or at(plan,last) < e["releaseAt"]:
+            raise ValueError("drag result reading interval truncated")
+        if any(tr["start"] < scene["end"] and tr["end"] >= scene["start"]
+               for tr in plan.get("actorTracks",[])):
+            raise ValueError("remove independent overlay from drag detail")

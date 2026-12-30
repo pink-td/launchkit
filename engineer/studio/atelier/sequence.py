@@ -39,6 +39,9 @@ def geometry(take):
                 gesture=next(gestures,None)
                 if gesture:
                     event["pointerPath"]=pointer_path(a["frames"],gesture)
+                    released=bisect.bisect_left([f[0] for f in a["frames"]],gesture["end"])
+                    if released<len(a["frames"]):
+                        event["releaseAt"]=a["frames"][released][0]
                     escape=next((p[1] for p in gesture["points"] if p[0]=="escape"),None)
                     if escape is not None:
                         event["cancelFrame"]=bisect.bisect_left([f[0] for f in a["frames"]],escape)
@@ -148,6 +151,9 @@ def compile_cut(d, assets):
                 raise ValueError("navigation/wait is not a product moment")
             lo = max(0, e["at"] - 0.23)
             hi = min(assets["duration"], e["until"] + 0.09)
+            if "landingDetail" in raw:
+                # Never let the next input intrude on the detail or its reading interval.
+                hi = min(hi, e["until"])
             if hi <= lo:
                 raise ValueError("invalid source range")
             pieces.append((lo, hi, e))
@@ -320,7 +326,8 @@ def attach(t):
         a = t.snapshot("assets")
         evidence = t.snapshot("inspection")
         evidence["layerOptions"] = t.snapshot("plates").get("options",[])
-        evidence["usable"] = editorial_ids(a, evidence["usable"])
+        selection = selection_record(a, evidence["usable"])
+        evidence["usable"] = selection["kept"]
         seen = [e for e in summary_events(a) if e["id"] in evidence["usable"]]
         context = [
             t.snapshot("understanding"),
@@ -405,6 +412,7 @@ def attach(t):
         plan = compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
         if autonomous:
             direction = intent.decision(data, plan, t.snapshot("story"))
+            direction["selection"] = dict(selection, selected=[e["id"] for e in plan["events"]])
             direction["inputs"] = {k: t.ledger.head(k) for k in
                                    ("story","scout","design","inspection","soundBrief","plates")}
             intent.attach(plan, direction)
@@ -420,7 +428,7 @@ def attach(t):
     t.register(
         "plates", "builder", ["layerRequest", "take", "assets", "platePolicy"], layers
     )
-    t.ledger.put("storyPolicy", dict(version=3))
+    t.ledger.put("storyPolicy", dict(version=4 if autonomous else 3))
     t.register(
         "cut",
         "director",
@@ -456,20 +464,28 @@ def verified_mount(team,proof,recipe):
                 sources={p:hashlib.sha256(team.z.read(team.files[p])).hexdigest() for p in (page,bundle) if p})
 
 
-def editorial_ids(data, proposed):
-    seen = set()
-    out = []
+def selection_record(data, proposed):
+    """Keep one verified transition and explain each removal before the director edits."""
+    seen, kept, removed = {}, [], []
     for event in data["events"]:
-        if event["op"] in ("wait", "open", "reload") or event["id"] not in proposed:
+        eid = event["id"]
+        if eid not in proposed:
             continue
-        if "changed" in event and not event["changed"] and not event.get("motion"):
-            continue
-        key = event.get("transitionKey", event["id"])
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(event["id"])
-    return out
+        key = event.get("transitionKey",eid)
+        if event["op"] in ("wait","open","reload"):
+            removed.append(dict(event=eid,reason="navigation-or-wait"))
+        elif "changed" in event and not event["changed"] and not event.get("motion"):
+            removed.append(dict(event=eid,reason="no-visible-change"))
+        elif key in seen:
+            removed.append(dict(event=eid,reason="same-input-and-states",retained=seen[key]))
+        else:
+            seen[key] = eid
+            kept.append(eid)
+    return dict(proposed=list(proposed),kept=kept,removed=removed)
+
+
+def editorial_ids(data, proposed):
+    return selection_record(data,proposed)["kept"]
 
 
 def unique_actions(scenes, allowed):
