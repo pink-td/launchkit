@@ -416,7 +416,10 @@ def output(t, diagnostic=False):
         raise ValueError(f"SCENE={missing['scene']} missing capture in final {missing['missing']}")
     version = active["assembly"] if diagnostic else t.ledger.head("candidate")
     name = ("diagnostic-" if diagnostic else "cut-") + version[:16] + ".mp4"
-    mux(f, files, wav, f / name, p["frames"] / 30)
+    from disclosure import disclose
+    route = disclose(t, p, record, evidence)
+    notice = ("内部诊断" if diagnostic else "待审片") + " · " + route["boundary"]
+    mux(f, files, wav, f / name, p["frames"] / 30, disclosure=notice)
     from audit import check_delivery
     metrics = check_delivery(f / name, wav, p["frames"])
     if not (
@@ -429,8 +432,6 @@ def output(t, diagnostic=False):
         raise ValueError("technical export failed " + J(metrics)[:380])
     if len(metrics["flat"]) > max(8, 0.03 * p["frames"]):
         raise ValueError("excess blank frames")
-    from disclosure import disclose
-    route = disclose(t, p, record, evidence)
     from evidence_bundle import bundle
     verified = bundle(f, take, p, evidence, record, f/name)
     last_review = t.snapshot("critique")

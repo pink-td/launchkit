@@ -146,6 +146,34 @@ class Approval(TestCase):
         self.l.db.close()
         self.tmp.cleanup()
 
+    def test_source_boundary_version_and_cross_project(self):
+        from fastapi.testclient import TestClient
+        self.audit.update(route=dict(paths=["B","C"],boundary="仅演示"),humanReview="pending")
+        self.l.put("reviewFile",self.audit,["candidate"])
+        save(self.f/"audit.json",self.audit)
+        with patch.object(service,"find",return_value=dict(path=str(self.f))),TestClient(service.app) as c:
+            path="/projects/job/media/spot.mp4"
+            row=service.cuts("job")[0]
+            self.assertIn("模拟服务",row["disclosure"])
+            self.assertIn("概念示意",row["disclosure"])
+            self.assertEqual(row["stage"],"待审片")
+            self.assertEqual(c.get(path+"?v=expired").status_code,409)
+            self.assertEqual(c.get(path+"?v="+row["version"]).content,b"spot.mp4")
+            self.assertEqual(c.get("/projects/job/media/raw-b/operation.mp4").status_code,404)
+        for bad in ("../spot.mp4","/spot.mp4","raw-a/../spot.mp4"):
+            self.assertIsNone(service.local_asset(self.f,bad))
+
+    def test_review_gap_uses_verified_facts_not_internal_messages(self):
+        p=dict(state="incomplete",path=str(self.f))
+        for evidence,expected in [(dict(usable=[]),"证据不足"),(dict(pickup="private"),"补拍")]:
+            self.l.put("inspection",evidence)
+            message=service.review_gap(p)
+            self.assertIn(expected,message)
+            self.assertNotIn("private",message)
+        self.l.put("inspection",{})
+        self.l.put("take",dict(unavailable=True))
+        self.assertIn("拍法不可行",service.review_gap(p))
+
     def test_payload_swap_and_legacy_preview(self):
         with patch.object(service,"find",return_value=dict(path=str(self.f))):
             save(self.f/"review-print/review.json",dict(assembly=self.l.head("assembly"),movie="early"))

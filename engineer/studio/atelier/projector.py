@@ -255,7 +255,7 @@ def encode_range(v, reader, f, plan, lo, hi, key, width=1920):
     return mp4
 
 
-def mux(f, files, audio, target, duration, offset=0):
+def mux(f, files, audio, target, duration, offset=0, *, disclosure=""):
     lst = f / "concat.txt"
     lst.write_text("".join("file 'cache/" + p.name + "'\n" for p in files), "utf8")
     sp.run(
@@ -282,6 +282,7 @@ def mux(f, files, audio, target, duration, offset=0):
             "aac",
             "-b:a",
             "256k",
+            *(["-metadata","comment="+disclosure] if disclosure else []),
             "-movflags",
             "+faststart",
             str(target),

@@ -225,53 +225,75 @@ def historical(f):
     return f.parent in (ROOT, ROOT / "cinema")
 
 
-def cuts(i: str):
-    f = Path(find(i)["path"])
-    q = load(f / "audit.json")
+def local_asset(folder,key):
+    if not isinstance(key,str) or not re.fullmatch(r"[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)?",key):
+        return None
+    if any(part in (".","..") for part in key.split("/")):
+        return None
+    path=folder/key
+    if path.resolve()!=folder.resolve()/key or not path.is_file():
+        return None
+    return path
+
+
+def catalog(i):
+    p=find(i)
+    f=Path(p["path"])
+    current=not historical(f)
+    if f.resolve()!=f.absolute() or not local_asset(f,"audit.json"):
+        return []
+    q=load(f/"audit.json")
     from integrity import approved_media
-    current = not historical(f)
     if q.get("diagnostic") or (current and not approved_media(f,q)):
         return []
-    winner = load(f / "review-pointer.json")
-    if winner and not current:
-        f = f.parent / "review" / f.name / winner["code"]
-        q = load(f / "report.json")
-    if (
-        not q.get("verified")
-        or not (f / "spot.mp4").exists()
-        or (not current and sha(f / "spot.mp4") != q.get("sha"))
-    ):
+    pointer=local_asset(f,"review-pointer.json")
+    if pointer and not current:
+        winner=load(pointer)
+        code=winner.get("code","")
+        if not isinstance(code,str) or not re.fullmatch("[A-Za-z0-9_-]+",code):
+            return []
+        f=f.parent/"review"/f.name/code
+        if f.resolve()!=f.absolute() or not local_asset(f,"report.json"):
+            return []
+        q=load(f/"report.json")
+    movie=local_asset(f,"spot.mp4")
+    if not q.get("verified") or not movie or (not current and sha(movie)!=q.get("sha")):
         return []
-    review = {} if current else load(f / "review-print/review.json")
-    selected = "spot.mp4"
-    if (
-        review
-        and review.get("assembly") == q.get("approval", {}).get("assembly")
-        and (f / "review-print/review.mp4").is_file()
-        and sha(f / "review-print/review.mp4") == review["movie"]
-    ):
-        selected = "review-print/review.mp4"
-        q["version"] = review["movie"]
-        q["disclosure"] = "实拍审片稿 · 尚未通过发布验收"
-    if not current:
-        q["disclosure"] = "历史审片稿 · 不代表当前版本 · " + q.get("disclosure","仅供对照")
-    return [
-        dict(
-            file=k,
-            src=f"/projects/{i}/media/{k}",
-            version=q["version"],
-            disclosure=q.get(
-                "disclosure", "原项目前端操作 · 本地模拟服务和数据 · 待审片"
-            ),
-        )
-        for k in [
-            selected,
-            q.get("mainCapture", "master/operation.mp4"),
-            "masterA.wav",
-            "masterB.wav",
-        ]
-        if (f / k).is_file()
-    ]
+    selected="spot.mp4"
+    if not current and local_asset(f,"review-print/review.json"):
+        review=load(f/"review-print/review.json")
+        alternate=local_asset(f,"review-print/review.mp4")
+        if (review and alternate and review.get("assembly")==q.get("approval",{}).get("assembly")
+                and sha(alternate)==review.get("movie")):
+            selected="review-print/review.mp4"
+            q["version"]=review["movie"]
+    route=q.get("route") or {}
+    paths=route.get("paths") or [route.get("path")]
+    labels={"A":"模块或示例","B":"模拟服务与数据","C":"概念示意","D":"隔离实拍"}
+    kinds="、".join(labels[k] for k in labels if k in paths) or "来源待核对"
+    released=(current and q.get("humanReview")=="approved" and
+              q.get("approval",{}).get("humanApproved") is True and
+              not q["approval"].get("decision",{}).get("releaseBlockers") and
+              not q.get("evidenceBundle",{}).get("returnTo"))
+    stage="历史审片稿" if not current else "可交付" if released else "待审片"
+    version=q["version"]
+    boundary=q.get("disclosure") or route.get("boundary") or "仅供本机核对"
+    result=[]
+    capture=q.get("mainCapture","master/operation.mp4")
+    files=[selected,"masterA.wav","masterB.wav"]
+    if isinstance(capture,str) and re.fullmatch(r"(master|raw-[\w-]+)/operation\.mp4",capture):
+        files.insert(1,capture)
+    for key in files:
+        path=local_asset(f,key)
+        if not path:
+            continue
+        result.append((path,dict(file=key,src=f"/projects/{i}/media/{key}",version=version,
+                                stage=stage,kinds=kinds,disclosure=f"{stage} · {kinds} · {boundary}")))
+    return result
+
+
+def cuts(i:str):
+    return [entry for _,entry in catalog(i)]
 
 
 def events(i, after=0):
@@ -340,6 +362,32 @@ def project_message(p,billing):
     }.get(state,"正在读取项目状态")
 
 
+def review_gap(p):
+    if p["state"] not in ("incomplete","review"):
+        return ""
+    root=Path(p["path"])
+    ledger=local_asset(root,"ledger.db")
+    if not ledger:
+        return ""
+    with closing(sqlite3.connect(ledger.resolve().as_uri()+"?mode=ro",uri=True)) as db:
+        if not db.execute("select 1 from sqlite_master where name='heads'").fetchone():
+            return ""
+        facts={k:json.loads(v) for k,v in db.execute(
+            "select h.scope,v.content from heads h join versions v on h.hash=v.hash "
+            "where h.state='current' and h.scope in ('inspection','take','reviewFile')")}
+    inspection=facts.get("inspection",{})
+    route=facts.get("reviewFile",{}).get("evidenceBundle",{}).get("returnTo")
+    if inspection.get("pickup") or route=="builder":
+        return "需补拍结果。请核对演示环境和操作条件，再复核实拍结果。"
+    if facts.get("take",{}).get("unavailable"):
+        return "当前拍法不可行。请核对运行条件或改用可核实的概念示意。"
+    if route=="motion":
+        return "结果在当前构图中不够清晰，请调整取景并重新审片。"
+    if route=="director" or ("usable" in inspection and not inspection["usable"]):
+        return "证据不足。请缩小宣传主张或补充能展示变化的操作。"
+    return ""
+
+
 def status(i):
     p = find(i)
     if p["state"] in ("running","stopping"):
@@ -353,13 +401,17 @@ def status(i):
             with (folder / "worker.log").open("rb") as stream:
                 stream.seek(max(0, stream.seek(0, 2) - 256))
                 billing = stream.read().strip().endswith(b"DeepSeek HTTP 402")
+    available=cuts(i) if p["state"]=="review" else []
+    gap=review_gap(p)
+    if p["state"]=="review" and not available:
+        gap="当前审片版本已失效或文件不完整，请重新核对素材和批准版本。"
     return dict(
         id=i,
         repo=p["repo"],
         state=p["state"],
         billing=billing,
         message=project_message(p,billing),
-        cuts=cuts(i) if p["state"] == "review" else [],
+        cuts=available, gap=gap,
     )
 
 
@@ -594,14 +646,18 @@ def prior_movie(i: str, key: str):
 
 
 @app.get("/projects/{i}/media/{key:path}")
-def media(i: str, key: str):
-    if not any(x["file"] == key for x in cuts(i)):
-        raise HTTPException(404)
-    f = Path(find(i)["path"])
-    winner = load(f / "review-pointer.json")
-    if winner and historical(f):
-        f = f.parent / "review" / f.name / winner["code"]
-    return FileResponse(f / key)
+def media(i: str, key: str, v: str = "", download: bool = False):
+    for path,entry in catalog(i):
+        if key!=entry["file"]:
+            continue
+        if v and v!=entry["version"]:
+            raise HTTPException(409,"审片版本已变更，请刷新")
+        filename=None
+        if download:
+            tag=re.sub(r"[^a-zA-Z0-9_-]","",entry["version"])[:12]
+            filename=f'LaunchKit-{entry["stage"]}-{entry["kinds"]}-{tag}-{path.name}'
+        return FileResponse(path,filename=filename,headers={"Cache-Control":"no-store"})
+    raise HTTPException(404)
 
 
 def demo_index():
