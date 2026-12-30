@@ -12,7 +12,13 @@ def resolve(rows, plan, director=False):
     tracks={}
     for row in rows:
         fixed = director and isinstance(row, list) and len(row) == 2
-        if fixed:
+        advance = director and isinstance(row,list) and len(row)==3
+        if advance:
+            gain = row[2]
+            if type(gain) not in (int,float) or not 1.02<=gain<=1.20:
+                raise ValueError("single push gain must be 1.02 to 1.20")
+            row = row[:2]
+        if fixed or advance:
             # Retain the real turn for sound and source joins, without imposing a camera move.
             row = [*row, *([.5, .5, 1.] * 3)]
         if not isinstance(row,list) or len(row)!=11:
@@ -31,6 +37,16 @@ def resolve(rows, plan, director=False):
         tracks[str(key)]=dict(turn=turn,poses=[points[i:i+3] for i in (0,3,6)])
         if fixed:
             tracks[str(key)]["camera"] = "locked"
+        if advance:
+            scene = next((s for s in plan["scenes"] if any(x["id"]==key for x in s["events"])),{})
+            read = scene.get("attention",{}).get("readFrames")
+            if not read or e.get("op")=="drag" or len(scene["events"])!=1:
+                raise ValueError("single push requires one non-drag event and reading time")
+            begin = max(a,math.ceil(30*e["time"]))
+            end = min(turn,b-read)
+            if end-begin < 8:
+                raise ValueError("insufficient time for push and result, use a fixed camera")
+            tracks[str(key)].update(camera="advance",gain=gain,advance=[begin,end])
     return tracks
 
 
@@ -45,6 +61,7 @@ LEGACY = (
 DIRECTOR = (
     '根据导演意图、操作和反馈决定视线落点。相机可以保持稳定，让真实交互承担变化。需要转移注意时才移动，保留结果阅读时间。'
     '只给JSON {"idea":"说明各处取舍及证据","moves":[],"treatments":{}}。每个事件一行，固定构图填[事件编号,反馈相位]，'
+    '单操作场景若只需一次推进再停留，填[编号,反馈相位,倍率1.02至1.20]。从操作起推进至少8帧，末尾留足阅读帧，不可用于拖放。'
     '需要运镜填[事件编号,反馈相位,x0,y0,w0,x1,y1,w1,x2,y2,w2]。相位0.1到0.95，供声画交接。'
     '三组位置为入画、操作、结果的归一化中心及宽度0.2到1。真实交互与相机互相独立，不按操作数量或产品类别选择。'
 )

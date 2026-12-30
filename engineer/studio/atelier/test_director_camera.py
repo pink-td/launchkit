@@ -12,6 +12,33 @@ import choreography
 class DirectorCamera(unittest.IsolatedAsyncioTestCase):
     plan = dict(events=[dict(id=7, time=.4, begin=0, stop=60)], scenes=[])
 
+    def test_single_push_stops_before_reading_and_does_not_override_lock(self):
+        import intent
+        event=dict(id=0,op="click",time=.25,begin=0,stop=60)
+        scene=dict(events=[event],attention=dict(readFrames=24))
+        plan=dict(scenes=[scene],events=[event])
+        tracks=blocking.resolve([[0,.8,1.12]],plan,True)
+        self.assertEqual(tracks["0"]["advance"],[8,36])
+        self.assertEqual(tracks["0"]["turn"],48)
+        with self.assertRaises(ValueError):
+            intent.enforce_camera(tracks,{"offer":dict(accepted=True,event=0)})
+        for row in [[0,.8,1.21],[0,.1,1.1],[0,.5,True],[0,.5,1]]:
+            with self.assertRaises(ValueError):
+                blocking.resolve([row],plan,True)
+        event["op"]="drag"
+        with self.assertRaises(ValueError):
+            blocking.resolve([[0,.8,1.12]],plan,True)
+
+    def test_projection_diagnostics_distinguish_native_changes(self):
+        from camera_repair import movement
+        rows=[dict(i=i,media=i,marks=[dict(projection=0,matrix=[z,0,0,z,0,0])],
+                   objects={"item":[min(i,2)]}) for i,z in enumerate([1,1.2,1.1,1.2,1.2,1.2])]
+        result=movement(dict(id=0),rows)
+        self.assertEqual(result["zoomReversals"],[2,3])
+        self.assertEqual(result["actorOverlap"],[1,2])
+        self.assertEqual(result["stableTail"],3)
+        self.assertEqual(result["sourceFrames"],6)
+
     def test_lock_keeps_turn_but_is_not_a_legacy_move(self):
         fixed = blocking.resolve([[7,.6]], self.plan, True)["7"]
         moving = [[7,.6,.3,.4,.5,.4,.5,.6,.7,.6,.8]]

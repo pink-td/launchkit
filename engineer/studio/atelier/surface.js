@@ -27,7 +27,8 @@ function stageColor(shot){
 }
 function showSurface(s,u,t,beat,pose,geometry,copy){
  const j=locate(s,t),e=s.events[j];
- if(plan.paths?.[e?.id]?.camera==="locked" && (!plan.details?.[e.id]||e.op==="drag"))return false;
+ const quiet=["locked","advance"].includes(plan.paths?.[e?.id]?.camera);
+ if(quiet && (!plan.details?.[e.id]||e.op==="drag"))return false;
  if(!e||!e.bands||e.bands.length!==2)return false;
  const sheet=plan.coverage?.[e.id];
  if(!sheet||sheet.paper<.8)return false;
@@ -51,12 +52,12 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const native=pose.treatment==="native";
  const light=pose.light, base=pose.base;
  const locked=plan.sync?.includes(e.id);
- const punch=Math.exp(-Math.max(0,age)*7)*(age>=0?1:0)*(locked?1:.24);
+ const punch=quiet?0:Math.exp(-Math.max(0,age)*7)*(age>=0?1:0)*(locked?1:.24);
  const prevLight=prev?.light||light;
- const rising=ramp(0,.32,u*s.seconds);
+ const rising=quiet?1:ramp(0,.32,u*s.seconds);
  const hue=mix(prevLight,light,rising);
  const tint=native?blendInk(hue,'#FFFFFF',.36):bg;
- const v=beat*Math.PI*.5;
+ const v=(quiet?s.start/30*plan.bpm/60:beat)*Math.PI*.5;
  const swatch=native?blendInk(luminance(base)<.33?base:hue,'#DEEDFF',.83):bg;
  const hx0=W*(.3+.37*hx+Math.sin(v*.28)*.24);
  const hy0=H*(.24+.53*hy-Math.cos(v*.27)*.28);
@@ -81,10 +82,10 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  field(1840-280*sweep,1180-220*sweep,1100,radiant);
  C.globalAlpha=detached?0:ink ? .23:.45;
  C.beginPath();C.moveTo(origin-200,H+100);
- C.bezierCurveTo(origin+960,H*.65,1750-230*sweep,930-200*k,2280,-90);
+ C.bezierCurveTo(origin+960,H*.65,1750-230*sweep,930-200*(quiet?0:k),2280,-90);
  C.lineTo(2180,1200);C.closePath();
  C.fillStyle=grad(500,260,W,H,edge,ink?bg:'#fff',radiant);C.fill();
- if(clock){
+ if(clock&&!quiet){
    // Carry a coloured light along the gaze path. Its speed and falloff follow the action,
    // not an independent loop. Keep the high-energy edge clear of the recorded type.
    const vec=clock.focus;
@@ -105,7 +106,7 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
  const closing=s.end===plan.frames&&!s.attention?.readFrames&&u*s.seconds>s.seconds-1.15;
  const close=closing?ramp(s.seconds-1.15,s.seconds-.52,u*s.seconds):0;
  if(clock && actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry))return true;
- if(plan.paths?.[e.id]?.camera==="locked")return false;
+ if(quiet)return false;
  const z=clamp(geometry[4]||1,1,1.7);
  const tool=Number.isFinite(e.x);
  const horizontal=hx>.5?1:-1;

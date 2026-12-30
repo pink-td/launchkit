@@ -86,6 +86,13 @@ function landingPair(s,u,t,pose,copy,e){
  panel(s,t,[x,y,360,360],[1224,top,648,648],0,false);
  liveLabel(s,u,t,copy,pose,fg,sign,0);
 }
+function pushFactor(e,t){
+ const path=plan.paths?.[e.id];
+ if(path?.camera!=="advance")return 1;
+ const [start,end]=path.advance;
+ const u=clamp((Math.round(t*30)-start)/(end-start));
+ return mix(1/path.gain,1,u*u*(3-2*u));
+}
 function lockedRun(s,u,t,pose,copy,index){
  const box=lockedView(s,index,plan.paths);
  const end=s.end===plan.frames&&!s.attention?.readFrames;
@@ -94,7 +101,7 @@ function lockedRun(s,u,t,pose,copy,index){
  // Leave 864 output pixels for an uncropped 1536 x 864 recording.
  const gutter=text?(s.attention?.readFrames?216:226):0;
  const room=H-gutter;
- const k=Math.min(W/box[2],room/box[3]);
+ const k=Math.min(W/box[2],room/box[3])*pushFactor(s.events[index],t);
  const w=box[2]*k,h=box[3]*k;
  const bg=stageColor(pose),fg=luminance(bg)>.45?'#121522':'#fff';
  fill(bg);
@@ -134,7 +141,7 @@ function composeLive(s,u,t,beat,D,draw) {
    return landingPair(s,u,t,pose,copy,s.events[index]);
  }
  if(pose&&showSurface(s,u,t,beat,pose,a,copy))return;
- if(plan.paths?.[s.events[index]?.id]?.camera==="locked"){
+ if(["locked","advance"].includes(plan.paths?.[s.events[index]?.id]?.camera)){
    if(!pose)throw Error("missing locked scene treatment");
    return lockedRun(s,u,t,pose,copy,index);
  }

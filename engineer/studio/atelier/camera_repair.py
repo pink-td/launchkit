@@ -3,16 +3,43 @@ from hub import digest
 
 
 def movement(event, rows):
+    """Separate camera moves from native updates and local actor motion."""
     previous = None
-    changes = []
+    changes, reversals, overlaps = [], [], []
+    signs = {}
+    last_shift = None
     for row in rows:
-        projection = [m["matrix"] for m in row["marks"]
-                      if isinstance(m,dict) and m.get("projection") == event["id"] and "matrix" in m]
-        if projection and previous and projection != previous:
-            changes.append(row["i"])
-        previous = projection
+        views = [m["matrix"] for m in row["marks"]
+                 if isinstance(m,dict) and m.get("projection")==event["id"] and "matrix" in m]
+        if previous is not None:
+            old,prior = previous
+            if not views or len(old)!=len(views) or row["i"]!=prior["i"]+1:
+                if views and old and views!=old:
+                    changes.append(row["i"])
+                signs.clear()
+                last_shift = row["i"]
+            elif views!=old:
+                changes.append(row["i"])
+                last_shift = row["i"]
+                if row.get("objects",{})!=prior.get("objects",{}):
+                    overlaps.append(row["i"])
+                for index,(a,b) in enumerate(zip(old,views)):
+                    if len(a)!=6 or len(b)!=6:
+                        continue
+                    delta = (b[0]**2+b[1]**2)**.5 - (a[0]**2+a[1]**2)**.5
+                    if abs(delta)<.0001:
+                        continue
+                    if signs.get(index,delta)*delta<0:
+                        reversals.append(row["i"])
+                    signs[index]=delta
+        previous = views,row
+    stable = 0
+    if previous and previous[0]:
+        stable = rows[-1]["i"]-(last_shift if last_shift is not None else rows[0]["i"])+1
     return dict(event=event["id"], changes=len(changes), first=changes[0] if changes else None,
-                last=changes[-1] if changes else None)
+                last=changes[-1] if changes else None, stableTail=stable,
+                zoomReversals=sorted(set(reversals))[:8], actorOverlap=overlaps[:8],
+                sourceFrames=len({r["media"] for r in rows if "media" in r}))
 
 
 def evidence(order, scene, material):

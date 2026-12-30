@@ -110,7 +110,7 @@ async def critique(t, goal):
     return await t.decide(
         "review",
         "你审的是成片日志、信号统计和叙事，不得假称看过画面、听过音频。纯图形、动态文字、品牌场景本就不应使用实拍，used=0 在无实际事件的场景合法。missing 数组才标识有实拍计划却没有出现的动作。指出最严重的一项可执行缺陷，只有能证实且能通过实际重新制作改善才退回。静止占比quietFrames，视觉变化motion，音头accentRate只作参考。镜头漏用、焦点错失、声画错位、重复、文案跨越证据都需要核查。另给 kind 取 composition(遮挡裁切)、copy(文案)、source(原片缺结果)、story、audio 或 none。返回 verdict 结论，scene 场景号从0起，returnTo 写 motion(换该场动画)、music(重写音乐)、director(重剪)、builder(重拍)、research、marketing 或 none，task 具体修改要求和验收依据。仅推测或主观不确定留待用户审片。"
-        + ("若移动确实遮挡操作或结果，可用 kind=camera 加 event 真实编号，指出冲突时刻和稳镜复验条件。"
+        + ("相机轨迹中 stableTail 为末尾构图稳定帧数，不等于结果真实可见。zoomReversals 与 actorOverlap 列缩放反转和对象同动的待核帧。若移动确实遮挡操作或结果，可用 kind=camera 加 event 真实编号，指出冲突时刻和稳镜复验条件。"
            "运动量不是审美评分，不得因静止或有变化单独退回。声音疲劳和主观适配未试听保留未评。" if autonomous else "")
         + J(ctx)[:14000]
         + goal,
