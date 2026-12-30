@@ -39,6 +39,22 @@ def scout(data):
     data["feasibility"] = fields(data.get("feasibility"), "visible limit alternative stop")
 
 
+SOUND_PLAN = (
+    "先确定声音在叙事中的作用，不预设鼓点或满铺。额外提交 soundPlan 对象，"
+    "以下六项均为 1–240 字的短句。role 写声音与实拍主次，arc 写起伏，"
+    "fixed 写必须对齐的动作与理由，无硬同步时解释原因。elastic 写可伸缩乐句，"
+    "rest 写停顿和减少配声的条件，contrast 写两方案在节拍以外的差异。"
+    "未拍摄前只谈动作意图，不能虚构事件编号或绝对时间。"
+)
+
+
+def sound_plan(data):
+    options=data.get("options")
+    if not isinstance(options,list) or len(options)!=2 or not all(options) or options[0]==options[1]:
+        raise ValueError("需要两份不同的声音提案")
+    data["soundPlan"]=fields(data.get("soundPlan"),"role arc fixed elastic rest contrast")
+
+
 def pitch(data):
     data["intent"] = fields(data.get("intent"), "audience subject arc image sound avoid")
 

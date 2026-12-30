@@ -433,6 +433,9 @@ def attach(t):
         plan = compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
         if autonomous:
             direction = intent.decision(data, plan, t.snapshot("story"))
+            early=t.snapshot("soundBrief").get("soundPlan")
+            if early:
+                direction["soundPlan"]=early
             direction["selection"] = dict(selection, selected=[e["id"] for e in plan["events"]])
             direction["inputs"] = {k: t.ledger.head(k) for k in
                                    ("story","scout","design","inspection","soundBrief","plates")}

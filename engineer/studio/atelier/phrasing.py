@@ -144,4 +144,10 @@ def conform(original, meeting):
 
 
 def performed(t):
-    return conform(t.snapshot("cut"),t.snapshot("concert"))
+    meeting=t.snapshot("concert")
+    plan=conform(t.snapshot("cut"),meeting)
+    if meeting and "soundClock" in meeting:
+        from studio_room import sound_clock
+        if meeting["soundClock"]!=sound_clock(plan,meeting["brief"]):
+            raise ValueError("stale sound clock; reopen timing decisions")
+    return plan

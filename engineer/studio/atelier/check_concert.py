@@ -7,7 +7,7 @@ import sqlite3
 
 import intent
 from phrasing import conform, constraints, decide, options, result_window
-from studio_room import roles
+from studio_room import roles,sound_clock,approved_music
 
 
 def replay(data):
@@ -17,6 +17,8 @@ def replay(data):
     vote=meeting["brief"]
     replies=meeting["replies"]
     offers={role:data["offer."+role] for role in roles}
+    if "soundPlan" in ctx.get("direction",{}) and meeting["music"]!=approved_music(offers["music"],vote):
+        raise ValueError("unapproved music direction")
     bounds=constraints(cut)
     alternatives=options(ctx["timing"],offers,replies)
     if decide(vote,ctx["timing"],alternatives)!=meeting["timing"]:
@@ -31,6 +33,8 @@ def replay(data):
         if intent.sound_vote(vote,intent.sound_offers(ctx,offers,replies))!=vote["soundDecisions"]:
             raise ValueError("sound vote changed")
     plan=conform(cut,meeting)
+    if "soundClock" in meeting and meeting["soundClock"]!=sound_clock(plan,vote):
+        raise ValueError("stale sound clock")
     if [r[2:] for r in cut["clips"]]!=[r[2:] for r in plan["clips"]]:
         raise ValueError("source substitution")
     if [(e["id"],e["time"]) for e in plan["events"]]!=[(e["id"],e["time"]) for e in vote["verifiedActions"]]:

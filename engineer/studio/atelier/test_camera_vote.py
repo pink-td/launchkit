@@ -55,6 +55,12 @@ class CameraMeeting(IsolatedAsyncioTestCase):
         from check_concert import replay
         from copy import deepcopy
         self.assertEqual(replay(versions)["frames"],610)
+        from phrasing import performed
+        self.assertEqual(performed(team)["frames"],610)
+        changed=deepcopy(versions)
+        changed["concert"]["soundClock"]["anchors"][0]["seconds"]+=0.5
+        with self.assertRaisesRegex(ValueError,"stale sound clock"):
+            performed(SimpleNamespace(snapshot=changed.get))
         altered=deepcopy(versions)
         altered["concert"]["timing"]["frames"][2]=155
         with self.assertRaisesRegex(ValueError,"untraceable edit"):
@@ -74,6 +80,20 @@ class CameraMeeting(IsolatedAsyncioTestCase):
         parts=[{} for _ in plan["scenes"]]
         intent.apply_sound(dict(parts=parts),rulings)
         self.assertEqual(parts,[{},dict(essentialOnly=True),{},{}])
+
+    def test_rejected_styles_never_reach_scoring(self):
+        old=dict(A=dict(bpm=94,arc="bright"),B=dict(bpm=105,arc="sparse"))
+        vote=dict(decisions=dict(music="否决两版配乐，动作声优先"),musicChoice=dict(A="keep",B="keep"))
+        with self.assertRaisesRegex(ValueError,"不可 keep"):
+            studio_room.approved_music(old,vote)
+        vote["musicChoice"]=dict(A=dict(bpm=96,arc="held tails"),B=dict(bpm=98,arc="soft bowed notes"))
+        revised=studio_room.approved_music(old,vote)
+        self.assertEqual(revised["A"]["arc"],"held tails")
+        self.assertEqual(old["A"]["arc"],"bright")
+        vote["musicChoice"]["B"]["arc"]="held tails"
+        with self.assertRaisesRegex(ValueError,"identical"):
+            studio_room.approved_music(old,vote)
+        self.assertFalse(studio_room.requires_rewrite(dict(decisions=dict(music="拒绝自动加奏，沿用已有动机"))))
 
     def test_sound_rejection_unresolved_and_invalid_proposal(self):
         ctx=dict(scenes=[{}])

@@ -502,8 +502,9 @@ def register_story(t):
             "music",
             "设计两种明显不同的原创声音思路 options，给出事件锚点 anchors，与动效师协商节奏密度。"
             + goal
-            + J(t.snapshot("story")),
-            "options",
+            + J(t.snapshot("story")) + (intent.SOUND_PLAN if autonomous else ""),
+            "options soundPlan" if autonomous else "options",
+            valid=intent.sound_plan if autonomous else None,
         )
 
     t.register(

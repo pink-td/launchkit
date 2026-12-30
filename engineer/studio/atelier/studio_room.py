@@ -90,6 +90,62 @@ def facts(t):
     return hints
 
 
+MUSIC_RULING = (
+    "另给 musicChoice 对象，必须分别有 A、B 两键。若沿用该案写字符串 keep；"
+    "拒绝该案则给替代对象，包含 bpm 数字 55–185 和 arc 字符串说明新乐句与停顿。"
+    "须与 decisions.music 一致，不能沿用已拒绝的方案。保留两种有实质差异的表达。"
+)
+
+
+def requires_rewrite(vote):
+    """Conservatively flag explicit blanket refusals in earlier free-text decisions."""
+    reason=vote.get("decisions",{}).get("music","")
+    if not isinstance(reason,str):
+        return False
+    return bool(re.search(
+        r"(?:拒绝|不采用|否决|弃用)\s*(?:A\s*[/和、]\s*B\s*)?(?:两|这两|全部)(?:套|个|版|种|份)?(?:配乐|音乐方案|声音方案)"
+        r"|(?:reject|discard)\s+(?:both|all)\s+(?:scores|soundtracks|music proposals)",
+        reason,re.I))
+
+
+def approved_music(offer,vote):
+    if "musicChoice" not in vote:
+        raise ValueError("missing musicChoice")
+    choices=vote["musicChoice"]
+    if not isinstance(choices,dict) or set(choices)!={"A","B"}:
+        raise ValueError("musicChoice requires A and B")
+    result=dict(offer)
+    for tag,value in choices.items():
+        if value=="keep":
+            if requires_rewrite(vote):
+                raise ValueError("裁决明确拒绝全部配乐，不可 keep，需为两案分别写替代 bpm 和 arc")
+            continue
+        if (not isinstance(value,dict) or type(value.get("bpm")) not in (int,float)
+                or not 55<=value["bpm"]<=185 or not isinstance(value.get("arc"),str)
+                or not value["arc"].strip() or len(value["arc"])>500):
+            raise ValueError("replace rejected music with bpm and arc")
+        if value["arc"].strip()==offer[tag]["arc"].strip():
+            raise ValueError("replacement must change the musical idea")
+        result[tag]=dict(bpm=value["bpm"],arc=value["arc"].strip())
+    if result["A"]["arc"].strip()==result["B"]["arc"].strip():
+        raise ValueError("identical musical directions")
+    return result
+
+
+def sound_clock(plan,vote):
+    """Only approved, recorded actions may turn a story idea into a hard sync."""
+    if not isinstance(vote["hits"],list) or any(type(i)!=int for i in vote["hits"]):
+        raise ValueError("hard sync requires event numbers")
+    hard=set(vote["hits"])
+    events={e["id"]:e for e in plan["events"]}
+    if not hard.issubset(events) or len(hard)!=len(vote["hits"]):
+        raise ValueError("unknown or duplicate hard sync")
+    return dict(anchors=[dict(event=i,seconds=e["time"],hard=i in hard)
+                         for i,e in events.items()],
+                role=plan.get("direction",{}).get("soundPlan"),
+                rationale=vote["decisions"]["music"])
+
+
 def identifiers(ctx):
     events=[e["id"] for e in ctx["events"]]
     scenes=[s[0] for s in ctx["scenes"]]
@@ -210,7 +266,7 @@ async def ask(t, role, prompt, check, cap=1600):
 
 RULES = {
     "motion": "决定主体运动。每场一项 shots，每项含 treatment，base，light，x，y，reveal。白底文档或文字优先 ink（去白底，真实墨迹透到深色舞台，base 深色，light 高亮），保留原色可选 paper（浅底无框），复杂彩色应用 native（原生全幅）。颜色用 #RRGGBB。x、y 指示结果重心的归一化目标，reveal 为0.25至0.75之间的结果出现相位。设计跨场递进，不能每场同布局。请摄影或音乐解决具体障碍。",
-    "music": "基于实际动作向动效或导演建议停顿与转折，hits 是必须硬同步的事件编号数组，其他可伸缩。A 和 B 各是一个含 bpm 数字和 arc 字符串的原创音乐方案，指出不同的律动、配器、动机发展、停顿和落点。不要引用已有作品。",
+    "music": "如有 soundPlan，先核对故事意图与实拍差异。基于实际动作向动效或导演建议停顿与转折，hits 是必须硬同步的事件编号数组，其他可伸缩。A 和 B 各是一个含 bpm 数字和 arc 字符串的原创音乐方案，指出不同的律动、配器、动机发展、停顿和落点。不要引用已有作品。",
     "builder": "从原生画面给出可实拍范围，limits 为不可证明内容数组。向其他角色提出画面不足时怎样利用现有对象或原生区域的替代方案。不可假设有其他图层。",
 }
 
@@ -253,7 +309,7 @@ def feasible_vote(vote,bounds,choices):
 
 
 def register(t):
-    t.ledger.put("roomPolicy", dict(api=6, engine=sha(Path(__file__).with_name("phrasing.py"))))
+    t.ledger.put("roomPolicy", dict(api=7, engine=sha(Path(__file__).with_name("phrasing.py"))))
 
     async def survey(goal):
         from types import SimpleNamespace
@@ -393,7 +449,13 @@ def register(t):
         if sound:
             request += "另用 soundVotes 对象逐键裁决声音建议，值为[布尔值,具体依据]。" + J(sound)
 
+        planning="soundPlan" in ctx.get("direction",{})
+        if planning:
+            request+=MUSIC_RULING
+
         def check(d):
+            if planning:
+                approved_music(offers["music"],d)
             feasible_vote(d,ctx["timing"],choices)
             if "direction" in ctx:
                 intent.camera_vote(d,camera)
@@ -413,9 +475,11 @@ def register(t):
             ):
                 raise ValueError("native scene ids")
             if type(d["hits"]) != list or any(
-                x not in offers["music"]["hits"] for x in d["hits"]
+                type(x)!=int or x not in offers["music"]["hits"] for x in d["hits"]
             ):
                 raise ValueError("hits subset")
+            if len(set(d["hits"]))!=len(d["hits"]):
+                raise ValueError("duplicate hard sync")
 
         vote = await ask(
             t,
@@ -449,7 +513,8 @@ def register(t):
             timing=timing,
             brief=vote,
             shots=shots,
-            music=offers["music"],
+            music=approved_music(offers["music"],vote) if planning else offers["music"],
+            soundClock=sound_clock(performed,vote),
             replies=replies,
             limits=offers["builder"]["limits"],
         )

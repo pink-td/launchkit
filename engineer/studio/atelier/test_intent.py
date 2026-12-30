@@ -66,6 +66,22 @@ class IntentTest(IsolatedAsyncioTestCase):
         self.assertEqual(conform(plan,dict(timing=dict(before=[240,240],frames=[225,255])))
                          ["scenes"][0]["attention"]["focus"],"cause")
 
+    def test_sound_plan_and_real_action_clock(self):
+        early=dict(role="quiet",arc="resolve",fixed="release",elastic="intro",rest="read",contrast="density")
+        intent.sound_plan(dict(options=["a","b"],soundPlan=early))
+        for bad in [dict(options=["a","a"],soundPlan=early),
+                    dict(options=["a","b"],soundPlan=dict(early,rest=""))]:
+            with self.assertRaises(ValueError):
+                intent.sound_plan(bad)
+        plan=dict(direction=dict(soundPlan=early),events=[dict(id=1,time=.4),dict(id=5,time=2)])
+        vote=dict(hits=[5],decisions=dict(music="only release"))
+        clock=studio_room.sound_clock(plan,vote)
+        self.assertEqual([x["hard"] for x in clock["anchors"]],[False,True])
+        self.assertEqual(clock["role"],early)
+        for invalid in [[0],[1,1],[True]]:
+            with self.assertRaises(ValueError):
+                studio_room.sound_clock(plan,dict(vote,hits=invalid))
+
     def test_no_silent_rebinding(self):
         self.data["scenes"][0]["use"]=[0]
         assets=dict(duration=4,events=[dict(id=0,op="type",at=1,until=3)])

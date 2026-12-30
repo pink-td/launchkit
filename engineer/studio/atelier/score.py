@@ -507,14 +507,11 @@ def register_audio(t):
         points = [
             (s["id"], s["seconds"], s["sound"], s["purpose"]) for s in plan["scenes"]
         ]
-        options = t.snapshot("soundBrief")["options"]
-        style = (
-            options[(tag == "B") % len(options)]
-            if isinstance(options, list) and options
-            else options
-        )
         meeting = t.snapshot("concert")
         blocks = t.snapshot("blocking")["tracks"]
+        from studio_room import requires_rewrite
+        if requires_rewrite(meeting["brief"]) and "musicChoice" not in meeting["brief"]:
+            raise ValueError("导演已拒绝原配乐，需重新裁决后才能作曲")
         style = meeting["music"][tag]
         tracks = J({k: describe(wav) for k, (wav, _) in sources.items()})
         prompt = (
@@ -534,6 +531,8 @@ def register_audio(t):
             direction = plan["direction"]
             prompt = prompt.replace("按场替换和声、配器、节奏重音", "依据情绪发展安排乐句，允许跨场延续、无鼓段或留白")
             prompt += J([direction["intent"]["sound"], direction["ruling"]["sound"]])
+            if "soundPlan" in direction:
+                prompt += "前期意图，冲突时以本轮裁决和实拍锚点为准 "+J(direction["soundPlan"])
         prompt += (
             "\n配乐人负责节奏时尚感，不要8bit游戏音乐。"
             + (
