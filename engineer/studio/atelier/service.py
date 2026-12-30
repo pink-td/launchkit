@@ -24,6 +24,7 @@ def connect():
     db.executescript("""pragma journal_mode=WAL;
  create table if not exists projects(id primary key,repo,brief,nonce unique,state,path,ts,lease,pid);
  create table if not exists project_direction(project primary key, policy not null);
+ create table if not exists comparisons(ticket integer primary key,payload text not null,created real,reviewed real);
  create table if not exists feedback(id integer primary key,project,at,version,reason,ts,status);
  """)
     try:
@@ -263,7 +264,89 @@ def status(i):
     )
 
 
+def current_review(i, version):
+    from integrity import approved_media
+    p = find(i)
+    root = Path(p["path"])
+    audit = load(root/"audit.json")
+    if (p["state"]!="review" or historical(root) or version!=audit.get("version")
+            or not approved_media(root,audit)):
+        raise HTTPException(409,"审片版本已变更，请重新核对")
+    return root,audit
+
+
+def feedback_item(i,n):
+    with connect() as d:
+        row=d.execute("select f.*,r.payload from feedback f left join comparisons r on r.ticket=f.id "
+                      "where f.id=? and f.project=?",(n,i)).fetchone()
+    if not row:
+        raise HTTPException(404,"找不到反馈")
+    return dict(row)
+
+
+def comparison_file(root,n,record):
+    path=root/"feedback"/str(n)/record["sha"]/"comparison.mp4"
+    if (not path.resolve().is_relative_to(root.resolve()) or not path.is_file()
+            or sha(path)!=record["sha"]):
+        raise HTTPException(409,"对照稿缺失或已改变")
+    return path
+
+
+def compare_score(i,n):
+    from review_audio import compare,alternative
+    import tempfile
+    row=feedback_item(i,n)
+    root,audit=current_review(i,row["version"])
+    tag=alternative(root,audit)
+    if row["status"]!="open" or not tag:
+        raise HTTPException(409,"反馈已处理或没有可用的另一版配乐")
+    base=root/"feedback"/str(n)
+    if not base.resolve().is_relative_to(root.resolve()):
+        raise HTTPException(409,"无效的对照目录")
+    base.mkdir(parents=True,exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            folder=Path(tmp)/"render"
+            report=compare(root,audit,tag,folder)
+            report.update(ticket=n,version=row["version"],frame=int(row["at"]*30),
+                          decision="保留画面，改用配乐 "+tag+" 进行对照")
+            _,now=current_review(i,row["version"])
+            if now["sha"]!=report["source"] or sha(root/("master"+tag+".wav"))!=report["master"]:
+                raise HTTPException(409,"素材版本已改变")
+            with connect() as d:
+                changed=d.execute("update feedback set status='compare' where id=? and status='open'",(n,))
+                if changed.rowcount!=1:
+                    raise HTTPException(409,"反馈已处理")
+                target=base/report["sha"]
+                if not target.exists():
+                    folder.rename(target)
+                comparison_file(root,n,report)
+                d.execute("insert into comparisons values(?,?,?,null)",(n,json.dumps(report),time.time()))
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        raise HTTPException(422,"配乐或画面未通过复核，原稿保持不变") from exc
+    return report
+
+
+def review_comparison(i,n,version,revision,choice):
+    row=feedback_item(i,n)
+    if row["version"]!=version or not row["payload"] or choice not in ("prefer-original","prefer-alternate","rework"):
+        raise HTTPException(409,"请核对反馈和对照稿")
+    root,audit=current_review(i,version)
+    report=json.loads(row["payload"])
+    if report["sha"]!=revision or audit["sha"]!=report["source"]:
+        raise HTTPException(409,"对照版本已变更")
+    comparison_file(root,n,report)
+    with connect() as d:
+        changed=d.execute("update feedback set status=? where id=? and status='compare'",(choice,n))
+        if changed.rowcount!=1:
+            raise HTTPException(409,"反馈已处理")
+        d.execute("update comparisons set reviewed=? where ticket=?",(time.time(),n))
+    return dict(id=n,status=choice)
+
+
 def feedback(i, at, version, reason):
+    if not reason.strip():
+        raise HTTPException(422,"请填写具体意见")
     a = cuts(i)
     if not a or version != a[0]["version"]:
         raise HTTPException(409, "成片版本已变更")
@@ -284,7 +367,7 @@ def feedback(i, at, version, reason):
             "finding",
             "client",
             "director",
-            dict(id=n, scope=version, frame=round(at * 30), reason=reason),
+            dict(id=n, scope=version, frame=int(at * 30), reason=reason),
         )
     l.db.close()
     return dict(id=n)
@@ -344,6 +427,47 @@ def submit(b: Input):
 app.get("/projects/{i}")(status)
 app.get("/projects/{i}/events")(events)
 app.get("/projects/{i}/cuts")(cuts)
+
+
+@app.get("/projects/{i}/feedback")
+def feedback_list(i: str):
+    from review_audio import alternative
+    root=Path(find(i)["path"])
+    audit=load(root/"audit.json")
+    with connect() as d:
+        rows=d.execute("select f.id,at,version,reason,status,payload from feedback f "
+                       "left join comparisons r on f.id=r.ticket where project=? order by f.id desc",(i,))
+        return dict(alternate=None if historical(root) else alternative(root,audit),
+                    items=[dict(dict(row),payload=json.loads(row["payload"]) if row["payload"] else None)
+                           for row in rows])
+
+
+@app.post("/projects/{i}/feedback/{n}/compare")
+def make_comparison(i:str,n:int):
+    return compare_score(i,n)
+
+
+@app.get("/projects/{i}/feedback/{n}/comparison")
+def listen_comparison(i:str,n:int):
+    ticket=feedback_item(i,n)
+    if not ticket["payload"]:
+        raise HTTPException(404)
+    root,audit=current_review(i,ticket["version"])
+    report=json.loads(ticket["payload"])
+    if audit["sha"]!=report["source"]:
+        raise HTTPException(409,"对照稿已过期")
+    return FileResponse(comparison_file(root,n,report),headers={"Cache-Control":"no-store"})
+
+
+class ReviewChoice(BaseModel):
+    version:str
+    revision:str
+    choice:str
+
+
+@app.post("/projects/{i}/feedback/{n}/review")
+def review_choice(i:str,n:int,b:ReviewChoice):
+    return review_comparison(i,n,b.version,b.revision,b.choice)
 
 
 @app.post("/projects/{i}/feedback")
