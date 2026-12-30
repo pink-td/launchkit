@@ -171,13 +171,8 @@ def plan_for(t):
     tag = t.snapshot("soundLock")["choose"]
     a = t.snapshot("mix" + tag)
     type_map = t.snapshot("typeMap") or {}
-    revisions = type_map.get("copy", {})
     for s in p["scenes"]:
-        if not s["events"] and str(s["id"]) in type_map.get("withdrawn", []):
-            s["withdrawCopy"] = True
-            s["words"] = ""
-        if s["events"] and str(s["id"]) in revisions:
-            s["words"] = revisions[str(s["id"])]
+        apply_caption(s,type_map)
     p.update(
         bpm=a["bpm"],
         score=tag,
@@ -185,6 +180,17 @@ def plan_for(t):
         typeMap=(t.snapshot("typeMap") or {}).get("typeMap", {}),
     )
     return p
+
+
+def apply_caption(s,type_map):
+    revisions = type_map.get("copy", {})
+    if not s["events"] and str(s["id"]) in type_map.get("withdrawn", []):
+        s["withdrawCopy"] = True
+        s["words"] = ""
+    if s["events"] and str(s["id"]) in revisions:
+        s["words"] = revisions[str(s["id"])]
+        if s["words"] and str(s["id"]) in type_map.get("copyAt",{}):
+            s["copyAt"] = type_map["copyAt"][str(s["id"])]
 
 
 class Blank:

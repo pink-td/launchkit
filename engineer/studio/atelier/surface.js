@@ -152,12 +152,12 @@ function showSurface(s,u,t,beat,pose,geometry,copy){
    C.save();C.globalAlpha=.14*Math.sin(k*Math.PI);fill(pose.light);C.restore()
  }
  render(second,xB-(1-k)*W*.42*horizontal,dyB,sizeB,ramp(0,.72,k),false);
- if(caption){
+ if(caption&&!(Math.round(t*30)<s.copyAt)){
     const size=clamp(150-text.length*5,86,138);
     C.save();const titleAdvance=titleWidth(text,size,800);
     const tw=titleAdvance;
-    const enter=clamp(u*s.seconds/.43);
-    const fade=(1-ramp(Math.min(2.33,s.seconds-.4),Math.min(2.65,s.seconds),u*s.seconds))*(1-close);
+    const enter=clamp((u*s.seconds-captionDelay(s))/.43);
+    const fade=(1-ramp(Math.min(captionDelay(s)+2.33,s.seconds-.4),Math.min(captionDelay(s)+2.65,s.seconds),u*s.seconds))*(1-close);
     const scale=Math.min(1,1660/tw);
     const x=mix(120+tw*scale/2,W-120-tw*scale/2,hx);
     local(x,top?108:H-119,scale,0,()=>kinetic(text,0,0,size,fg,enter,56,.46,800),fade);

@@ -202,7 +202,7 @@ function composeLive(s,u,t,beat,D,draw) {
      panel(s,t,[left,top,sw,sh],[-fw/2,-fh/2,fw,fh],Math.max(0,r),target&&age<.36);
    });
  }
- if(!copy)return;
+ if(!copy||Math.round(t*30)<s.copyAt)return;
  const direction=bottom?1:-1;
  const y0=bottom?H-pad*.5:pad*.5;
 
@@ -210,7 +210,7 @@ function composeLive(s,u,t,beat,D,draw) {
  C.save();
  const titleAdvance=titleWidth(copy,size,800);
  const scale=Math.min(1,(W-182)/Math.max(1,titleAdvance));
- const enter=clamp(u*s.seconds/.51),exit=last?0:ramp(s.seconds-.25,s.seconds,u*s.seconds);
+ const enter=clamp((u*s.seconds-captionDelay(s))/.51),exit=last?0:ramp(s.seconds-.25,s.seconds,u*s.seconds);
  const slide=(1-ease(enter))*direction*34;
  const alignLeft=safe.align==='left',right=safe.align==='right';
  const tw=titleAdvance*scale;

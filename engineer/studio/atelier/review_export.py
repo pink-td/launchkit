@@ -155,10 +155,11 @@ def review(f, dest):
         if digest(js) != meta["hash"]:
             raise ValueError("script mismatch")
         srcs.append(js)
+        from picture import apply_caption
+        apply_caption(s,text)
         if not s["events"]:
             continue
         # Keep the introduction. Withhold disputed and unsupported result captions.
-        s["words"] = text.get("copy", {}).get(str(i), s["words"])
         if i > 0 and (i in objections or not audit.get("finalFrameRead")):
             removed.append(i)
             s["words"] = ""

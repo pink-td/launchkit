@@ -19,9 +19,13 @@ function readingWindow(text,duration){
    latinToken.test(token)?Math.max(1.5,Array.from(token).length*.38):1),0);
  return Math.min(Math.max(.01,duration-.32),clamp(.48+units*.145,1.1,3.4));
 }
+function captionDelay(s){
+ return Number.isInteger(s.copyAt)?Math.max(0,s.copyAt-s.start)/30:0;
+}
 function liveLabel(s,u,t,text,pose,baseInk,sign,close){
  if(!text || close>=1)return;
- const duration=s.seconds,elapsed=u*duration;
+ const delay=captionDelay(s),duration=s.seconds-delay,elapsed=u*s.seconds-delay;
+ if(Math.round(t*30)<s.copyAt)return;
  const safe=plan.typeMap?.[s.id]||{};
  const size=clamp(165-Array.from(text).length*5.7,71,148);
  const h=readingWindow(text,duration);
@@ -51,7 +55,7 @@ function actorSurface(s,u,t,pose,copy,e,clock,paint,fg,close,geometry){
  const [[input,ink],[result,line]]=atlas;
  const text=copy===plan.brand&&s.end===plan.frames&&!s.attention?.readFrames?'':copy;
  const sign=(plan.typeMap?.[s.id]?.position==='bottom')?1:-1;
- const hold=readingWindow(text||"",s.seconds);
+ const hold=captionDelay(s)+readingWindow(text||"",s.seconds-captionDelay(s));
  const lockedCamera=["locked","advance"].includes(plan.paths?.[e.id]?.camera);
  const gutter=text?230*(lockedCamera?1:1-ramp(hold,hold+.32,u*s.seconds)):0;
  const top=sign===-1?gutter:0,room=H-gutter;
@@ -196,7 +200,7 @@ function nativeRun(s,u,t,pose,e,a,copy,clock){
  const text=s.end===plan.frames&&!s.attention?.readFrames&&copy===plan.brand?'':copy;
  if(text){
    const d=sign<0?0:H;
-   C.save();C.globalAlpha=1-ramp(1.42,1.86,u*s.seconds);
+   C.save();C.globalAlpha=1-ramp(1.42,1.86,u*s.seconds-captionDelay(s));
    fill(grad(0,d,0,d-sign*369,'rgba(8,9,18,.94)','rgba(8,9,18,.68)','rgba(8,9,18,0)'));C.restore();
    liveLabel(s,u,t,text,pose,'#fff',sign,close)
  }

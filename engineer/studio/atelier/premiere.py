@@ -284,7 +284,7 @@ async def review_cut(t):
     async def verify_copy(goal):
         return await evidence_titles(t, plan_for(t))
 
-    t.ledger.put("copyPolicy", digest([sha(HERE / "screening.py"), t.ledger.head("concert")]))
+    t.ledger.put("copyPolicy", digest([sha(HERE / "screening.py"), t.ledger.head("concert"), t.ledger.head("understanding")]))
     t.register("sourceCopy", "marketing", ["take", "cut", "copyPolicy"], verify_copy)
     t.register(
         "critique",
@@ -304,13 +304,15 @@ async def review_cut(t):
         correction = await t.execute("sourceCopy", "review")
         if (
             t.snapshot("typeMap").get("screened") != t.ledger.head("sourceCopy")
-            and correction["copy"]
+            and (correction["copy"] or correction.get("withdrawn"))
         ):
             old = t.snapshot("typeMap")
             t.ledger.put(
                 "typeMap",
                 dict(
-                    old, screened=t.ledger.head("sourceCopy"), copy=correction["copy"]
+                    old, screened=t.ledger.head("sourceCopy"), copy=correction["copy"],
+                    copyAt=correction.get("copyAt",{}),
+                    withdrawn=sorted(set(old.get("withdrawn",[])) | set(correction.get("withdrawn",[])))
                 ),
                 ["artDirection"],
             )

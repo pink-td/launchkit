@@ -33,3 +33,36 @@ class GroundedCopy(unittest.TestCase):
         for lines in ([],[self.line,self.line]):
             with self.assertRaises(ValueError):
                 grounded_copy(self.plan,["1"],dict(lines=lines))
+
+
+    def test_compound_onset_and_insufficient_time(self):
+        from screening import caption_policy
+        from picture import apply_caption
+        s = self.plan["scenes"][0]
+        s.update(start=20,end=134)
+        s["events"].append(dict(id=4,begin=60,stop=134,time=2.41))
+        policy = caption_policy(self.plan,self.review(event=[3,4]),{})
+        self.assertEqual(policy["copyAt"],{"1":73})
+        apply_caption(s,policy)
+        self.assertEqual(s["copyAt"],73)
+        s["end"] = 87
+        short = caption_policy(self.plan,self.review(event=[3,4]),{})
+        self.assertEqual(short["copy"],{"1":""})
+        self.assertNotIn("1",short["copyAt"])
+
+    def test_graphics_cannot_prove_their_own_claims(self):
+        from screening import caption_policy
+        from picture import apply_caption
+        scenes = [dict(id=i,events=[],words=w) for i,w in enumerate(
+            ["Studio","离线编辑","离线编辑","云同步","校验通过"])]
+        report = dict(sourceIndex=dict(repository="v",claims=[
+            dict(status="source_only",claim="离线编辑",evidence=["src"]),
+            dict(status="contested",claim="云同步",evidence=["docs"])]))
+        policy=caption_policy(dict(brand="Studio",scenes=scenes),
+                              dict(copy={},evidence="illustration"),report)
+        self.assertEqual(policy["withdrawn"],["2","3","4"])
+        self.assertEqual(policy["graphicEvidence"]["0"]["kind"],"brand")
+        self.assertEqual(policy["graphicEvidence"]["1"]["source"],0)
+        apply_caption(scenes[-1],policy)
+        self.assertTrue(scenes[-1]["withdrawCopy"])
+        self.assertEqual(scenes[-1]["words"],"")
