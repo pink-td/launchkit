@@ -238,6 +238,8 @@ def boot_worker(memory):
         )
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
+        # The isolated module otherwise picks up its mutable default tag again.
+        m.IMAGE = machine.IMAGE
         m.BASE = Path(tmp)
         p = m.BASE / "vm/guest.py"
         p.parent.mkdir()

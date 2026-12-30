@@ -76,6 +76,28 @@ class FrozenJob(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "original ledger"):
             Crew(self.repo)
 
+    async def test_dynamic_worker_keeps_frozen_image_and_fails_closed(self):
+        import machine
+        image="sha256:"+"2"*64
+        loader=build.importlib.util.spec_from_file_location
+        observed=[]
+        def spec(*args):
+            spec=loader(*args)
+            init=spec.loader.exec_module
+            def wrapped(module):
+                init(module)
+                def unavailable(memory):
+                    observed.append(module.IMAGE)
+                    raise RuntimeError("isolation unavailable")
+                module.VM=unavailable
+            spec.loader.exec_module=wrapped
+            return spec
+        with patch.object(machine,"IMAGE",image), patch.object(build.importlib.util,"spec_from_file_location",spec):
+            with self.assertRaisesRegex(RuntimeError,"isolation unavailable"):
+                with build.boot_worker(1400):
+                    self.fail("must not fall back to the host")
+        self.assertEqual(observed,[image])
+
     async def test_bad_metadata(self):
         p = self.root / "info.json"
         save(p, dict(load(p), ref="b"*40))
