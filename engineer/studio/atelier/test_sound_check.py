@@ -20,7 +20,11 @@ class SoundCheck(TestCase):
         self.scene["events"].append(dict(id=3,time=1.5,op="click"))
         self.score["ensemble"]=True
         part=self.score["parts"][0]
-        part.update(asWritten=True,essentialOnly=True)
+        import intent
+        options=intent.sound_offers(dict(scenes=[self.scene]),dict(music=dict(
+            soundSpace=[[0,"asWritten","preserve the solo"],[0,"essentialOnly","one contact"]])),[])
+        votes=intent.sound_vote(dict(soundVotes={k:[True,"protect the solo"] for k in options}),options)
+        intent.apply_sound(self.score,votes)
         part["tracks"]["bass"]=[[0,40,2,.6]]
         check_score(self.score,1)
         with TemporaryDirectory() as tmp:

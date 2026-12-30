@@ -152,3 +152,63 @@ def check_landings(plan,attention=None):
         if any(tr["start"] < scene["end"] and tr["end"] >= scene["start"]
                for tr in plan.get("actorTracks",[])):
             raise ValueError("remove independent overlay from drag detail")
+
+
+SOUND_SPACE = (
+    "音画争抢时可提出 soundSpace 数组，每项为[场号,选项,依据]。选项 essentialOnly 仅自动配硬同步拟音，"
+    "asWritten 取消本场自动加奏，保留原谱、手写音效。无需要时省略。"
+)
+
+
+def space_rows(data,ctx):
+    proposals = data.get("soundSpace",[])
+    if not isinstance(proposals,list):
+        raise ValueError("soundSpace must be an array")
+    rows = {}
+    for item in proposals:
+        if not isinstance(item,list) or len(item)!=3:
+            raise ValueError("soundSpace needs scene, option and rationale")
+        scene,option,reason = item
+        if (type(scene)!=int or not 0<=scene<len(ctx["scenes"])
+                or option not in ("asWritten","essentialOnly") or (scene,option) in rows):
+            raise ValueError("unknown or repeated soundSpace choice")
+        rows[scene,option] = fields(dict(reason=reason),"reason")["reason"]
+    return rows
+
+
+def sound_offers(ctx,offers,replies):
+    choices = {}
+    def collect(author,data,key):
+        for (scene,option),reason in space_rows(data,ctx).items():
+            choices[f"{key}.{scene}.{option}"] = dict(scene=scene,option=option,author=author,reason=reason)
+    for role,offer in offers.items():
+        collect(role,offer,role)
+    for reply in replies:
+        if reply["response"]["decision"]!="reject":
+            collect(reply["receiver"],reply["response"],"reply-"+reply["sender"])
+    return choices
+
+
+def sound_vote(data,choices):
+    votes = data.get("soundVotes",{})
+    if not isinstance(votes,dict) or votes.keys()!=choices.keys():
+        raise ValueError("soundVotes must cover every proposal exactly once")
+    result = {}
+    for key,candidate in choices.items():
+        row=votes[key]
+        if not isinstance(row,list) or len(row)!=2 or type(row[0])!=bool:
+            raise ValueError("soundVotes requires [boolean, reason]")
+        why=fields(dict(reason=row[1]),"reason")["reason"]
+        result[key]=dict(candidate,accepted=row[0],decision=why)
+    return result
+
+
+def apply_sound(score,decisions):
+    """Apply the director's accepted constraints without rewriting a single note."""
+    for row in decisions.values():
+        if not row["accepted"]:
+            continue
+        i,option = row["scene"],row["option"]
+        if type(i)!=int or not 0<=i<len(score["parts"]) or option not in ("asWritten","essentialOnly"):
+            raise ValueError("stale sound decision")
+        score["parts"][i][option]=True

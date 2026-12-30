@@ -551,6 +551,9 @@ def register_audio(t):
             )
         )
         prompt += " events每行是事件号、动作秒、动效师提交的结果转折秒。用旋律回应结果，保留弱起与呼吸。开头要有明确辨识度的动机。请为各段写出不同的句尾和力度。必须严格使用已定bpm。曲谱中全部key只能来自给定清单，不得嵌套额外层级。"
+        sound_decisions=meeting["brief"].get("soundDecisions",{}) if "direction" in plan else {}
+        if sound_decisions:
+            prompt += "已采纳的声音约束将用于两版配乐，按裁决创作，勿以手写音效填回刻意留白。" + J(sound_decisions)
         if "direction" in plan:
             prompt += ("每个 part 可独立设置布尔 asWritten=true 只演奏原谱，不自动添加打击、铺底及旋律回应。"
                        "如需无鼓段还须省去谱内鼓轨。essentialOnly=true 只给硬同步事件自动配拟音。"
@@ -576,6 +579,9 @@ def register_audio(t):
                 fail = "修复" + str(ex)[:200]
         else:
             raise ValueError(fail)
+        if sound_decisions:
+            from intent import apply_sound
+            apply_sound(score,sound_decisions)
         score["sync"] = meeting["brief"]["hits"]
         score["turns"] = {k:v["turn"] for k,v in blocks.items()}
         save(t.path / ("composition" + tag + ".json"), score)

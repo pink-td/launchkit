@@ -32,10 +32,12 @@ class CameraMeeting(IsolatedAsyncioTestCase):
             return await jobs[name](goal)
         key = "reply-builder.1"
         responses = [
-            dict(decision="counter",reason="keep both regions",steady=[[1,"verify readback"]]),
+            dict(decision="counter",reason="keep both regions",steady=[[1,"verify readback"]],
+                 soundSpace=[[1,"essentialOnly","let the result read without click clutter"]]),
             dict(decisions=dict(motion="hold",music="extend",builder="use recording"),
                  native=[],hits=[],adopt=["music.2"],reason="continuous feedback",
-                 cameraVotes={key:[True,"keep the output visible"]}),
+                 cameraVotes={key:[True,"keep the output visible"]},
+                 soundVotes={"reply-builder.1.essentialOnly":[True,"preserve the phrase"]}),
         ]
         rows = [[i,.5]+[.5]*9 for i in range(4)]
         responses += [dict(idea="ignore vote",moves=rows),
@@ -56,6 +58,24 @@ class CameraMeeting(IsolatedAsyncioTestCase):
         self.assertNotIn("camera",result["tracks"]["2"])
         self.assertEqual(team.llm.await_count,4)
         self.assertEqual(team.note.call_count,1)
+        rulings=meeting["brief"]["soundDecisions"]
+        self.assertEqual(rulings["reply-builder.1.essentialOnly"]["author"],"motion")
+        parts=[{} for _ in plan["scenes"]]
+        intent.apply_sound(dict(parts=parts),rulings)
+        self.assertEqual(parts,[{},dict(essentialOnly=True),{},{}])
+
+    def test_sound_rejection_unresolved_and_invalid_proposal(self):
+        ctx=dict(scenes=[{}])
+        choices=intent.sound_offers(ctx,dict(motion=dict(soundSpace=[[0,"asWritten","no added beat"]])),[])
+        with self.assertRaises(ValueError):
+            intent.sound_vote({},choices)
+        decisions=intent.sound_vote(dict(soundVotes={"motion.0.asWritten":[False,"needs the response"]}),choices)
+        score=dict(parts=[{}])
+        intent.apply_sound(score,decisions)
+        self.assertEqual(score["parts"],[{}])
+        for proposal in [[0,"unknown","why"],[True,"asWritten","why"],[0,"asWritten",""]]:
+            with self.assertRaises(ValueError):
+                intent.space_rows(dict(soundSpace=[proposal]),ctx)
 
     def test_reject_does_not_create_a_replacement_or_new_material(self):
         ctx = dict(events=[dict(id=4)])

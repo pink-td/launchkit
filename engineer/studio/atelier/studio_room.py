@@ -113,6 +113,7 @@ def compact(data):
 def validate(offer, role, ctx):
     if "direction" in ctx:
         intent.steady_rows(offer,ctx)
+        intent.space_rows(offer,ctx)
     proposals(offer,ctx.get("timing",[]))
     if not isinstance(offer.get("idea"), str) or not offer["idea"].strip():
         raise ValueError("missing idea")
@@ -235,7 +236,7 @@ def feasible_vote(vote,bounds,choices):
 
 
 def register(t):
-    t.ledger.put("roomPolicy", dict(api=4, engine=sha(Path(__file__).with_name("phrasing.py"))))
+    t.ledger.put("roomPolicy", dict(api=5, engine=sha(Path(__file__).with_name("phrasing.py"))))
 
     async def survey(goal):
         from types import SimpleNamespace
@@ -284,7 +285,7 @@ def register(t):
                 schema["steady"] = []
             spec = (
                 RULES[who]
-                + (intent.STEADY if "direction" in ctx else "")
+                + (intent.STEADY + intent.SOUND_SPACE if "direction" in ctx else "")
                 + (" 没有实拍事件。hits 只能为空数组，场号不能用作事件号；仅按图形节奏编曲。" if not ctx["events"] else "")
                 + " 严格按此顶层 JSON schema 输出，不得增加嵌套，字段名区分大小写。示意值自定，shots 若存在必须展开为"
                 + str(len(ctx["scenes"]))
@@ -322,6 +323,7 @@ def register(t):
                     proposals(x,ctx["timing"])
                     if "direction" in ctx:
                         intent.steady_rows(x,ctx)
+                        intent.space_rows(x,ctx)
                     if (
                         x["decision"] not in ("accept", "counter", "reject")
                         or not x["reason"]
@@ -337,7 +339,7 @@ def register(t):
                     + " 你的方案 "
                     + str(offers.get(dst, {}).get("idea", ""))
                     + "。选择 decision 为 accept、counter 或 reject，给 reason 和具体 alternative。须以真实事件为依据。"
-                    + (intent.STEADY + J(o.get("steady",[])) if "direction" in ctx else "")
+                    + (intent.STEADY + intent.SOUND_SPACE + J({k:o.get(k,[]) for k in ("steady","soundSpace")}) if "direction" in ctx else "")
                     + " 对方提议的时长调整 " + J(o.get("edits",[]))
                     + " 如有改案请用 edits，若拒绝则勿复述原提案。" + EDIT_BRIEF + J(compact(ctx)),
                     check,
@@ -362,10 +364,15 @@ def register(t):
         request = ("另按 cameraVotes 对象逐键裁决以下稳镜建议，值为[是否采纳的布尔值,具体理由]。"
                    + J(camera)) if camera else ""
 
+        sound = intent.sound_offers(ctx,offers,replies) if "direction" in ctx else {}
+        if sound:
+            request += "另用 soundVotes 对象逐键裁决声音建议，值为[布尔值,具体依据]。" + J(sound)
+
         def check(d):
             feasible_vote(d,ctx["timing"],choices)
             if "direction" in ctx:
                 intent.camera_vote(d,camera)
+                intent.sound_vote(d,sound)
             if not d["reason"] or not isinstance(d["decisions"], dict):
                 raise ValueError("reason decisions")
             for k in roles:
@@ -399,6 +406,7 @@ def register(t):
         )
         if "direction" in ctx:
             vote["cameraDecisions"] = intent.camera_vote(vote,camera)
+            vote["soundDecisions"] = intent.sound_vote(vote,sound)
         shots = offers["motion"]["shots"]
         for i in vote["native"]:
             shots[i]["treatment"] = "native"
