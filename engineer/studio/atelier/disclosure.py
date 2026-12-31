@@ -67,6 +67,16 @@ def disclose(t, plan, shots, frames):
         repo = sha(t.src)
     if take.get("sourceHash") and repo != take["sourceHash"]:
         raise ValueError("capture belongs to another source revision")
+    invocation = None
+    if take.get("mode")=="invocation":
+        import call_evidence
+        from writers import filming_spec
+        proof=take["invocation"]
+        call_evidence.verify(proof,sha(t.src),filming_spec(t))
+        invocation=call_evidence.summary(proof)
+        if inspection.get("invocation")!=invocation:
+            raise ValueError("unreviewed invocation record")
+    recorded=False
     for scene, shot in zip(plan["scenes"], shots, strict=True):
         if shot["scene"] != scene["id"]:
             raise ValueError("scene attribution mismatch")
@@ -93,6 +103,19 @@ def disclose(t, plan, shots, frames):
                         fragments=fragments, frame=scene["study"]["frame"],
                         source=support) if fragments else
                    support if live else dict(replaced="原创图形解释")))
+        if "observedCall" in scene:
+            item=scene["observedCall"]
+            if (not invocation or live or scene["events"] or
+                    call_evidence.binding(invocation,item["case"])!=item):
+                raise ValueError("invocation cannot be attributed to this scene")
+            recorded |= item["case"]=="positive"
+            shot["provenance"].update(nonUI=dict(ref=item["ref"],case=item["case"],entry=item["entry"]),
+                                      boundary="原始调用的图形解释，仅证明所列样本，非界面实拍")
+    if invocation and not recorded:
+        raise ValueError("missing illustrated invocation")
     paths = list(dict.fromkeys(s["provenance"]["path"] for s in shots))
+    if invocation:
+        return dict(path="C",paths=paths,evidenceKind="nonUI",invocation=invocation["ref"],
+                    boundary="原始调用结果的图形解释，非界面实拍；仅限本次输入输出")
     return dict(path=paths[0] if len(paths)==1 else "mixed", paths=paths,
                 boundary=" · ".join(LIMIT[k] for k in paths))

@@ -128,6 +128,12 @@ def caption_policy(plan, reviewed, report):
         if text.casefold() == plan["brand"].strip().casefold():
             graphics[key] = dict(kind="brand",text=text)
             continue
+        call=s.get("observedCall")
+        if (call and call["case"]=="positive" and text not in seen
+                and text==call["observation"]["stdout"].strip() and len(text)<=14):
+            graphics[key] = dict(kind="invocation",ref=call["ref"],text=text)
+            seen.add(text)
+            continue
         source = next((i for i,c in enumerate(claims) if c.get("status")=="source_only"
                        and c.get("claim")==text and c.get("evidence")),None)
         if source is not None and text not in seen:

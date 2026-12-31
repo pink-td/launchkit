@@ -259,12 +259,18 @@ def attach(t):
 
     async def media(goal):
         a = t.snapshot("take")
-        if a.get("unavailable"):
+        if a.get("unavailable") or a.get("mode")=="invocation":
             return dict(duration=0, events=[])
         return await asyncio.to_thread(geometry, t.path / a["folder"])
 
     async def verify(goal):
         proof = t.snapshot("take")
+        if proof.get("mode")=="invocation":
+            import call_evidence
+            item=proof["invocation"]
+            call_evidence.verify(item,sha(t.src),filming_spec(t))
+            return dict(usable=[],reject=[],pickup="",invocation=call_evidence.summary(item),
+                        limits="只解释所列样本输入与返回值，不展示伪终端、虚构图形界面或推断其他能力。")
         if not proof.get("folder"):
             return dict(
                 usable=[],
@@ -389,6 +395,9 @@ def attach(t):
                 raise ValueError("已有可用实拍却没有采用；说明缺口或选择有效事件")
             d["scenes"] = unique_actions(d["scenes"], evidence["usable"])
             compiled = compile_cut(d, a)
+            if evidence.get("invocation"):
+                import call_evidence
+                call_evidence.bind(compiled,d,evidence["invocation"])
             if autonomous:
                 from phrasing import check_story_time
                 check_story_time(d)
@@ -427,6 +436,9 @@ def attach(t):
             prompt = prompt.replace("跨镜头连续变化", "交接目的与手法，可保持固定构图")
             prompt = prompt.replace("让动作触发下一种形态、布局或材质，动词直接变为对象，产品结果带来情绪高潮。短中文词嵌入视觉运动", "依据可见结果组织情绪和视线。文字服务主焦点")
             prompt += intent.EDIT
+        if evidence.get("invocation"):
+            prompt += ("非 UI 产品，只有真实调用证据。严禁模拟终端或界面。至少一场解释正例结果，"
+                       "对应场景用 observation 写 positive 或 negative，use 一律为空。未引用的场景省略 observation。")
         data = await t.decide(
             "director",
             prompt
@@ -444,6 +456,9 @@ def attach(t):
             valid=check,
         )
         plan = compile_cut(data, a) | {"durationReason": data.get("durationReason", "")}
+        if evidence.get("invocation"):
+            import call_evidence
+            call_evidence.bind(plan,data,evidence["invocation"])
         if autonomous:
             direction = intent.decision(data, plan, t.snapshot("story"))
             early=t.snapshot("soundBrief").get("soundPlan")

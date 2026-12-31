@@ -175,6 +175,9 @@ def shots(t):
                 scene=ctx["story"][i],
                 last=i == len(p["scenes"]) - 1,
             )
+            if s.get("observedCall"):
+                dataFor["observedCall"] = s["observedCall"]
+                dataFor["boundary"] = "以数据图形解释该次输入输出。禁止绘制伪终端、虚构界面或其他测试结果。"
             if "attention" in s:
                 dataFor["attention"] = s["attention"]
             vote = (t.snapshot("concert") or {}).get("brief", {})

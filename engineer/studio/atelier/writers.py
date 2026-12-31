@@ -665,6 +665,19 @@ async def capture(t, goal):
         else:
             options = await choose(t,desc,inventory)
         choice = options.copy()
+        if choice.get("scale")=="invocation":
+            import call_evidence
+            t.note("director","builder","brief",dict(spec=spec,extra=goal,options=choice))
+            try:
+                proof=await asyncio.to_thread(call_evidence.execute,t,choice["invocation"],spec)
+                call_evidence.verify(proof,source,spec)
+            except (ValueError,RuntimeError,OSError,TimeoutError) as exc:
+                issue=capture_scope.issue("evidence",str(exc))
+                t.note("builder","director","stop",issue)
+                return dict(unavailable=[issue],limit="原始调用未核实，不能用图形冒充结果")
+            t.note("builder","director","invocation",dict(ref=proof["ref"],entry=proof["spec"]["entry"]))
+            return dict(mode="invocation",requestedRoute="A",sourceHash=source,invocation=proof,
+                        workOrder=dict(choice=choice,extra=goal,spec=digest(spec)))
         if replay and choice.get("order")!=prior["workOrder"].get("choice",{}).get("order"):
             choice = dict(order=[prior["workOrder"]["executed"]],reason="沿用已有的实际执行路线")
         desc += " 初始取材方案，若改派以导演新要求为准 " + J(choice)[:900]
@@ -821,15 +834,27 @@ async def capture(t, goal):
 
 def register_capture(t):
     register_story(t)
-    t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),scope=sha(HERE/"scope_plan.py"),
+    def check_take(d):
+        if d.get("mode")=="invocation":
+            import call_evidence
+            try:
+                call_evidence.verify(d["invocation"],sha(t.src),filming_spec(t))
+            except (ValueError,TypeError,KeyError):
+                return False
+            return True
+        if "folder" in d:
+            return matches_order(t,d,filming_spec(t),sha(t.src)) and valid_take(t,d)
+        return bool(d.get("unavailable"))
+
+    t.ledger.put("capturePolicy",dict(invocation=sha(HERE/"call_evidence.py"),runner=sha(HERE/"call_guest.py"),
+                                      mount=sha(HERE/"showcase.py"),scope=sha(HERE/"scope_plan.py"),
                                       activity=sha(HERE/"guest_ext.py"),camera=sha(HERE/"reel.py"),boundaries=sha(HERE/"capture_scope.py"),api=6))
     t.register(
         "take",
         "builder",
         ["design", "scout","story","understanding","capturePolicy"],
         lambda g: capture(t, g),
-        lambda d: (matches_order(t,d,filming_spec(t),sha(t.src)) and valid_take(t,d))
-                  if "folder" in d else bool(d.get("unavailable")),
+        check_take,
     )
 
 
