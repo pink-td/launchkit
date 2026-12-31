@@ -183,7 +183,7 @@ class Expedition:
             raise ValueError("missing recorded inputs")
         with vm(1500) as v:
             self.v = v
-            v.serve()
+            v.serve(self.f/"dependencies.jsonl")
             if v.load(self.archive)["status"] != 0:
                 raise ValueError("source unpack")
             op(v, "init")
@@ -262,7 +262,7 @@ class Expedition:
         t = self.t
         with vm(1500) as v:
             self.v = v
-            v.serve()
+            v.serve(self.f/"dependencies.jsonl")
             if v.load(self.archive)["status"] != 0:
                 raise RuntimeError("cannot unpack")
             await asyncio.to_thread(op, v, "init")

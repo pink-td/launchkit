@@ -13,9 +13,10 @@ class Gateway(packages.Broker):
     def answer(self, path):
         for n in range(3):
             status, mime, b = super().answer(path)
-            if status not in (403, 429, 500, 502, 503, 504):
+            if self.closed.is_set() or status not in (429, 500, 502, 503, 504) or n == 2:
                 break
-            time.sleep(n + 1)
+            if self.closed.wait(n + 1):
+                break
         if status != 200:
             print("dependency", hashlib.sha256(str(path).encode()).hexdigest()[:16], status, self.count, self.limit, flush=True)
         return status, mime, b
@@ -298,6 +299,8 @@ def command(v, cmd, seconds, log):
         result = v.rpc("check", log=result["log"])
         log.write_text(result["output"], "utf8")
     log.write_text(result["output"], "utf8")
+    if result["status"] == "running":
+        raise TimeoutError(log.name + " exceeded " + str(seconds) + "s")
     if result["status"] != 0:
         raise RuntimeError(log.name + " " + result["output"][-500:])
 
@@ -343,7 +346,7 @@ def build(repo, module=None):
         return
     save(f / "source.json", info)
     with vm() as v:
-        v.serve()
+        v.serve(f/"dependencies.jsonl")
         r = v.load(z)
         if r["status"] != 0:
             raise ValueError(r)

@@ -271,7 +271,7 @@ def recover_layers(t, take, assets, requested):
         if simulated:
             deploy(v,t.path)
         else:
-            v.serve()
+            v.serve(t.path/"dependencies.jsonl")
             if v.load(t.src)["status"] != 0:
                 raise ValueError("no snapshot")
         op(v, "init")

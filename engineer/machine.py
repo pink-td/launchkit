@@ -45,12 +45,24 @@ class VM:
     def upload(self,path,dest):
         with path.open('rb') as f:return self.rpc('push',stream=f,dest=dest,size=path.stat().st_size,timeout=155)
     def load(self,src):
+        import zipfile
+        from source import save,sha
+        with zipfile.ZipFile(src) as archive:
+            entries = archive.infolist()
+            expanded = sum(item.file_size for item in entries)
+            if expanded > 1200*1024**2 or len(entries) > 95000:
+                raise ValueError("checkout expansion budget")
+            journal = getattr(getattr(self,"broker",None),"journal",None)
+            if journal:
+                save(journal.with_name("checkout.json"),dict(sha256=sha(src),size=src.stat().st_size,
+                     entries=len(entries),expanded=expanded,maxEntries=95000,maxExpanded=1200*1024**2))
         self.upload(src,'/tmp/source.zip')
         # Extract in the untrusted guest only. No paths or symlinks are copied back.
         return self.shell("unzip -qo /tmp/source.zip -d /tmp/checkout && cp -a /tmp/checkout/*/. /work/ && rm /tmp/source.zip && chown -R pilot:pilot /work && ls -A | head -80",62)
-    def serve(self):
+    def serve(self,journal=None):
         from packages import Broker
         self.broker=Broker()
+        self.broker.journal=journal
         def worker():
             p=run('exec','-i',self.name,'python','-u','/bridge.py','cache')
             self.workers.append(p)
@@ -68,6 +80,7 @@ class VM:
     def close(self):
         if self.dead:return
         self.dead=True
+        if hasattr(self,"broker"):self.broker.closed.set()
         with contextlib.suppress(Exception):cmd('rm','-f','-v',self.name)
         for p in self.workers+[self.proc]:
             with contextlib.suppress(Exception):
