@@ -35,6 +35,10 @@ def geometry(take):
     for row in a["events"]:
         if "input" in row:
             event=dict(row["input"],at=row["time"],id=len(events))
+            if "observedUntil" in row:
+                event["until"]=row["observedUntil"]
+            if "settling" in row:
+                event["settling"]=row["settling"]
             if event["op"]=="drag":
                 gesture=next(gestures,None)
                 if gesture:
@@ -206,6 +210,11 @@ def compile_cut(d, assets):
                     begin=offset,
                     stop=stop,
                 )
+                settling = e.get("settling") or {}
+                last = settling.get("lastMotion")
+                if (settling.get("status")=="idle" and type(last) in (float,int)
+                        and e["at"]<=last<hi):
+                    evt["resultPhase"] = (last-lo)/(hi-lo)
                 events.append(evt)
                 s["events"].append(evt)
                 boxes = [
@@ -383,7 +392,9 @@ def attach(t):
             if autonomous:
                 from phrasing import check_story_time
                 check_story_time(d)
-                intent.decision(d, compiled, t.snapshot("story"))
+                direction = intent.decision(d, compiled, t.snapshot("story"))
+                from phrasing import constraints
+                constraints(intent.attach(compiled,direction))
             if a["events"]:
                 lead = next(i for i, r in enumerate(d["scenes"]) if r["use"])
                 if (
@@ -401,7 +412,7 @@ def attach(t):
                     if any(i not in evidence["usable"] for i in s["use"]):
                         raise ValueError("only use ids " + J(evidence["usable"]))
 
-        prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。说明结果观察、情绪停顿和乐句边界。图形场注明新增信息，禁止靠复制画面凑够最低片长。若证据少，主动要求补拍或缩小承诺。"
+        prompt += "根据故事信息、动作和乐句决定每一段实际秒数，交付时用 durationReason 说明为何观众需要这段时长。settling.status=limit 代表观察超时而非完成；lastMotion 是原片最近运动时刻，不证明结果。说明结果观察、情绪停顿和乐句边界。图形场注明新增信息，禁止靠复制画面凑够最低片长。若证据少，主动要求补拍或缩小承诺。"
         context.append(t.snapshot("soundBrief"))
         context.append(t.snapshot("plates"))
         context.append(dict(verifiedMount=verified_mount(t,t.snapshot("take"),load(t.path/t.snapshot("take")["folder"]/"recipe.json")) if t.snapshot("take").get("folder") else None))

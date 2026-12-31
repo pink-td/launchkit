@@ -118,7 +118,7 @@ def measure_responses(folder, plan):
                 with Image.open(io.BytesIO(data)) as image:
                     endpoints.append(np.asarray(image.convert("RGB").resize((1536,864))))
             from reading import change_box
-            box = change_box(*endpoints,event["bands"][1])
+            box = change_box(*endpoints,event["bands"][1],event["bands"][0])
             if box:
                 event["resultBox"] = box
             if not event.get("splitBySpace"):

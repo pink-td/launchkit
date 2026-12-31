@@ -183,11 +183,49 @@ def drag_input(a):
         rec.setdefault("gestures",[]).append(dict(start=points[0][1],end=points[-1][1],points=points))
 
 
+def response_wait(state, now, deadline, active, last_motion):
+    """A cursor blink or a single repainted frame must not restart the wait."""
+    stamps = state["frames"]
+    elapsed = now-state["start"]
+    if active:
+        last_motion = now
+    elif len(stamps)>=3 and elapsed-stamps[-3][0]<=.28:
+        last_motion = max(last_motion or 0,state["start"]+stamps[-1][0])
+    if last_motion is None or now-last_motion>=.58:
+        return "idle",last_motion
+    if now>=deadline:
+        return "limit",last_motion
+    return "wait",last_motion
+
+
+def settle_response():
+    begin = instant()
+    deadline = begin+3
+    last_motion = None
+    while True:
+        try:
+            active = js("""document.getAnimations().some(a=>{
+              if(a.playState!=='running' || !a.effect || !a.effect.target ||
+                 !Number.isFinite(a.effect.getComputedTiming().endTime))return false;
+              const b=a.effect.target.getBoundingClientRect();
+              return b.width>0&&b.height>0&&b.right>0&&b.bottom>0&&b.left<innerWidth&&b.top<innerHeight
+            })""") is True
+        except ValueError:
+            active = False
+        now = instant()
+        status,last_motion = response_wait(rec,now,deadline,active,last_motion)
+        if status!="wait":
+            return dict(status=status,extra=round(now-begin,4),active=active,
+                        lastMotion=round(last_motion-rec["start"],5) if last_motion is not None else None,
+                        frameCount=len(rec["frames"]))
+        time.sleep(.08)
+
+
 def perform(actions):
     if globals().get("_replay_hover") is not None:
         release_replay_hover()
     rows = []
-    for a in actions[:25]:
+    for position,a in enumerate(actions[:25]):
         op = a["op"]
         if op == "goto":
             route = a["route"]
@@ -226,9 +264,15 @@ def perform(actions):
             action(dict(a, op="click") if op == "button" else a)
         time.sleep(0.48)
         if rec:
+            if position==min(25,len(actions))-1:
+                time.sleep(.75)
+            if op in ("click","button","key","fill","type","drag"):
+                rec["events"][-1]["settling"]=settle_response()
             rec["events"][-1]["after"]=camera_context(a)
+            rec["events"][-1]["observedUntil"]=round(instant()-rec["start"],5)
         rows.append(a)
-    time.sleep(0.75)
+    if not rec or not rows:
+        time.sleep(0.75)
     state = sample()
     log_event(
         dict(

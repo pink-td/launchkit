@@ -822,7 +822,7 @@ async def capture(t, goal):
 def register_capture(t):
     register_story(t)
     t.ledger.put("capturePolicy",dict(mount=sha(HERE/"showcase.py"),scope=sha(HERE/"scope_plan.py"),
-                                      activity=sha(HERE/"guest_ext.py"),boundaries=sha(HERE/"capture_scope.py"),api=6))
+                                      activity=sha(HERE/"guest_ext.py"),camera=sha(HERE/"reel.py"),boundaries=sha(HERE/"capture_scope.py"),api=6))
     t.register(
         "take",
         "builder",

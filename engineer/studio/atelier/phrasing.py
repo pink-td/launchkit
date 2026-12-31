@@ -31,7 +31,7 @@ def result_window(scene, frames):
     a,b=last["begin"],last["stop"]
     lo=round(frames*(a-start)/original)
     hi=round(frames*(b-start)/original)
-    phase=(30*last["time"]-a)/(b-a)
+    phase=max((30*last["time"]-a)/(b-a),last.get("resultPhase",0))
     return hi-math.ceil(lo+(hi-lo)*phase-1e-8)
 
 
@@ -59,7 +59,9 @@ def constraints(plan):
             while minimum<=maximum and result_window(scene,minimum)<reading:
                 minimum+=1
             if minimum>maximum:
-                raise ValueError(f"scene {scene['id']} needs a new cut for result reading")
+                raise ValueError(f"scene {scene['id']} needs a new cut for result reading: "
+                                 f"最多可观察 {result_window(scene,maximum)} 帧，需要 {reading} 帧，"
+                                 "给结果留足时长，或收窄动作后重剪")
         allowed.append([scene["id"], original, minimum, maximum])
     return allowed
 

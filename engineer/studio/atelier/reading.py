@@ -14,7 +14,7 @@ def rgb(data, size=None):
         return np.asarray(im)
 
 
-def change_box(before,after,band):
+def change_box(before,after,band,trigger=None):
     """Find the final response inside the independently measured output band."""
     if len(band)!=4 or any(type(v) not in (float,int) or not math.isfinite(v) for v in band):
         return None
@@ -26,8 +26,24 @@ def change_box(before,after,band):
     yy,xx = np.nonzero(np.abs(a-b).max(axis=2)>=48)
     if len(xx)<8:
         return None
-    return [max(0,x+int(xx.min())-16),max(0,y+int(yy.min())-12),
-            min(1536,x+int(xx.max())+17),min(864,y+int(yy.max())+13)]
+    box = [max(0,x+int(xx.min())-16),max(0,y+int(yy.min())-12),
+           min(1536,x+int(xx.max())+17),min(864,y+int(yy.max())+13)]
+    # Expand beyond a measured band only where actual changes cross its edge.
+    for axis,coords,origin in ((0,xx,x),(1,yy,y)):
+        stop = axis+2
+        if origin+coords.min() >= band[axis]:
+            box[axis] = max(box[axis],band[axis])
+        if origin+coords.max() < band[axis]+band[stop]:
+            box[stop] = min(box[stop],band[axis]+band[stop])
+    # Padding on a separate result must not reproduce fragments of the control row.
+    if trigger:
+        for axis in (0,1):
+            stop = axis+2
+            if trigger[axis]+trigger[stop] <= band[axis]:
+                box[axis] = max(box[axis],trigger[axis]+trigger[stop])
+            elif band[axis]+band[stop] <= trigger[axis]:
+                box[stop] = min(box[stop],trigger[axis])
+    return box if box[0]<box[2] and box[1]<box[3] else None
 
 
 def probes(before, after, box):

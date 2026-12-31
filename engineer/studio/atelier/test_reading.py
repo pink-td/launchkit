@@ -41,6 +41,12 @@ class Reading(unittest.TestCase):
         new = old.copy()
         new[480:492,100:199]=0
         box = change_box(old,new,[50,380,260,150])
+        bounded = change_box(old,new,[50,478,260,70],[50,438,260,40])
+        self.assertEqual(bounded[1],478)
+        distant = change_box(old,new,[50,478,260,70],[50,120,260,40])
+        self.assertEqual(distant[1],478)
+        overflow = change_box(old,new,[50,486,260,70],[50,120,260,40])
+        self.assertLessEqual(overflow[1],480)
         self.assertTrue(box[1] < 480 < box[3] and box[2] >= 199)
         points = probes(old,new,box)
         mark = dict(projection=4,crop=[0,0,1536,864],matrix=[1.25,0,0,1.25,0,0],lightInk=True)
