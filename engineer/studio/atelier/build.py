@@ -1,7 +1,7 @@
 """Isolated web build. Discover same-owner companion frontends; freeze inputs."""
 
 from source import *
-import argparse, base64, shlex, importlib.util, tempfile, contextlib
+import argparse, hashlib, base64, shlex, importlib.util, tempfile, contextlib
 import machine, packages
 
 
@@ -17,7 +17,7 @@ class Gateway(packages.Broker):
                 break
             time.sleep(n + 1)
         if status != 200:
-            print("dependency", path[:105], status, self.count, self.limit, flush=True)
+            print("dependency", hashlib.sha256(str(path).encode()).hexdigest()[:16], status, self.count, self.limit, flush=True)
         return status, mime, b
 
 

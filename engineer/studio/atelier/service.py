@@ -1,5 +1,6 @@
 """CLI and React share the same SQLite project registry and worker executable."""
 
+import stat
 import argparse, sqlite3, threading, time, subprocess, uuid, sys, os, hashlib, json, re
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
@@ -34,11 +35,33 @@ def connect():
         db.close()
 
 
+def checked_folder(project):
+    i=project["id"]
+    folder=Path(project["path"])
+    repo=safe(project["repo"])
+    legacy=historical(folder)
+    expected=(folder.parent if legacy else ROOT/"_jobs"/i)/repo.replace("/","--")
+    if folder!=expected or folder.resolve()!=expected.absolute() or legacy!=(len(i)==18):
+        raise ValueError("job directory does not match registry")
+    if not re.fullmatch("[0-9a-f]{18}|[0-9a-f]{32}",i):
+        raise ValueError("invalid registry id")
+    for name in ("ledger.db","ledger.db-wal","ledger.db-shm","ledger.db-journal"):
+        path=folder/name
+        try:
+            info=path.lstat()
+        except FileNotFoundError:
+            continue  # SQLite can remove a sidecar when the last connection closes.
+        if path.resolve()!=path.absolute() or info.st_nlink!=1 or not stat.S_ISREG(info.st_mode):
+            raise ValueError("ledger must be private to the job")
+    return folder
+
+
 def find(pid):
     with connect() as d:
         row = d.execute("select * from projects where id=?", (pid,)).fetchone()
     if not row:
         raise HTTPException(404)
+    checked_folder(row)
     return dict(row)
 
 
@@ -191,7 +214,7 @@ def action(i, cmd):
         a=d.execute("select * from projects where id=?",(i,)).fetchone()
         if not a:
             raise HTTPException(404)
-        folder = Path(a["path"]).parent
+        folder = checked_folder(a).parent
         folder.mkdir(parents=True, exist_ok=True)
         if cmd=="cancel" and a["state"] in ("stopping","cancelled"):
             pass
@@ -231,7 +254,7 @@ def local_asset(folder,key):
     if any(part in (".","..") for part in key.split("/")):
         return None
     path=folder/key
-    if path.resolve()!=folder.resolve()/key or not path.is_file():
+    if path.resolve()!=folder.resolve()/key or not path.is_file() or path.stat().st_nlink!=1:
         return None
     return path
 
@@ -297,12 +320,9 @@ def inventory(i):
     if not isinstance(i,str) or not re.fullmatch(r"[a-f0-9]{18}|[a-f0-9]{32}",i):
         raise ValueError("invalid project id")
     project=find(i)
-    folder=Path(project["path"])
+    folder=checked_folder(project)
     repo=safe(project["repo"])
     legacy=historical(folder)
-    expected=(folder.parent if legacy else ROOT/"_jobs"/i)/repo.replace("/","--")
-    if folder!=expected or folder.resolve()!=expected.absolute() or legacy!=(len(i)==18):
-        raise ValueError("job directory does not match registry")
     audit=local_asset(folder,"audit.json")
     audit_hash=sha(audit) if audit else None
     if audit and load(audit).get("repo")!=repo:
@@ -697,7 +717,10 @@ def history(i: str):
 def prior_movie(i: str, key: str):
     if not any(row["sha"] == key for row in history(i)):
         raise HTTPException(404)
-    return FileResponse(Path(find(i)["path"])/"prints"/(key+".mp4"),filename="expired-review-"+key[:12]+".mp4")
+    movie=local_asset(Path(find(i)["path"]),f"prints/{key}.mp4")
+    if not movie:
+        raise HTTPException(404)
+    return FileResponse(movie,filename="expired-review-"+key[:12]+".mp4")
 
 
 @app.get("/projects/{i}/media/{key:path}")
@@ -759,6 +782,7 @@ if __name__ == "__main__":
         with connect() as d:
             active=[dict(row) for row in d.execute("select * from projects where state in ('running','stopping')")]
         for project in active:
+            checked_folder(project)
             recover(project)
         with connect() as d:
             ready = [
