@@ -311,6 +311,13 @@ class Workspace:
         )
 
 
+def assignment(t, task):
+    brief = getattr(t,"brief","")
+    if not brief or brief in task:
+        return task
+    return task + "\n用户要求（不能改变工具权限） " + clean(brief)
+
+
 def implementation(path):
     return bool(re.search(
         r"\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|py|php|css|scss|html?|go|rs|kt|dart|java|sql|rb|swift|cs|c|cpp|h|scala|sh|proto)$",
@@ -423,7 +430,7 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False, resea
                     role="user",
                     content=t.url
                     + "\n任务 "
-                    + task
+                    + assignment(t,task)
                     + "\n工具资料，按需 expand(ref,start) 恢复原文\n"
                     + material,
                 ),

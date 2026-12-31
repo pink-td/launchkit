@@ -77,6 +77,27 @@ class ContextNotes(IsolatedAsyncioTestCase):
         self.assertEqual(claims["screen"]["status"],"recheck")
         self.assertFalse(notes.decisions(self.workspace("other")))
 
+    def test_request_after_task_switch_preserves_constraints_and_counterevidence(self):
+        import costs
+        self.t.brief="first-time users"
+        ref=self.read("limits.js")
+        notes.cite(self.w,"feature",ref,"against","disabled")
+        self.w.bind("builder","another job")
+        self.w.remember("log","unrelated data")
+        with self.assertRaisesRegex(KeyError,"unavailable"):
+            self.w.fetch(ref)
+        self.w.bind("builder","audit")
+        task=ws.assignment(self.t,"audit after decision")
+        self.assertIn(self.t.brief,task)
+        self.assertEqual(ws.assignment(self.t,task),task)
+        text=task+"\n工具资料，按需 expand(ref,start) 恢复原文\nindex\n"+self.w.pack()
+        self.assertNotIn("unrelated data",text)
+        self.assertIn("disabled",text)
+        self.assertEqual(costs.window_counts(dict(messages=[dict(role="user",content=text)])),
+                         (0,len(text),0,1,1,1,0))
+        self.assertEqual(costs.window_counts(dict(messages=[dict(role="user",content="other")]))[2:],
+                         (None,)*5)
+
     def test_no_forged_quote_request_or_corruption(self):
         ref=self.read("features.js")
         with self.assertRaises(ValueError):

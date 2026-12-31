@@ -41,7 +41,7 @@ def runtime():
     files = [p for p in here.iterdir() if p.suffix in (".py", ".js")
              and not p.name.startswith(("test_", "check_"))]
     root = here.parents[1]
-    files.extend([root/"source.py",root/"machine.py",root/"vm"/"guest.py",
+    files.extend([root/"source.py",root/"packages.py",root/"machine.py",root/"vm"/"guest.py",
                   here.parent/"team.py",root/"brain.py"])
     return {p.relative_to(root).as_posix(): sha(p) for p in sorted(files)}
 

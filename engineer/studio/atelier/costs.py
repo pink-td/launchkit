@@ -20,6 +20,9 @@ def initialise(db, baseline=None):
     CREATE TABLE IF NOT EXISTS request_attempts(
       request_id TEXT PRIMARY KEY, invocation TEXT, attempt INTEGER, retry_reason TEXT,
       job INTEGER, job_attempt INTEGER, phase TEXT, images INTEGER, duplicate_of TEXT);
+    CREATE TABLE IF NOT EXISTS request_windows(
+      request_id TEXT PRIMARY KEY, system_chars INTEGER, user_chars INTEGER,
+      recent INTEGER, previous INTEGER, claims INTEGER, contested INTEGER, stale INTEGER);
     CREATE TABLE IF NOT EXISTS spending_pause(reason TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS cost_policy(id INTEGER PRIMARY KEY, max_calls INTEGER, max_tokens INTEGER);
     """)
@@ -31,6 +34,30 @@ def initialise(db, baseline=None):
                 baseline["tokens"] if baseline else int(os.getenv("LK_TOKEN_LIMIT", "0")),
             ),
         )
+
+
+def window_counts(payload):
+    """Measure the serialized request without persisting prompts or repository text."""
+    sizes = {"system":0,"user":0}
+    counts = (None,)*5
+    for message in payload.get("messages",[]):
+        role, text = message.get("role"), message.get("content")
+        if role not in sizes or not isinstance(text,str):
+            continue
+        sizes[role] += len(text)
+        if role != "user":
+            continue
+        _, marker, material = text.partition("\n工具资料，按需 expand(ref,start) 恢复原文\n")
+        if marker:
+            try:
+                data = json.loads(material.rsplit("\n",1)[-1])
+                claims = data.get("claims",{})
+                counts = (len(data["recent"]),len(data["previous_attempt_refs"]),len(claims),
+                          sum(c.get("status")=="contested" for c in claims.values()),
+                          sum(c.get("status")=="recheck" for c in claims.values()))
+            except (ValueError,TypeError,KeyError,AttributeError):
+                pass
+    return (sizes["system"],sizes["user"],*counts)
 
 
 def reserve(db, role, model, payload, *, invocation=None, attempt=0, retry_reason=None):
@@ -72,6 +99,7 @@ def reserve(db, role, model, payload, *, invocation=None, attempt=0, retry_reaso
             "insert into requests(id,task,role,model,ts,signature,status,estimate) values(?,?,?,?,?,?,'pending',?)",
             (rid, task_scope.get(), role, model, time.time(), key, estimate),
         )
+        db.execute("insert into request_windows values(?,?,?,?,?,?,?,?)",(rid,*window_counts(payload)))
         job, job_attempt, phase = job_scope.get()
         db.execute("insert into request_attempts values(?,?,?,?,?,?,?,?,null)",
                    (rid,invocation or rid,attempt+1,retry_reason,job,job_attempt,phase,images))
