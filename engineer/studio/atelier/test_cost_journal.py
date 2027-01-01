@@ -75,3 +75,30 @@ class Accounting(TestCase):
         self.assertGreater(row["reserved"],8192)
         self.assertFalse(costs.settle(self.db,rid,"billing"))
         self.assertFalse(self.db.execute("select 1 from spending_pause").fetchone())
+
+
+    def test_final_read_outside_scheduler_and_scope_cleanup(self):
+        import asyncio
+        from unittest.mock import patch
+        import premiere
+
+        async def observe(team, path, plan):
+            request = costs.reserve(self.db, "review", "vision", {"max_tokens": 1})
+            self.assertTrue(costs.settle(self.db, request, "received", dict(
+                id=request, usage=dict(total_tokens=17))))
+            raise RuntimeError("failed after receipt")
+
+        async def run():
+            outer = costs.task_scope.get(), costs.job_scope.get()
+            for recovery in (False, True):
+                with patch.object(premiere, "watch", observe), self.assertRaisesRegex(RuntimeError, "receipt"):
+                    await premiere.final_frame_read(None, None, None, recovery=recovery)
+                self.assertEqual((costs.task_scope.get(), costs.job_scope.get()), outer)
+
+        asyncio.run(run())
+        proof = costs.reconcile(self.db)
+        self.assertEqual(proof["unassigned"], [])
+        self.assertEqual({(r["task"], r["phase"]) for r in proof["requests"]},
+                         {("finalFrameRead", "initial"), ("finalFrameRead", "recovery")})
+        rid = costs.reserve(self.db, "review", "test", {"max_tokens": 1})
+        self.assertEqual(costs.reconcile(self.db)["unassigned"], [rid])

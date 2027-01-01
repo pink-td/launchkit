@@ -186,7 +186,9 @@ def reconcile(db, events=None):
                             event=check,tokens=total,reserved=estimate if total is None else None,
                             **{key:meta.get(key) for key in ("invocation","attempt","retry_reason",
                                                             "job","job_attempt","phase","images","duplicate_of")}))
-    return dict(requests=entries,unlinkedEvents=sorted(usage) if events is not None else None,
+    return dict(requests=entries,
+                unassigned=[x["id"] for x in entries if not x["task"] or x["task"] == "unscoped"],
+                unlinkedEvents=sorted(usage) if events is not None else None,
                 unknown=sum(x["tokens"] is None for x in entries),
                 unresolved=sum(x["event"] in ("missing","mismatch") for x in entries)+len(usage))
 

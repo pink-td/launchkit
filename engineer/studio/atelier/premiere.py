@@ -538,6 +538,18 @@ def output(t, diagnostic=False):
     return result
 
 
+async def final_frame_read(t, path, plan, *, recovery):
+    """The final media check runs outside the creative task scheduler."""
+    import costs
+    task = costs.task_scope.set("finalFrameRead")
+    job = costs.job_scope.set((None, None, "recovery" if recovery else "initial"))
+    try:
+        return await watch(t, path, plan)
+    finally:
+        costs.job_scope.reset(job)
+        costs.task_scope.reset(task)
+
+
 async def produce(repo):
     import machine
     t = Crew(repo)
@@ -559,7 +571,8 @@ async def produce(repo):
             result = prior
         else:
             result = output(t)
-        result["finalFrameRead"] = await watch(t, t.path / "spot.mp4", plan_for(t))
+        result["finalFrameRead"] = await final_frame_read(
+            t, t.path / "spot.mp4", plan_for(t), recovery=result is prior)
         save(t.path / "audit.json", result)
         t.ledger.put("reviewFile", result, ["candidate"])
         t.notify("已生成待审片版本 · " + str(result["media"]["frames"] / 30) + " 秒")
