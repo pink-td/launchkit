@@ -1,5 +1,5 @@
 """Host package gateway. GET only to fixed origins; no ambient credentials or redirects."""
-import json,time,httpx,threading,re,os,hashlib,shutil,uuid
+import base64,json,time,httpx,threading,re,os,hashlib,shutil,uuid
 from urllib.parse import unquote,urlsplit
 from source import DATA
 HTTP=httpx.Client(timeout=20,trust_env=False,follow_redirects=False)
@@ -22,6 +22,7 @@ class Broker:
         self.cache.mkdir(exist_ok=True, parents=True)
         self.lock = threading.Lock()
         self.journal = None
+        self.pins = None
         self.closed = threading.Event()
 
     def record(self, key, status, reason, body=b''):
@@ -34,6 +35,25 @@ class Broker:
     def fetch(self, url, key, npm):
         # Publish one atomic record. Old raw cache files have no integrity evidence.
         path = self.cache / (key + '.v2')
+        if self.pins is not None:
+            expected = self.pins.get(url)
+            if not expected:
+                raise ValueError("not in dependency lock")
+            for file in (path,self.cache/key):
+                if not file.is_file() or file.is_symlink():
+                    continue
+                with file.open("rb") as src:
+                    if file==path:
+                        header=src.read(64)
+                    body=src.read(self.maximum+1)
+                if len(body)>self.maximum:
+                    continue
+                if file==path and header!=bytes.fromhex(key)+hashlib.sha256(body).digest():
+                    continue
+                integrity="sha512-"+base64.b64encode(hashlib.sha512(body).digest()).decode("ascii")
+                if integrity==expected:
+                    return body,"locked"
+            raise ValueError("locked package missing or corrupt")
         if path.is_file():
             with path.open('rb') as src:
                 header = src.read(64)
@@ -107,7 +127,7 @@ class Broker:
                 if self.closed.is_set() or charge > self.limit:
                     raise ValueError('byte budget')
                 self.limit -= charge
-                if reason != "hit":
+                if reason not in ("hit","locked"):
                     self.publish(key,body)
                 self.record(key,200,reason,body)
             return 200,typ,data

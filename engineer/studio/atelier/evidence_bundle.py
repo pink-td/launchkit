@@ -26,7 +26,11 @@ def cell_box(node):
 def button(view, action):
     if action["op"] not in ("click","button"):
         return ""
-    return next((label.strip().lower() for tag,label,x,y,w,h in view["nodes"]
+    def normalize(label):
+        # Component libraries often add typographic spaces between two Han glyphs.
+        import re
+        return re.sub(r"(?<=[一-鿿])\s+(?=[一-鿿])","",label.strip().lower())
+    return next((normalize(label) for tag,label,x,y,w,h in view["nodes"]
                  if tag=="BUTTON" and ((action.get("text") and label==action["text"])
                   or (abs(action.get("x",-999)-x)<=w/2 and abs(action.get("y",-999)-y)<=h/2))),"")
 

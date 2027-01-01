@@ -124,6 +124,41 @@ def film_b(t, name, recipe):
     )
 
 
+async def model_service(t, crew, brief):
+    """Keep a verified contract when a separate compile or rehearsal is interrupted."""
+    from costs import task_scope
+    facts=J(crew.snapshot("understanding"))
+    identity=digest([t.info,brief,facts,sha(HERE/"discover.py"),sha(HERE/"location_unit.py")])
+    contract=t.path/"contract.md"
+    stamp=t.path/"service-input.json"
+    cache=load(stamp)
+    t.store("facts.md",facts)
+    t.store("shoot-brief.md",brief)
+    original=task_scope.get()
+    scope=task_scope.set(original+"/contract")
+    try:
+        if cache.get("input")==identity and contract.is_file() and sha(contract)==cache.get("contract"):
+            req=t.text("contract.md")
+        else:
+            req=await t.ask("builder",
+                "查阅原前端真实调用与后端契约，根据操作目标设计有状态模拟协议。列出认证、路由、数据结构、请求响应、异常与关联状态。仅在本地演示。"
+                "请将相关读取合并在一轮，已核对时直接交付。"+brief+sourcepack(t)[:8400],
+                "director",turns=7)
+            if not req.strip():
+                raise ValueError("empty service contract")
+            t.store("contract.md",req)
+            save(stamp,dict(input=identity,contract=sha(contract)))
+        t.ledger.put("contract",req,["source"])
+    finally:
+        task_scope.reset(scope)
+    scope=task_scope.set(original+"/simulation")
+    try:
+        await mock(t,"根据实际场景生成数据和接口，关键状态必须可以通过页面读回。"
+                   +capture_scope.assignment(brief,2100),initial=digest([identity,sha(contract)]))
+    finally:
+        task_scope.reset(scope)
+
+
 async def stateful(crew, brief, source, spec, goal, module=None, revision=None):
     prior = crew.snapshot("take") or {}
     if prior.get("mode") == "stateful" and (not goal or goal.strip() == "追加结果特写"):
@@ -156,42 +191,31 @@ async def stateful(crew, brief, source, spec, goal, module=None, revision=None):
     t.llm = crew.llm
     try:
 
-        async def model_service():
-            t.store("facts.md", J(crew.snapshot("understanding")))
-            t.store("shoot-brief.md", brief)
-            req = await t.ask(
-                "builder",
-                "查阅原前端真实调用与后端契约，根据导演的操作目标设计有状态模拟协议。列出认证、路由、数据结构、请求响应、异常与关联状态。仅在本地演示。"
-                + brief
-                + sourcepack(t)[:8400],
-                "director",
-                turns=7,
-            )
-            t.store("contract.md", req)
-            t.ledger.put("contract", req, ["source"])
-            await mock(
-                t,
-                "根据实际场景生成数据和接口，关键状态必须可以通过页面读回。"
-                + capture_scope.assignment(brief,2100),
-            )
-
         async def web():
             await asyncio.to_thread(build, crew.repo, module)
 
-        for x in await asyncio.gather(web(), model_service(), return_exceptions=True):
+        for x in await asyncio.gather(web(), model_service(t,crew,brief), return_exceptions=True):
             if isinstance(x, Exception):
                 raise x
         for i in range(3):
+            failed_rows=[]
             try:
                 with vm(1440) as v:
                     deploy(v, t.path)
-                    recipe = await tour(t, v, brief)
+                    try:
+                        recipe = await tour(t, v, brief)
+                    except (KeyError,ValueError):
+                        failed_rows=traffic(v)
+                        raise
                 return await asyncio.to_thread(
                     film_b, t, "raw-" + digest(time.time_ns())[:14], dict(recipe, briefHash=spec)
                 )
             except (KeyError, ValueError) as exc:
                 if i == 2:
                     raise
+                from simulation_transport import repair
+                if i==0 and failed_rows and await repair(t,failed_rows):
+                    continue
                 await mock(t, str(exc)[:1700])
     finally:
         await t.closeall()

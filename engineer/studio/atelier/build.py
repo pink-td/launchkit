@@ -321,6 +321,35 @@ def prepare(repo, module=None):
     return info
 
 
+def dependency_lock(info):
+    """An opt-in public dependency snapshot, never an old frontend or worker state."""
+    reference=os.getenv("LK_LOCK_ROOT")
+    if not reference:
+        return None
+    folder=Path(reference)/safe(info["repo"]).replace("/","--")
+    old=load(folder/"build.json")
+    lock=folder/"lock.json"
+    if (any(old.get(k)!=info[k] for k in ("repo","web","sub"))
+            or any(old.get(k,{}).get("hash")!=info[k]["hash"] for k in ("source","client"))
+            or not lock.is_file() or sha(lock)!=old.get("lock")):
+        raise ValueError("dependency snapshot does not match source and module")
+    pins={}
+    for item in load(lock)["packages"].values():
+        if not item.get("resolved") or item.get("link"):
+            continue
+        base="http://127.0.0.1:8123/npm/"
+        path=item["resolved"]
+        if not path.startswith(base):
+            raise ValueError("lock requires an unsupported origin")
+        url=packages.target("/npm/"+path[len(base):])
+        digest=item.get("integrity","")
+        if not re.fullmatch(r"sha512-[a-zA-Z0-9+/]{86}==",digest) or pins.setdefault(url,digest)!=digest:
+            raise ValueError("missing or conflicting SHA-512")
+    if not pins:
+        raise ValueError("empty dependency snapshot")
+    return lock,pins,old["lock"]
+
+
 def build(repo, module=None):
     f = area(repo)
     f.mkdir(parents=True, exist_ok=True)
@@ -334,10 +363,14 @@ def build(repo, module=None):
         client=load(z.parent / "info.json"),
         prompt=os.environ.get("LK_BRIEF", ""),
     )
+    locked=dependency_lock(info)
+    if locked:
+        info["dependencySnapshot"]=locked[2]
     print(repo, web, sub, flush=True)
     if (
         all(load(f / "build.json").get(k) == info[k]
             for k in ("repo", "source", "client", "web", "sub"))
+        and load(f/"build.json").get("dependencySnapshot")==info.get("dependencySnapshot")
         and (f / "lock.json").is_file()
         and sha(f / "lock.json") == load(f / "build.json").get("lock")
         and (f / "app.tgz").exists()
@@ -347,14 +380,22 @@ def build(repo, module=None):
     save(f / "source.json", info)
     with vm() as v:
         v.serve(f/"dependencies.jsonl")
+        if locked:
+            v.broker.pins=locked[1]
         r = v.load(z)
         if r["status"] != 0:
             raise ValueError(r)
         cd = "cd /work/" + shlex.quote(sub) + " && "
+        install="npm install"
+        if locked:
+            if sha(locked[0])!=locked[2]:
+                raise ValueError("dependency snapshot changed")
+            v.upload(locked[0],"/tmp/dependencies.json")
+            install="cp /tmp/dependencies.json package-lock.json && npm ci"
         command(
             v,
-            cd
-            + "npm install --ignore-scripts --no-audit --legacy-peer-deps --no-fund --fetch-retries=2 --maxsockets=8 --loglevel=http",
+            cd + install
+            + " --ignore-scripts --no-audit --legacy-peer-deps --no-fund --fetch-retries=2 --maxsockets=8 --loglevel=http",
             2000,
             f / "install.log",
         )

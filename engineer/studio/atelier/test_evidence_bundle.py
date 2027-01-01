@@ -25,6 +25,16 @@ def fixture():
 
 
 class Evidence(TestCase):
+    def test_typographic_spaces_do_not_drop_cancellation(self):
+        evidence,timing=fixture()
+        for view in evidence["views"]:
+            for n in view["nodes"]:
+                if n[1]=="Cancel":
+                    n[1]="取　消"
+        self.assertEqual(transitions(evidence,timing)[0][0]["cancelled"],3)
+        evidence["views"][3]["nodes"][-2][1]="取 消 全 部"
+        self.assertFalse(transitions(evidence,timing)[0])
+
     def test_full_chain(self):
         result, gaps = transitions(*fixture())
         self.assertEqual(gaps,[])
