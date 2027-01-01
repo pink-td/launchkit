@@ -97,7 +97,7 @@ def sample():
     data["scrollY"] = js("Math.max(0,Math.floor(scrollY))")
     data["nextViewport"] = js("Math.max(0,Math.min(Math.floor(innerHeight*.75),document.scrollingElement.scrollHeight-scrollY-innerHeight))")
     data["nodes"] = js(
-        """Array.from(document.querySelectorAll('input,textarea,button,[role=menuitem],.el-menu-item,td .cell, .el-dropdown-menu__item,.el-select-dropdown__item, .el-submenu__title, [role=tab],.el-message__content')).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,(e.placeholder||e.innerText||e.title||'').trim().slice(0,50),Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),Math.round(r.width),Math.round(r.height)]}).filter(x=>x[4]>0&&x[5]>0&&x[3]>0&&x[3]<900).slice(0,140)"""
+        """((rows)=>rows.length<=320?rows:rows.slice(0,240).concat(rows.slice(-80)))(Array.from(document.querySelectorAll('input,textarea,button,[role=menuitem],.el-menu-item,td .cell, .el-dropdown-menu__item,.el-select-dropdown__item, .el-submenu__title, [role=tab],.el-message__content')).map(e=>{const r=e.getBoundingClientRect();return [e.tagName,(e.placeholder||e.innerText||e.title||'').trim().slice(0,50),Math.round(r.left+r.width/2),Math.round(r.top+r.height/2),Math.round(r.width),Math.round(r.height)]}).filter(x=>x[4]>0&&x[5]>0&&x[3]>0&&x[3]<900))"""
     )
     # Repeated siblings often implement drag targets without native controls.
     # Preserve DOM order and visible centres without assigning semantic identity.
