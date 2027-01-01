@@ -12,6 +12,11 @@ class Position(unittest.TestCase):
                            benefit="continue drafting",risk="local only",tradeoff="single result",sources=[0])
         self.data = dict(options=[self.option],recommendation=0,fit="auto",response="offline",rejected=[])
 
+    def test_research_audience_is_advice_only_for_explicit_requests(self):
+        report = dict(self.report, audience="RESEARCHER_ASSUMPTION")
+        self.assertNotIn("RESEARCHER_ASSUMPTION", positioning.assignment(report, " "))
+        self.assertIn("RESEARCHER_ASSUMPTION", positioning.assignment(report, "sync"))
+
     def test_basis_and_limits(self):
         positioning.validate(self.data,self.report,"")
         self.assertEqual(self.data["basis"]["claims"],["offline edit"])

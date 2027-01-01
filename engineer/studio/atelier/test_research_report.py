@@ -65,6 +65,23 @@ class Conflict(IsolatedAsyncioTestCase):
                             comparison="README promises unlimited",example="six in, five out",
                             pending="try six live",evidence=rows)])))
 
+    async def test_no_progress_is_logged_and_bounded(self):
+        seen = []
+        original = self.llm
+        async def reject(role, messages, *args, **kwargs):
+            if not args:
+                return await original(role, messages, *args, **kwargs)
+            if seen:
+                self.assertIn("missing audience", messages[1]["content"])
+                self.assertIn("bad answer", messages[1]["content"])
+            return dict(content='{"problem":"bad answer"}')
+        self.t.llm = reject
+        self.t.emit = lambda who, dst, kind, data: seen.append(data) if kind=="research_rejected" else None
+        with self.assertRaisesRegex(ValueError, "missing audience"):
+            await self.t.board["understanding"][2]("capacity")
+        self.assertEqual([r["repeated"] for r in seen], [1, 2, 3])
+        self.assertEqual(seen[-1]["reason"], "missing audience")
+
     async def test_expand_and_handoff(self):
         from unittest.mock import patch
         def prepare(gate,ws):

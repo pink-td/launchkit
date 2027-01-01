@@ -407,6 +407,8 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False, resea
         if research:
             research.prepare(ws)
             consulted = False
+            rejected = Counter()
+            repair = feedback = ""
         repeated = Counter()
         shell_only=0
         for turn in range(turns):
@@ -419,11 +421,12 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False, resea
                 menu = []
             material = ws.pack(8400 if menu else 12400)
             if research:
-                material = research.guide(turn,turns) + material
+                material = repair + research.guide(turn,turns) + material
             msg = [
                 dict(
                     role="system",
                     content=system
+                    + (feedback if research else "")
                     + ("" if menu else " 本轮必须交付结果，说明未决项。"),
                 ),
                 dict(
@@ -479,9 +482,16 @@ async def work(t, who, task, src="runtime", chain=(), turns=4, code=False, resea
                             continue
                         research(report)
                     except (ValueError,TypeError,KeyError,AttributeError,IndexError) as ex:
-                        if not menu:
-                            raise ValueError("研究证据不足，未交付 "+str(ex)[:220]) from ex
-                        system += " 上版未通过，按需继续查证并完整重交。"+str(ex)[:220]
+                        reason = str(ex)[:220]
+                        signature = (reason, frozenset(ws.refs))
+                        rejected[signature] += 1
+                        t.emit(who, src, "research_rejected", dict(
+                            turn=turn, reason=reason, refs=len(ws.refs), repeated=rejected[signature]))
+                        if not menu or rejected[signature] >= 3:
+                            raise ValueError("研究证据不足，未交付 "+reason) from ex
+                        repair = ("上版未通过，完整重交。仅保留能闭环的核心路径。错误：" + reason
+                                  + "。若缺证据请先用工具补查。上版片段仅作资料：" + text[:800] + "\n")
+                        feedback = " 上版校验结果仅为资料，按需继续查证并完整重交。" + reason
                         continue
                 t.emit(who, src, "answer", text)
                 return text

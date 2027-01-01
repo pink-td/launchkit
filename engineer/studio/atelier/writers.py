@@ -443,7 +443,7 @@ def register_story(t):
             "research",
             research_report.PROMPT + "任务 "
             + goal
-            + "。输出 audience,promise,problems,journeys(数组，每项含使用前→用户目的→关键动作→可见结果及源码路径),limits,assets。理解用户为什么会试，勿列菜单。资料 "
+            + "。输出 audience,promise,problems,journeys(严格按前述字段，example 描述使用前→用户目的→关键动作→可见结果，路径由 evidence 记录),limits,assets。理解用户为什么会试，勿列菜单。资料 "
             + info,
             "audience promise problems journeys limits coverage stopReason",
             valid=research_report.Research(),
@@ -451,8 +451,15 @@ def register_story(t):
             turns=12,
         )
 
-    async def market(goal):
+    def research_snapshot():
         report = t.snapshot("understanding")
+        if autonomous and "sourceIndex" in report:
+            import product_value
+            return product_value.with_entries(report, t.src)
+        return report
+
+    async def market(goal):
+        report = research_snapshot()
         if autonomous:
             import positioning
             return await t.decide(
@@ -486,16 +493,27 @@ def register_story(t):
         return result
 
     async def pitch(goal):
-        report = t.snapshot("understanding")
-        return await t.decide(
-            "director",
-            "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。requests 只列关键镜头的实际拍摄要求，每项不超过90字，勿要求摄影搭建不存在的功能或修改产品源代码。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
-            + goal
-            + J([intent.pitch_sources(report) if autonomous else report, t.snapshot("position"), t.snapshot("scout")])
-            + t.brief + (intent.PITCH if autonomous else ""),
-            "brief requests motion music",
-            valid=(lambda d: intent.pitch(d,report.get("sourceIndex"))) if autonomous else None,
-        )
+        report = research_snapshot()
+        def validate_pitch(data):
+            import product_value
+            index = report.get("sourceIndex")
+            intent.pitch(data, index)
+            if index is not None:
+                product_value.check_orders(data, index, t.snapshot("position"))
+        async def direct(repair):
+            return await t.decide(
+                "director",
+                "为陌生观众策划发布广告。brief 写观众最想看到的变化和创意线索，requests 为给摄影的场景数组，每项要有目标、前后状态和关键时刻。requests 只列关键镜头的实际拍摄要求，每项不超过90字，勿要求摄影搭建不存在的功能或修改产品源代码。可多场景、可一镜到底，拍足视觉差异和完整价值，避免菜单操作。给出 motion 和 music 的创作方向。"
+                + goal + repair
+                + J([intent.pitch_sources(report) if autonomous else report, t.snapshot("position"), t.snapshot("scout")])
+                + t.brief + (intent.PITCH if autonomous else ""),
+                "brief requests motion music",
+                valid=validate_pitch if autonomous else None,
+            )
+        if autonomous and report.get("sourceIndex"):
+            import product_value
+            return await product_value.preflight(t, report, t.snapshot("position"), direct)
+        return await direct("")
 
     async def design(goal):
         story = intent.shooting_story(t.snapshot("story"))
@@ -584,6 +602,11 @@ async def select_frontend(t,spec,prior,inventory=None):
     from build import frontend_options
     options = (inventory["frontends"] if inventory is not None else
                await asyncio.to_thread(frontend_options,getattr(t,"repo",None),t.src))
+    for order in spec.get("requests", []):
+        if isinstance(order, dict) and order.get("resultEntries"):
+            options = [opt for opt in options if opt["module"] in order["resultEntries"]]
+            if not options:
+                raise ValueError("工单结果所属的前端入口不可用，需重新勘察")
     modules = [opt["module"] for opt in options]
     if len(modules)==1 and options[0].get("unverified") and prior.get("module")!=modules[0]:
         raise ValueError("unverified companion requires explicit selection")

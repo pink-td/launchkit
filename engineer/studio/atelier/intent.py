@@ -5,6 +5,7 @@ SCOUT = (
     "每项为简短文本。适配建议不能取消取材或虚构结果。"
 )
 PITCH = (
+    "营销主受众优先于研究员猜测。必拍工单至少一项指向推荐选项的 sources。所有工单（包括 optional）共享同一构建入口 entries，不能顺带展示其他入口，claim 只是研究假设，逐项对照 implementation 原文的事件、状态变量和实际输出，缺少因果证据时删减或改拍能证明的动作，禁止串联不同状态。优先拍用户动作和结果，不拍本次源码考察过程。"
     "增加 intent 对象，audience 写受众，subject 写视觉主角和价值，arc 写情绪发展，"
     "image 写构图与文字原则，sound 写音乐与操作声主次，avoid 写不采用的表现手法和理由。"
     "各项为具体短句，依据产品事实和勘察选择，避免按技术栈指定风格。"
@@ -13,7 +14,7 @@ PITCH = (
     "after 写结果，proof 写必见证据，fallback 写拍不到时的替代或删减。"
     "priority 取 must、replaceable 或 optional，readFrames 写读懂所需正整数帧(30fps)。"
     "有来源索引时每场写 sourceId（主证据整数编号）。同一实例的前后才可连拍，"
-    "不要将不同配置、路由或示例的能力合成一次操作。非默认行为单独取景，切换前重建原状态。"
+    "若只有接口证据，before、action、after、proof 均限调用层，禁造登录页、操作界面或前端后续行为。只拍隔离试验中的非敏感字段结构与状态，不展示任何凭据值。不要将不同配置、路由或示例的能力合成一次操作。非默认行为单独取景，切换前重建原状态。"
     "候选镜头如只有准备动作或装饰运动而无产品价值证据，需重设或舍弃并在 avoid 中解释。"
     "若无可拍事实，requests 为空数组并在 brief 说明。"
 
@@ -65,11 +66,13 @@ def sound_plan(data):
 
 
 def pitch_sources(report):
+    from product_value import excerpts
     index = report.get("sourceIndex")
     if not isinstance(index,dict):
         return report
-    claims = [dict(id=i, status=c["status"], claim=c["claim"], example=c["example"],
-                   pending=c["pending"], against=[r["quote"] for r in c["evidence"]
+    claims = [dict(id=i, status=c["status"], claim=c["claim"],
+                   pending=c["pending"], entries=c.get("entries", []),
+                   implementation=excerpts(c), against=[r["quote"] for r in c["evidence"]
                                                    if r["kind"]=="against"])
               for i,c in enumerate(index["claims"])]
     return dict(audience=report.get("audience"), limits=report.get("limits"),

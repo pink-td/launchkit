@@ -6,7 +6,8 @@ import evidence_notes as notes
 from working_set import implementation
 from source_map import TEST, EXAMPLE, module_map
 
-PROMPT = """先按受众问题形成候选判断，核对 README、输入、处理、输出及边界。冲突时扩查测试或另一实现，可按包分批追踪。
+PROMPT = """从产品使用者的目标出发，优先追踪同一可运行入口下的具体输入、动作和结果。审查本仓库是研究手段，注释、未实现项和资料差异归入限制，不做主卖点。先按受众问题形成候选判断，核对 README、输入、处理、输出及边界。冲突时扩查测试或另一实现，可按包分批追踪。
+每条 journey 只说明一条因果链。input 引用具体触发点，process 追踪同一处理函数或状态，result 引用该状态对应的输出。不同按钮、弹层、条件分支的结果不能拼接，静态文案不能证明点击结果。无法闭环时只写可证的局部动作，余下列入 pending，example 同样遵守。
 journeys 每项含非空字符串 question,claim,example,pending(待实测),comparison(文档与实现是否一致及理由)，布尔值 conflict，以及 evidence 数组。
 证据优先用两元素数组 [用途,摘录编号]，编号用摘录表首列整数。若摘录不足可用 [用途,文件路径,原文连续短引文]，引文逐字复制，在已读片段中唯一。用途 input/process/result 必须各有实现依据，可共用片段。另可用 doc(说明),limit(限制),against(反证),check(扩查)。
 有 README 时引用其相关内容或范围，出现冲突必须附 against 和独立文件 check。不能漏掉 cite 中的反证。
@@ -111,7 +112,7 @@ class Research:
             key=(part["path"],part["start"])
             if key not in index or len(part["text"])>index[key][1]:
                 index[key]=[part["path"],len(part["text"]),ref]
-        hint="证据索引 [原路径(不要加行号或偏移),长度,expand用ref]，已读片段无需重复读取。"
+        hint='journeys 数组每项格式 {"question":"问题","claim":"具体行为","example":"使用例","pending":"尚需实测的动作和结果","comparison":"对照理由","conflict":false,"evidence":[["input",编号],["process",编号],["result",编号],["doc",编号]]}，编号用实际整数，不照抄占位。\n证据索引 [原路径(不要加行号或偏移),长度,expand用ref]，已读片段无需重复读取。'
         if not core:
             options=[p for p in module_map(self.ws.t)["menu"] if not EXAMPLE.search(p) and not TEST.search(p)]
             hint+="尚缺产品实现，请先用 read 读实现，候选 "+json.dumps(options[:8],ensure_ascii=False)
@@ -167,10 +168,11 @@ class Research:
         conflicts=[]
         cache={}
         has_doc=False
-        for item in journeys:
+        for i, item in enumerate(journeys):
             for key in ("question","claim","example","pending","comparison"):
                 if not isinstance(item.get(key),str) or not item[key].strip():
-                    raise ValueError("journeys 缺少 "+key)
+                    actual = type(item[key]).__name__ if key in item else "missing"
+                    raise ValueError(f"journeys[{i}].{key} 必须是非空字符串，收到 {actual}。逐条检查，多个要点合写在一个字符串中，不用数组或对象。")
             steps=set()
             against=[]
             checks=set()

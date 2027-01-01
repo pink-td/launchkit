@@ -9,7 +9,9 @@ from pydantic import BaseModel, Field
 from source import safe, load, save, DATA, sha
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(os.environ.get("LK_FILMS", DATA / "atelier"))
+ROOT = Path(os.getenv("LK_TRIAL_ROOT") or os.environ.get("LK_FILMS", DATA / "atelier"))
+if not ROOT.is_absolute():
+    raise ValueError("project storage must be absolute")
 ROOT.mkdir(parents=True, exist_ok=True)
 REG = ROOT / "registry.db"
 HOST = "127.0.0.1"
