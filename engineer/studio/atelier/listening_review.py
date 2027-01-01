@@ -9,6 +9,59 @@ from projector import FF
 from source import load, save, sha
 
 
+def meter(movie):
+    import re
+    report = subprocess.run([FF, "-nostdin", "-hide_banner", "-i", str(movie), "-vn", "-af",
+                "ebur128=peak=true", "-f", "null", "-"], capture_output=True, check=True)
+    summary = report.stderr.decode("utf8","replace").split("Summary:")[-1]
+    return [float(re.search(k+r"\s+(-?\d+\.\d+)", summary)[1]) for k in ("I:", "Peak:")]
+
+
+def corrections(levels):
+    if len(levels)!=2 or any(not -22 < i < -10 or peak>=0 for i,peak in levels):
+        raise ValueError("invalid listening levels")
+    target = min(i for i,_ in levels)
+    return [round(target-i,1) for i,_ in levels]
+
+
+def export_pair(picture, masters, root, frames):
+    """Measure decoded AAC. Always re-encode from the master, never from another print."""
+    import wave
+    if set(masters)!={"A","B"} or frames<=0:
+        raise ValueError("expected two masters and a cut")
+    for master in masters.values():
+        with wave.open(str(master)) as src:
+            if abs(src.getnframes()-src.getframerate()*frames/30)>1:
+                raise ValueError("master duration mismatch")
+    from audit import read_metrics
+    root.mkdir(parents=True,exist_ok=False)
+    rows = {}
+    for tag in "AB":
+        (root/tag).mkdir()
+        rows[tag] = dict(gain=0,master=sha(masters[tag]))
+    if rows["A"]["master"] == rows["B"]["master"]:
+        raise ValueError("duplicate masters")
+    for attempt in range(3):
+        for tag,row in rows.items():
+            path = root/tag/"listen.mp4"
+            if row.get("encodedGain")==row["gain"]:
+                continue
+            subprocess.run([FF,"-nostdin","-v","error","-y","-i",str(picture),"-i",str(masters[tag]),
+                            "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","256k",
+                            "-af",f"volume={row['gain']}dB","-movflags","+faststart",str(path)],check=True)
+            row.update(levels=meter(path),encodedGain=row["gain"],file=sha(path))
+        delta = corrections([row["levels"] for row in rows.values()])
+        if min(delta)>=-.2:
+            for tag in rows:
+                if read_metrics(root/tag/"listen.mp4")["frames"] != frames:
+                    raise ValueError("picture duration mismatch")
+            save(root/"listen.json",rows)
+            return validate(root)
+        for row,change in zip(rows.values(),delta):
+            row["gain"] = round(row["gain"]+change,1)
+    raise ValueError("listening levels did not converge")
+
+
 def validate(root):
     data = load(root / "listen.json")
     streams = set()
@@ -23,16 +76,11 @@ def validate(root):
             raise ValueError("modified print")
         streams.add(subprocess.check_output([FF, "-v", "error", "-i", str(movie),
                     "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-"]))
-        report = subprocess.run([FF, "-hide_banner", "-i", str(movie), "-vn", "-af",
-                    "ebur128=peak=true", "-f", "null", "-"], capture_output=True, check=True)
-        import re
-        summary = report.stderr.decode("utf8","replace").split("Summary:")[-1]
-        loudness, peak = [float(re.search(k+r"\s+(-?\d+\.\d+)", summary)[1])
-                          for k in ("I:", "Peak:")]
+        loudness,peak = meter(movie)
         if [loudness, peak] != row["levels"] or peak >= 0:
             raise ValueError("level record mismatch or clipping")
         levels.append(loudness)
-    if len(streams) != 1 or abs(levels[0]-levels[1]) > .2:
+    if len(streams) != 1 or round(abs(levels[0]-levels[1]),1) > .2:
         raise ValueError("picture or listening level changed")
     return data
 

@@ -1,10 +1,10 @@
 """Make an offline listening comparison from already rendered picture and original composition data."""
 
 from pathlib import Path
-import json, subprocess, sys, shutil, os
+import sys, tempfile
 from score import session, check_score
 from source import sha, load, save
-from projector import FF
+from listening_review import export_pair
 from audit import read_metrics
 from rhythm import profile
 
@@ -25,37 +25,16 @@ def compare(path):
         data = load(path / ("composition" + tag + ".json"))
         check_score(data, len(plan["scenes"]))
         info = session(out, plan, data, tag)
-        master = out / ("master" + tag + ".wav")
+        evidence[tag] = info
+    masters = {tag:out / ("master"+tag+".wav") for tag in "AB"}
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        pair = Path(tmp)/"matched"
+        rows = export_pair(source,masters,pair,plan["frames"])
+        for tag in "AB":
+            (pair/tag/"listen.mp4").replace(out/("listen-"+tag+".mp4"))
+    for tag in "AB":
+        info = evidence[tag]
         target = out / ("listen-" + tag + ".mp4")
-        subprocess.run(
-            [
-                FF,
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                str(source),
-                "-i",
-                str(master),
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "256k",
-                "-t",
-                str(plan["frames"] / 30),
-                "-movflags",
-                "+faststart",
-                str(target),
-            ],
-            check=True,
-        )
         stats = read_metrics(target)
         if (
             stats["frames"] != plan["frames"]
@@ -65,6 +44,7 @@ def compare(path):
             raise ValueError("timing or gain")
         evidence[tag] = dict(
             audio=info,
+            listeningGainDb=rows[tag]["gain"],
             file=target.name,
             source=sha(source),
             version=sha(target),

@@ -476,6 +476,7 @@ def register_audio(t):
                 sha(Path(__file__).with_name(file))
                 for file in (
                     "score.py",
+                    "score_pair.py",
                     "instruments.py",
                     "mastering.py",
                     "arrangement.py",
@@ -489,6 +490,9 @@ def register_audio(t):
             else [],
         ),
     )
+
+    from score_pair import Drafts
+    drafts = Drafts()
 
     async def compose(tag, goal):
         plan = performed(t)
@@ -557,6 +561,14 @@ def register_audio(t):
             prompt += ("每个 part 可独立设置布尔 asWritten=true 只演奏原谱，不自动添加打击、铺底及旋律回应。"
                        "如需无鼓段还须省去谱内鼓轨。essentialOnly=true 只给硬同步事件自动配拟音。"
                        "手写 fx 保留。按视听主次选择，不要求每个动作都踩点。")
+        inputs = {k:t.ledger.head(k) for k in dependencies}
+        peer = "B" if tag == "A" else "A"
+        other = t.snapshot("mix"+peer) or {}
+        saved_peer = None
+        if "direction" in plan and other.get("inputs")==inputs:
+            candidate = load(t.path / ("composition"+peer+".json"))
+            if candidate and provenance(candidate,sources)==other["rights"]:
+                saved_peer = candidate
         fail = ""
         for _ in range(4):
             m = await t.llm(
@@ -573,6 +585,8 @@ def register_audio(t):
             try:
                 score = parsed(m["content"])
                 check_score(score, len(points))
+                if "direction" in plan:
+                    drafts.offer(tag,digest(inputs),score,saved_peer)
                 break
             except (KeyError, TypeError, ValueError, AttributeError) as ex:
                 fail = "修复" + str(ex)[:200]
@@ -585,7 +599,7 @@ def register_audio(t):
         score["turns"] = {k:v["turn"] for k,v in blocks.items()}
         save(t.path / ("composition" + tag + ".json"), score)
         rendered = await asyncio.to_thread(session, t.path, plan, score, tag)
-        return dict(rendered, inputs={k:t.ledger.head(k) for k in dependencies})
+        return dict(rendered, inputs=inputs)
 
     dependencies = ["cut", "soundBrief", "scorePolicy", "concert", "blocking"]
     for tag in "AB":
@@ -600,7 +614,25 @@ def register_audio(t):
     async def select(goal):
         evidence = [t.snapshot(k) for k in ["mixA", "mixB"]]
 
+        from score_pair import check_ruling, validate_pair
+        plan = performed(t)
+        comparison = ""
+        required = "choose reason"
+        if "direction" in plan:
+            scores = [load(t.path / ("composition"+tag+".json")) for tag in "AB"]
+            for tag,score,record in zip("AB",scores,evidence):
+                if not verified_mix(t.path,tag,record,plan):
+                    raise ValueError("invalid music stems or timing: "+tag)
+                if provenance(score,sources) != record["rights"] or record["clock"] != audio_clock(plan):
+                    raise ValueError("stale music evidence")
+            summary = validate_pair(scores,evidence)
+            required += " Aopening Aturn Aending Alimit Bopening Bturn Bending Blimit"
+            comparison = ("逐版针对本片写开场、转折、收束如何支持画面及局限，各字段为一句话。"
+                          "谱面差异只供排除重复，不能证明听感。"+J(summary))
+
         def check(d):
+            if comparison:
+                check_ruling(d)
             if d["choose"] not in ["A", "B"]:
                 raise ValueError("choose A or B")
 
@@ -608,9 +640,9 @@ def register_audio(t):
             "director",
             "请根据创意方向判断。根据分段能量、实际音头、剧情节奏、动机比较两个试听候选。只看到信号分析，不能声称听过。选择 choose A或B 并写 reason。"
             + J(evidence)
-            + J(briefplan(performed(t)))
-            + goal,
-            "choose reason",
+            + J(briefplan(plan))
+            + comparison + goal,
+            required,
             valid=check,
         )
 
