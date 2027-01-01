@@ -136,6 +136,13 @@ function paint(t,D){
  const s=plan.scenes.find(s=>i>=s.start&&i<s.end);
  const u=(i-s.start)/(s.end-s.start);
  const beat=t*plan.bpm/60;
+ const tr=plan.actorTracks?.find(a=>a.mode==="liveLift"&&a.start<=i&&i<=a.end);
+ if(tr){
+   const active=s.events[locate(s,t)];
+   panel(s,t,[0,0,1536,864],[0,0,W,H],0,active?.id!==tr.event||i>=tr.land,
+         (_,project)=>liftControl(i,tr,project));
+   return
+ }
  const patch=Object.hasOwn(overrides,s.id)?overrides[s.id]:sequence;
  patch(s,u,t,beat)
 }

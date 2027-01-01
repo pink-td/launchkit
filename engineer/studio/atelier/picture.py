@@ -181,6 +181,12 @@ def plan_for(t):
     type_map = t.snapshot("typeMap") or {}
     for s in p["scenes"]:
         apply_caption(s,type_map)
+    if concert and "direction" in p:
+        from carry_track import prepare
+        prepare(p,t.snapshot("plates") or {},t.snapshot("artDirection") or {},take,t.path)
+        check_landings(p)
+        if p["actorTracks"]:
+            p["layerFolder"]=take["folder"]
     p.update(
         bpm=a["bpm"],
         score=tag,

@@ -59,10 +59,30 @@ function carry(i,tr) {
 }
 async function paintActors(i){
  for(const tr of plan.actorTracks||[]) if(i>=tr.start&&i<=tr.end){
+   if(tr.mode==="liveLift")continue;
    // A measured source projection already contains the moving control at this instant.
    if(marks.some(m=>(m.layer==='input'||m.layer==='result')&&m.weight>.1))continue;
    const active=plan.scenes.find(s=>s.start<=i&&i<s.end);
    if(active&&!active.events.length&&plan.paths)continue;
    await decodeActor(tr);carry(i,tr)
  }
+}
+
+
+// The parent camera and mask are already installed by panel. Sample live pixels
+// rather than substituting the button state captured in a different replay.
+function liftControl(i,tr,project){
+ const [x,y,w,h]=tr.home;
+ const [u,v,dw,dh]=tr.poses[i-tr.depart]||tr.home;
+ if(i>tr.depart&&i<tr.land){
+   C.save();
+   C.fillStyle='rgb('+tr.paper.join(',')+')';
+   C.fillRect(x-w/2-2,y-h/2-2,w+4,h+4);
+   C.beginPath();C.rect(u-dw/2,v-dh/2,dw,dh);C.clip();
+   C.drawImage(frame,(x-w/2)*frame.width/1536,(y-h/2)*frame.height/864,
+     w*frame.width/1536,h*frame.height/864,u-dw/2,v-dh/2,dw,dh);
+   C.restore()
+ }
+ const [cx,cy]=project(u,v),[right,bottom]=project(u+dw/2,v+dh/2);
+ objects[tr.id]=[cx,cy,2*(right-cx),2*(bottom-cy),clamp((i-tr.depart)/(tr.land-tr.depart))];
 }

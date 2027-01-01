@@ -118,7 +118,7 @@ def register(t):
             version=4,
             prompt=digest(guide),
             engine=sha(HERE / "motionkit.js"),
-            actorAPI=1,
+            actorAPI=2,
         ),
     )
 
@@ -128,7 +128,7 @@ def register(t):
             "motion",
             ("根据产品证据、主焦点与阅读时间设计全片。palette 是协调的品牌色，motif 描述主角，shots 逐场写构图、动作和交接理由。允许稳定镜头，禁止伪造 UI、空镜堆砌和标题卡。"
              if director else "你是发布片美术总监。重新设计整片，参考动效广告的对象接力、快速揭示、超大运动文字、曲面流光与多层前后景，避免单一卡片和标题。palette 给出强对比品牌配色，motif 说明主角怎样从首到尾改变，shots 数组逐场给出创意及出入场动作，真实片段用大幅推进、等比特写和重组让主体可读，创意图形不允许冒充UI，禁止空镜头。请精简。")
-            + ' 在 availableObjects 中挑选能衔接关键场景的真实对象，返回 carry 数组。每项 {"id":"匹配的对象id","x":画幅中目标中心X像素0到1920,"y":中心Y像素0到1080,"scale":1到2.2}。优先在sceneEnds衔接镜头，也可以选择场内动作特写。没有合适素材用空数组。'
+            + ' 在 availableObjects 中挑选能衔接关键场景的真实对象，返回 carry 数组。每项 {"id":"匹配的对象id","x":画幅中目标中心X像素0到1920,"y":中心Y像素0到1080,"scale":1到2.2}。优先在sceneEnds衔接镜头，也可以选择场内动作特写。仅当下一步点击的真实控件需提前两场引导且三场全为无字幕定镜，可在该项加 leadScenes:2 和 reason 说明交接必要性，使用连续原界面，控件落回原位后执行真实点击。没有合适素材用空数组。'
             + " keyframes 按 opening、change、peak、ending 列出四个视觉任务的场号、产品对象、用户痛点或结果依据、构图与视线交接。允许同场承担不同任务。"
             + " keyframes 为对象数组，每项必须包含 task、scene（从0开始的整数）、productObject、painPointOrResultBasis、compositionAndGazeHandoff（后三项均为字符串）。"
             + J(context)
@@ -160,6 +160,13 @@ def shots(t):
         ids.append(key)
 
         async def write_js(goal, i=i, s=s):
+            if any(track.get("mode")=="liveLift" and track["start"]<=s["start"]
+                   and track["end"]>=s["end"]-1 for track in p["actorTracks"]):
+                # The verified parent projection owns this scene. Retain a native
+                # fallback in case a later caption revision cancels the lift.
+                script="function shot(s,u,t,beat,D){D.take(0,0,W,H)}"
+                t.store(digest(script)+".js",script)
+                return dict(hash=digest(script),scene=i,projection="liveLift")
             art = t.snapshot("artDirection")
             dataFor = dict(
                 brand=ctx["brand"],
@@ -193,7 +200,7 @@ def shots(t):
                 ctx["story"][i + 1]["action"] if i + 1 < len(ctx["story"]) else None
             )
             dataFor["movingObjects"] = [
-                q
+                {k:v for k,v in q.items() if k!="poses"}
                 for q in p["actorTracks"]
                 if q["end"] >= s["start"] and q["start"] < s["end"]
             ]
@@ -287,6 +294,7 @@ def shots(t):
                 "projector.py",
                 "plates.py",
                 "handover.js",
+                "carry_track.py",
                 "choreography.py",
                 "composition.py",
             )

@@ -349,6 +349,8 @@ def tracks(plan, plates, direction, *, take=None):
     for item in selected:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             continue
+        if item.get("leadScenes")==2:
+            continue
         obj = available.get(item["id"])
         if not obj:
             continue
